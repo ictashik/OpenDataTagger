@@ -83,6 +83,17 @@ class SourceValueTests(FailureTestBase):
         self.assertEqual(out['code'].tolist(), ['007', '010'])
         self.assertEqual(out['pic'].tolist(), ['c.png', 'b.png'])
 
+    def test_an_image_test_run_copies_the_rows_as_written(self):
+        csv_path = self._media_path('source.csv')
+        pd.DataFrame(SOURCE).to_csv(csv_path, index=False)
+
+        _, copy_path, _ = utils.create_image_test_run_project(
+            csv_path, '', 'source', sample_size=len(SOURCE['name']))
+
+        out = pd.read_csv(copy_path, dtype=str, keep_default_na=False)
+        for column, values in SOURCE.items():
+            self.assertEqual(sorted(out[column]), sorted(values), column)
+
     def test_the_results_table_shows_leading_zeros(self):
         csv_path = self._media_path('source.csv')
         codes = ['007', '010', '011', '042']   # no gap: pandas would read ints
