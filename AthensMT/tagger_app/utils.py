@@ -1598,6 +1598,15 @@ def load_projects():
             df['image_format'] = df['image_format'].fillna('png').replace('', 'png').astype(str)
         else:
             df['image_format'] = 'png'
+        # T01 review finding 4: the global input columns the run uses as row
+        # context, saved with the project by define_columns_view (the browser
+        # session alone is not authoritative — project_open_view does not
+        # restore it). Older registries predate the column: default '' there;
+        # the views fall back to the session and refuse when both are unknown.
+        if 'input_columns' in df.columns:
+            df['input_columns'] = df['input_columns'].fillna('').astype(str)
+        else:
+            df['input_columns'] = ''
         return df.sort_values('last_updated', ascending=False).to_dict('records')
     except Exception as e:
         print(f"Error loading projects: {e}")
@@ -1629,6 +1638,7 @@ def save_project(project_id, name, csv_path, config_path='', mode='text'):
                 'mode': mode or 'text',
                 'image_naming_column': '',
                 'image_format': 'png',
+                'input_columns': '',
             })
         else:
             existing['last_updated'] = now

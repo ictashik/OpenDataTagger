@@ -676,5 +676,101 @@ class RetryWhileLiveRefusedTests(FailureTestBase):
         self.assertEqual(len(fake.completions.calls), 3)
 
 
+# ─── Review finding 4: input columns are saved with the project ──────────────
+
+class InputColumnsPersistenceTests(FailureTestBase):
+    """Review finding 4: the input columns come from the browser session,
+    which project_open_view does not restore — reopen project A after
+    defining project B and Retry sends B's columns (an empty prompt), or
+    every column when the session is empty. The columns are now saved with
+    the project when they are saved, and the runs use the saved value."""
+
+    def _define(self, input_columns, output_column, prompt_template):
+        self.client.post(reverse("define_columns"), {
+            "input_columns": input_columns,
+            "output_column": output_column,
+            "prompt_template": prompt_template,
+        })
+
+    def test_retry_after_reopen_uses_the_saved_input_columns(self):
+        # Project A: input column 'name'; run it with gaps in rows 1 and 2.
+        a_csv = self.write_source_csv(n_rows=3, name_col="name")
+        with open(a_csv, "rb") as f:
+            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
+        self._define(["name"], ["verdict"], ["classify {name}"])
+        a_pid = self.client.session["project_id"]
+
+        first = _FakeClient(_fail_when_n_fail_middle())
+        with mock.patch.object(utils, "get_llm_client", return_value=(first, "test-model")):
+            before = self.other_thread_idents()
+            self.client.get(reverse("tagging"))
+            ps = self.wait_for_run(self.client.session["tagging_session_key"], before=before)
+        self.assertEqual(ps["status"], "finished")
+
+        # Project B: different column names — defining its columns leaves the
+        # session's input_columns pointing at B's.
+        b_csv = self._media_path("b.csv")
+        pd.DataFrame({"label": ["x"], "score": [1]}).to_csv(b_csv, index=False)
+        with open(b_csv, "rb") as f:
+            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
+        self._define(["label"], ["b_out"], ["judge {label}"])
+        self.assertNotEqual(self.client.session["project_id"], a_pid)
+        self.assertEqual(self.client.session["input_columns"], ["label"])
+
+        # Re-open project A: the session still carries B's input columns.
+        self.client.get(reverse("project_open", args=[a_pid]))
+        self.assertEqual(self.client.session["project_id"], a_pid)
+        self.assertEqual(self.client.session["input_columns"], ["label"],
+                         "precondition: project_open_view does not restore them")
+
+        # Press Retry: the run must use A's saved input columns, not the
+        # session's.
+        second = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: ok"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(second, "test-model")):
+            before = self.other_thread_idents()
+            r = self.client.post(reverse("retry_failed"))
+            self.assertEqual(r.status_code, 200)
+            self.assertTrue(r.json()["success"])
+            ps2 = self.wait_for_run(self.client.session["tagging_session_key"], before=before)
+        self.assertEqual(ps2["status"], "finished")
+        self.assertEqual(len(second.completions.calls), 2, "only the two gaps are retried")
+        for prompt in second.prompts:
+            self.assertIn("name: item-", prompt,
+                          "the retry prompt must carry project A's input columns")
+            self.assertNotIn("label", prompt)
+
+    def test_retry_refused_when_input_columns_unknown(self):
+        csv_path = self.write_source_csv(n_rows=1)
+        with open(csv_path, "rb") as f:
+            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
+        # Define columns WITHOUT any input column: nothing is saved and the
+        # session has none either — the state is unknown, so Retry must
+        # refuse instead of sending every column to the model.
+        self._define([], ["verdict"], ["classify {name}"])
+        fake = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: x"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
+            r = self.client.post(reverse("retry_failed"))
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(r.json()["success"])
+        self.assertIn("input columns", r.json()["error"].lower())
+        time.sleep(0.3)
+        self.assertEqual(len(fake.completions.calls), 0,
+                         "a refused retry must cause no model calls")
+
+    def test_tagging_view_refuses_when_input_columns_unknown(self):
+        csv_path = self.write_source_csv(n_rows=1)
+        with open(csv_path, "rb") as f:
+            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
+        self._define([], ["verdict"], ["classify {name}"])
+        fake = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: x"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
+            r = self.client.get(reverse("tagging"))
+        self.assertEqual(r.status_code, 302)
+        self.assertIn(reverse("define_columns"), r["Location"])
+        time.sleep(0.3)
+        self.assertEqual(len(fake.completions.calls), 0,
+                         "the unknown state must not start a run")
+
+
 if __name__ == "__main__":
     unittest.main()
