@@ -216,6 +216,12 @@ def set_archived(conn: sqlite3.Connection, column_id: str, archived: bool) -> No
         conn.execute("UPDATE columns SET archived = ? WHERE id = ?", (int(archived), column_id))
 
 
+def set_position(conn: sqlite3.Connection, column_id: str, position: int) -> None:
+    """Move a column: the order of output columns decides what may depend on what."""
+    with write(conn):
+        conn.execute("UPDATE columns SET position = ? WHERE id = ?", (position, column_id))
+
+
 def latest_version(conn: sqlite3.Connection, column_id: str) -> ColumnVersion | None:
     row = conn.execute(
         f"{_SELECT_VERSION} WHERE column_id = ? ORDER BY version DESC LIMIT 1", (column_id,)
