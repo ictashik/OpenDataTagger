@@ -442,7 +442,12 @@ def cells_by_row_range(
     views: list[CellView] = []
     for row, cell in zip(rows, cells, strict=True):
         review = (
-            CellReview(action=str(row["review_action"]), value=str(row["review_value"]))
+            CellReview(
+                action=str(row["review_action"]),
+                # A NULL review value (accept, reject) stays None: str(None)
+                # would turn it into the text "None" (review finding).
+                value=str(row["review_value"]) if row["review_value"] is not None else None,
+            )
             if row["review_action"] is not None
             else None
         )
