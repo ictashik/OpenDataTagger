@@ -1015,8 +1015,8 @@ def results_view(request):
     # T01 review: keep_default_na=False — pandas' default missing-value
     # strings ('N/A', 'None', 'NA', 'null', 'nan') are answers in the tagged
     # file, not blanks; reading them as NaN would miscount failed cells and
-    # blank the preview table.
-    df            = read_csv_safe(tagged_file, keep_default_na=False)
+    # blank the preview table. dtype=str: '007' is shown as written.
+    df            = read_csv_safe(tagged_file, keep_default_na=False, dtype=str)
     table_columns = df.columns.tolist()
     mode          = _project_mode(request)
     review_state  = load_review_state(tagged_file) if mode == 'image' else {}
