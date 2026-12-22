@@ -119,14 +119,15 @@ class RouterProvider:
 
         Raises:
             ProviderError: mapped per the §8 table; NO_ELIGIBLE_MACHINE when an
-                allow list is empty (I4: refused before sending); SERVER_ERROR
-                when either provenance header is missing or empty (an answer of
-                unknown origin is not accepted).
+                allow list is empty or cannot be written into its header (I4:
+                refused before sending); SERVER_ERROR when either provenance
+                header is missing or empty (an answer of unknown origin is not
+                accepted).
             DisallowedBackendError: the reply named a machine outside the
                 request's ``allow_machines`` (I4). The reply is discarded.
         """
         body = completion_body(request)
-        _refuse_empty_restriction(request)  # I4: before any row data travels
+        _refuse_unusable_restriction(request)  # I4: before any row data travels
         headers = _fleet_headers(request)
         async with httpx.AsyncClient(
             timeout=client_timeout(request.timeout_s, self._connect_timeout_s),
@@ -138,9 +139,18 @@ class RouterProvider:
                 client, "POST", self.completions_url, json_body=body, headers=headers
             )
             elapsed_ms = int((time.perf_counter() - started) * 1000)
-        data = check_response(response)  # maps non-2xx per the §8 table first
         backend = _header_value(response.headers, "x-router-backend")
         model_tag = _header_value(response.headers, "x-router-model")
+        # I4 comes before anything else about the reply. A machine outside the
+        # list has seen the row whatever the status or body says, and the run
+        # must pause (§9) rather than retry and send it there again.
+        if (
+            request.allow_machines is not None
+            and backend is not None
+            and backend not in request.allow_machines
+        ):
+            raise DisallowedBackendError(backend, request.allow_machines)
+        data = check_response(response)  # maps non-2xx per the §8 table
         if backend is None or model_tag is None:
             missing = [
                 header
@@ -154,8 +164,6 @@ class RouterProvider:
                 Outcome.SERVER_ERROR,
                 truncate(f"router reply lacks provenance header(s): {', '.join(missing)}"),
             )
-        if request.allow_machines is not None and backend not in request.allow_machines:
-            raise DisallowedBackendError(backend, request.allow_machines)
         return parse_reply(data, served_by=backend, model=model_tag, elapsed_ms=elapsed_ms)
 
 
@@ -169,8 +177,8 @@ def _fleet_headers(request: CompletionRequest) -> dict[str, str]:
     return headers
 
 
-def _refuse_empty_restriction(request: CompletionRequest) -> None:
-    """I4: an empty allow list allows nothing — refuse before sending.
+def _refuse_unusable_restriction(request: CompletionRequest) -> None:
+    """I4: refuse before sending unless each allow list can be put on the wire.
 
     ``allow_machines=()`` means no machine may see the row data;
     ``allow_models=()`` means no model may answer it. Sending an empty
@@ -178,17 +186,43 @@ def _refuse_empty_restriction(request: CompletionRequest) -> None:
     the row data has travelled; the provider refuses it first, as
     NO_ELIGIBLE_MACHINE (§9: the run goes to waiting). ``None`` means "no
     restriction" and is left alone.
+
+    The headers are comma-separated ASCII, so a name that is blank, contains a
+    comma, has surrounding spaces or is not printable ASCII would reach the
+    router as something else: an empty header, which restricts nothing, or two
+    names that were never allowed. Such a list is refused the same way.
     """
-    if request.allow_machines is not None and len(request.allow_machines) == 0:
-        raise ProviderError(
-            Outcome.NO_ELIGIBLE_MACHINE,
-            truncate("allow_machines is empty: no machine is allowed; row data was not sent"),
-        )
-    if request.allow_models is not None and len(request.allow_models) == 0:
-        raise ProviderError(
-            Outcome.NO_ELIGIBLE_MACHINE,
-            truncate("allow_models is empty: no model is allowed; row data was not sent"),
-        )
+    for label, names in (
+        ("allow_machines", request.allow_machines),
+        ("allow_models", request.allow_models),
+    ):
+        if names is None:
+            continue
+        if not names:
+            raise ProviderError(
+                Outcome.NO_ELIGIBLE_MACHINE,
+                truncate(f"{label} is empty: nothing is allowed; row data was not sent"),
+            )
+        for name in names:
+            if not _fits_in_a_list_header(name):
+                raise ProviderError(
+                    Outcome.NO_ELIGIBLE_MACHINE,
+                    truncate(
+                        f"{label} has a name that cannot be sent in a header: {name!r}; "
+                        "row data was not sent"
+                    ),
+                )
+
+
+def _fits_in_a_list_header(name: str) -> bool:
+    """True when ``name`` arrives as itself in a comma-separated header."""
+    return (
+        bool(name)
+        and name == name.strip()
+        and name.isascii()
+        and name.isprintable()
+        and ("," not in name)
+    )
 
 
 def _header_value(headers: httpx.Headers, name: str) -> str | None:

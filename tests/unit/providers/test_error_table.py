@@ -35,7 +35,7 @@ from odt.contracts import CompletionRequest, Outcome, ProviderError, Think
 from odt.providers._http import client_timeout
 from odt.providers.ollama import OllamaProvider
 from odt.providers.router import RouterProvider
-from odt.testing.fake_server import FakeServer, serve
+from odt.testing.fake_server import FakeServer, LoopbackServer, serve
 
 KINDS = ("ollama", "router")
 
@@ -384,3 +384,73 @@ def test_probe_client_uses_the_configured_connect_timeout(
     assert seen, "no client was built"
     assert seen[0].connect == 2.5
     assert seen[0].read == 7.0
+
+
+# --- nothing escapes as a raw exception, whatever is wrong ----------------------
+
+
+async def test_a_port_that_cannot_exist_is_unreachable(kind: str) -> None:
+    # A typo in a host URL: the socket layer raises an ExceptionGroup here.
+    provider = _make_provider(kind, "http://127.0.0.1:99999")
+    for call in (provider.complete(_request()), provider.probe()):
+        with pytest.raises(ProviderError) as excinfo:
+            await call
+        assert excinfo.value.outcome is Outcome.UNREACHABLE
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"messages": ({"role": "user", "content": "half a pair \ud800"},)},
+        {"temperature": float("nan")},
+        {"schema": {"type": "object", "default": object()}},
+    ],
+    ids=["unpaired-surrogate", "nan", "not-json"],
+)
+async def test_a_request_that_cannot_be_encoded_is_bad_request(
+    kind: str, overrides: dict[str, Any]
+) -> None:
+    server = _server(kind)
+    provider = _make_provider(kind, "http://odt-fake", transport=_transport(server))
+    with pytest.raises(ProviderError) as excinfo:
+        await provider.complete(_request(**overrides))
+    assert excinfo.value.outcome is Outcome.BAD_REQUEST
+    assert server.requests == []
+
+
+async def test_an_undecodable_reply_is_server_error(kind: str) -> None:
+    # The machine answered: unreachable would leave tries unchanged for ever.
+    provider = _make_provider(
+        kind, "http://odt-fake", transport=_RaisingTransport(httpx.DecodingError("bad gzip"))
+    )
+    with pytest.raises(ProviderError) as excinfo:
+        await provider.complete(_request())
+    assert excinfo.value.outcome is Outcome.SERVER_ERROR
+
+
+@pytest.mark.parametrize("status", [200, 503])
+async def test_an_absurdly_nested_reply_is_server_error(kind: str, status: int) -> None:
+    body = b"[" * 200_000
+    provider = _make_provider(
+        kind,
+        "http://odt-fake",
+        transport=httpx.MockTransport(lambda request: httpx.Response(status, content=body)),
+    )
+    with pytest.raises(ProviderError) as excinfo:
+        await provider.complete(_request())
+    assert excinfo.value.outcome is Outcome.SERVER_ERROR
+
+
+async def test_cancelling_a_request_is_not_turned_into_a_provider_error(kind: str) -> None:
+    # A stopped run cancels work in flight (§6); that must stay a cancellation,
+    # not become an outcome that is recorded against the cell.
+    server = _server(kind)
+    server.completion_delay_s = 30.0
+    with LoopbackServer(server) as running:
+        task = asyncio.create_task(_make_provider(kind, running.base_url).complete(_request()))
+        while not server.requests:
+            await asyncio.sleep(0.005)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        running.kill()  # do not wait out the delay
