@@ -233,6 +233,24 @@ def test_cells_by_row_range_carries_effective_value_and_review(
     assert views[1].effective_value is None
 
 
+def test_cells_by_row_range_review_value_null_reads_as_none(
+    conn: sqlite3.Connection, run_id: str
+):
+    """Review finding: ``str(row["review_value"])`` turned SQL NULL into the
+    text ``"None"``. An accept or reject review carries no value, and must
+    read back as None, not as a value."""
+    cell_ids = _ids(conn, run_id)
+    reviews.add_review(conn, cell_ids[0], "accept")
+    reviews.add_review(conn, cell_ids[1], "reject")
+    views = cells.cells_by_row_range(conn, run_id, 0, 1)
+    assert [view.review.action for view in views] == ["accept", "reject"]
+    assert views[0].review.value is None
+    assert views[1].review.value is None
+    # The effective values follow the §5 rule, not the review value.
+    assert views[0].effective_value is None  # accept of a cell with no value
+    assert views[1].effective_value == ""  # reject
+
+
 def test_effective_value_rule(conn: sqlite3.Connection, run_id: str):
     """§5: edit → the edited value; reject → empty; accept or none → cells.value."""
     cell_ids = _ids(conn, run_id)
