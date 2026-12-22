@@ -18,8 +18,9 @@ The dev server also has `/dev/components`: every shared component with invented 
 | T22 | `projects/`, `columns/` | `/projects`, `…/data`, `…/runs`, `…/columns` |
 | T23 | `run/grid/` | `/runs/:runId`: `RunHeader`, `RunGrid` |
 | T24 | `run/inspector/`, `review/`, `palette/` | `RunInspector`, `…/review`, `CommandPalette` |
-| T25 | `fleet/`, `run/lanes/` | `/fleet`, `/models`, `RunLanes` |
+| T25 | `fleet/`, `run/lanes/` | `/fleet`, `RunLanes` |
 | T26 | `phone/` | `/runs` and `/runs/:runId` below 768 px, `ConnectPhoneDialog` |
+| T47 (M4) | `models/` | `/models` |
 
 Replace the placeholders; keep the file names and default exports the router imports, and
 `router.tsx` needs no change.

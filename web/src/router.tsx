@@ -24,7 +24,7 @@ const ColumnsPage = lazy(() => import("@/features/columns/ColumnsPage"));
 const RunPage = lazy(() => import("@/features/run/RunPage"));
 const ReviewPage = lazy(() => import("@/features/review/ReviewPage"));
 const FleetPage = lazy(() => import("@/features/fleet/FleetPage"));
-const ModelsPage = lazy(() => import("@/features/fleet/ModelsPage"));
+const ModelsPage = lazy(() => import("@/features/models/ModelsPage"));
 const PhoneRunList = lazy(() => import("@/features/phone/PhoneRunList"));
 const PhoneRunStatus = lazy(() => import("@/features/phone/PhoneRunStatus"));
 // The dev server only; the build drops the import.
