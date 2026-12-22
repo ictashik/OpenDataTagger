@@ -4,8 +4,10 @@ DESIGN §8: completions go to ``POST {base_url}/v1/chat/completions`` with the
 shared wire format; discovery is ``/api/version``, ``/api/tags`` and
 ``/api/show`` (context length). The machine is named after the host, and its
 ``slots`` come from the host's ``max_concurrency`` (Ollama does not report its
-parallelism). A transport failure raises ProviderError mapped per the §8 table;
-the health module (T15) turns that into an unhealthy machine.
+parallelism). One model failing ``/api/show`` does not fail the whole probe:
+its tag is kept, its context length skipped. A transport failure raises
+ProviderError mapped per the §8 table; the health module (T15) turns that into
+an unhealthy machine.
 """
 
 from __future__ import annotations
@@ -15,10 +17,12 @@ from typing import Any
 
 import httpx
 
-from odt.contracts import CompletionRequest, CompletionResult, MachineInfo
+from odt.contracts import CompletionRequest, CompletionResult, MachineInfo, ProviderError
 from odt.providers._http import (
+    CONNECT_TIMEOUT_S,
     PROBE_TIMEOUT_S,
     check_response,
+    client_timeout,
     completion_body,
     parse_reply,
     send,
@@ -35,12 +39,14 @@ class OllamaProvider:
         host_name: str,
         max_concurrency: int = 1,
         probe_timeout_s: float = PROBE_TIMEOUT_S,
+        connect_timeout_s: float = CONNECT_TIMEOUT_S,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._host_name = host_name
         self._max_concurrency = max_concurrency
         self._probe_timeout_s = probe_timeout_s
+        self._connect_timeout_s = connect_timeout_s
         self._transport = transport
 
     @property
@@ -55,18 +61,25 @@ class OllamaProvider:
     async def probe(self) -> list[MachineInfo]:
         """Discover the one machine: version, model tags, context length."""
         async with httpx.AsyncClient(
-            timeout=self._probe_timeout_s, transport=self._transport
+            timeout=client_timeout(self._probe_timeout_s, self._connect_timeout_s),
+            transport=self._transport,
+            trust_env=False,
         ) as client:
             version_doc = check_response(await send(client, "GET", f"{self._base_url}/api/version"))
             tags_doc = check_response(await send(client, "GET", f"{self._base_url}/api/tags"))
             model_names = _tag_names(tags_doc)
             contexts: list[int] = []
             for name in model_names:
-                show_doc = check_response(
-                    await send(
-                        client, "POST", f"{self._base_url}/api/show", json_body={"model": name}
+                try:
+                    show_doc = check_response(
+                        await send(
+                            client, "POST", f"{self._base_url}/api/show", json_body={"model": name}
+                        )
                     )
-                )
+                except ProviderError:
+                    # One model failing /api/show must not fail the whole
+                    # probe (review round 2): keep the tag, skip its context.
+                    continue
                 context_length = _context_length(show_doc)
                 if context_length is not None:
                     contexts.append(context_length)
@@ -86,7 +99,9 @@ class OllamaProvider:
         """One completion against /v1/chat/completions (§8 wire format)."""
         body = completion_body(request)
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(request.timeout_s), transport=self._transport
+            timeout=client_timeout(request.timeout_s, self._connect_timeout_s),
+            transport=self._transport,
+            trust_env=False,
         ) as client:
             started = time.perf_counter()
             response = await send(client, "POST", self.completions_url, json_body=body)

@@ -25,8 +25,10 @@ from odt.contracts import (
     ProviderError,
 )
 from odt.providers._http import (
+    CONNECT_TIMEOUT_S,
     PROBE_TIMEOUT_S,
     check_response,
+    client_timeout,
     completion_body,
     parse_reply,
     send,
@@ -62,10 +64,12 @@ class RouterProvider:
         base_url: str,
         *,
         probe_timeout_s: float = PROBE_TIMEOUT_S,
+        connect_timeout_s: float = CONNECT_TIMEOUT_S,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._probe_timeout_s = probe_timeout_s
+        self._connect_timeout_s = connect_timeout_s
         self._transport = transport
 
     @property
@@ -80,7 +84,9 @@ class RouterProvider:
     async def probe(self) -> list[MachineInfo]:
         """Discover one machine per backend from GET /router/status (§9)."""
         async with httpx.AsyncClient(
-            timeout=self._probe_timeout_s, transport=self._transport
+            timeout=client_timeout(self._probe_timeout_s, self._connect_timeout_s),
+            transport=self._transport,
+            trust_env=False,
         ) as client:
             status_doc = check_response(await send(client, "GET", self.status_url))
         backends = status_doc.get("backends")
@@ -112,16 +118,20 @@ class RouterProvider:
         """One completion against the batch path; provenance headers required.
 
         Raises:
-            ProviderError: mapped per the §8 table; SERVER_ERROR when either
-                provenance header is missing (an answer of unknown origin is
-                not accepted).
+            ProviderError: mapped per the §8 table; NO_ELIGIBLE_MACHINE when an
+                allow list is empty (I4: refused before sending); SERVER_ERROR
+                when either provenance header is missing or empty (an answer of
+                unknown origin is not accepted).
             DisallowedBackendError: the reply named a machine outside the
                 request's ``allow_machines`` (I4). The reply is discarded.
         """
         body = completion_body(request)
+        _refuse_empty_restriction(request)  # I4: before any row data travels
         headers = _fleet_headers(request)
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(request.timeout_s), transport=self._transport
+            timeout=client_timeout(request.timeout_s, self._connect_timeout_s),
+            transport=self._transport,
+            trust_env=False,
         ) as client:
             started = time.perf_counter()
             response = await send(
@@ -129,8 +139,8 @@ class RouterProvider:
             )
             elapsed_ms = int((time.perf_counter() - started) * 1000)
         data = check_response(response)  # maps non-2xx per the §8 table first
-        backend = response.headers.get("x-router-backend")
-        model_tag = response.headers.get("x-router-model")
+        backend = _header_value(response.headers, "x-router-backend")
+        model_tag = _header_value(response.headers, "x-router-model")
         if backend is None or model_tag is None:
             missing = [
                 header
@@ -157,3 +167,38 @@ def _fleet_headers(request: CompletionRequest) -> dict[str, str]:
     if request.allow_models is not None:
         headers["X-Fleet-Models"] = ",".join(request.allow_models)
     return headers
+
+
+def _refuse_empty_restriction(request: CompletionRequest) -> None:
+    """I4: an empty allow list allows nothing — refuse before sending.
+
+    ``allow_machines=()`` means no machine may see the row data;
+    ``allow_models=()`` means no model may answer it. Sending an empty
+    X-Fleet-Allow / X-Fleet-Models would put the refusal on the wire, after
+    the row data has travelled; the provider refuses it first, as
+    NO_ELIGIBLE_MACHINE (§9: the run goes to waiting). ``None`` means "no
+    restriction" and is left alone.
+    """
+    if request.allow_machines is not None and len(request.allow_machines) == 0:
+        raise ProviderError(
+            Outcome.NO_ELIGIBLE_MACHINE,
+            truncate("allow_machines is empty: no machine is allowed; row data was not sent"),
+        )
+    if request.allow_models is not None and len(request.allow_models) == 0:
+        raise ProviderError(
+            Outcome.NO_ELIGIBLE_MACHINE,
+            truncate("allow_models is empty: no model is allowed; row data was not sent"),
+        )
+
+
+def _header_value(headers: httpx.Headers, name: str) -> str | None:
+    """A response header's value, or None when missing or empty.
+
+    Review round 2, finding 3: an empty header value is no provenance at
+    all — I3 must not credit the answer to machine ''. Empty is treated as
+    missing, for both provenance headers.
+    """
+    value: str | None = headers.get(name)
+    if value is None or not value.strip():
+        return None
+    return value
