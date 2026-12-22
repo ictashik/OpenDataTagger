@@ -830,7 +830,11 @@ def results_view(request):
         else:
             return redirect('upload_file')
 
-    df            = pd.read_csv(tagged_file)
+    # T01 review: keep_default_na=False — pandas' default missing-value
+    # strings ('N/A', 'None', 'NA', 'null', 'nan') are answers in the tagged
+    # file, not blanks; reading them as NaN would miscount failed cells and
+    # blank the preview table.
+    df            = read_csv_safe(tagged_file, keep_default_na=False)
     table_columns = df.columns.tolist()
     mode          = _project_mode(request)
     review_state  = load_review_state(tagged_file) if mode == 'image' else {}
@@ -892,9 +896,10 @@ def results_view(request):
         error_cell_count = 0
 
     # T01: in text mode a failed call leaves its cell EMPTY (a failure is
-    # never stored as a value), so the failed count is the number of empty
-    # cells in the run's output columns — exactly what Retry failed refills.
-    # Image mode counts its own 'ERROR:' cells as error_cell_count above.
+    # never stored as a value), so the failed count is the number of cells
+    # that are empty AND whose <col>_exp starts with FAILED: — exactly what
+    # Retry failed refills. Image mode counts its own 'ERROR:' cells as
+    # error_cell_count above.
     failed_cell_count = 0
     if mode != 'image':
         failed_cell_count = _count_empty_output_cells(df, request.session.get('config_filepath'))
@@ -919,10 +924,12 @@ def results_view(request):
 
 
 def _count_empty_output_cells(df, config_path):
-    """T01: how many (row, output-column) cells of a text-mode run are empty —
-    i.e. failed and waiting for a retry. A failed call is never stored as a
-    value, so its cell is empty; the Retry failed button refills exactly
-    these."""
+    """T01 review: how many (row, output-column) cells of a text-mode run are
+    FAILED — a cell counts only when it is empty AND its <col>_exp starts with
+    FAILED:. A failed call is never stored as a value, so a failed cell is
+    empty; the Retry failed button refills exactly these. An empty cell whose
+    explanation does not say FAILED: (e.g. rows a stopped run never reached)
+    is not a failure."""
     if not config_path:
         return 0
     output_cols = [d['OutputColumn'] for d in load_config_file(config_path)]
@@ -930,7 +937,13 @@ def _count_empty_output_cells(df, config_path):
     count = 0
     for col in present:
         s = df[col]
-        count += int((s.isna() | (s.astype(str).str.strip() == '')).sum())
+        empty = s.isna() | (s.astype(str).str.strip() == '')
+        exp_col = col + '_exp'
+        if exp_col in df.columns:
+            failed = df[exp_col].astype(str).str.startswith('FAILED:')
+        else:
+            failed = pd.Series(False, index=df.index)  # no explanation column
+        count += int((empty & failed).sum())
     return count
 
 

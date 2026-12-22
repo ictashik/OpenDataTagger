@@ -32,6 +32,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 
 from . import utils
+from . import views
 from .test_retrieval import _IsolatedRegistryMixin
 
 
@@ -437,6 +438,125 @@ class ResumeAndRetryTests(FailureTestBase):
                          "retry must call the model only for the empty cells")
         df = pd.read_csv(tagged)
         self.assertTrue((df["verdict"].astype(str).str.strip() == "YES").all())
+
+
+# ─── Review finding 1: the tagged file is read back with keep_default_na=False ─
+
+class TaggedFileReadBackTests(FailureTestBase):
+    """Review finding 1: pandas' default missing-value strings — 'N/A' (what
+    v1 writes when a condition is false), 'None', 'NA', 'null', 'nan' — must
+    read back as answers, not blanks, wherever the TAGGED file is read. A cell
+    counts as failed only when it is empty AND its <col>_exp starts with
+    FAILED:."""
+
+    def _two_tag_setup(self):
+        """4-row source; 'verdict' answered with the NA-string gauntlet, 'note'
+        conditioned on verdict==yes with DefaultValue 'N/A' (the v1 condition-
+        false default)."""
+        csv_path = self.write_source_csv(n_rows=4)
+        config_path, defs = self.write_config_csv([
+            {"OutputColumn": "verdict", "PromptTemplate": "TASK_VERDICT: classify {name}",
+             "ConditionField": "", "ConditionOp": "==", "ConditionValue": "",
+             "DefaultValue": "", "InputColumns": ""},
+            {"OutputColumn": "note", "PromptTemplate": "TASK_NOTE: explain",
+             "ConditionField": "verdict", "ConditionOp": "==", "ConditionValue": "yes",
+             "DefaultValue": "N/A", "InputColumns": ""},
+        ])
+        return csv_path, config_path, defs
+
+    @staticmethod
+    def _verdict_script():
+        verdict_answers = {"item-0": "YES", "item-1": "NO", "item-2": "None", "item-3": "nan"}
+
+        def script(n, kwargs):
+            prompt = kwargs["messages"][1]["content"]
+            if "TASK_NOTE" in prompt:
+                return _resp("Best Answer: null\nExplanation: because")
+            for item, answer in verdict_answers.items():
+                if item in prompt:
+                    return _resp(f"Best Answer: {answer}\nExplanation: because")
+            return _resp("Best Answer: YES\nExplanation: because")
+        return script
+
+    def test_na_string_answers_are_not_blank_on_retry_or_resume(self):
+        csv_path, config_path, defs = self._two_tag_setup()
+
+        fake = _FakeClient(self._verdict_script())
+        with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
+            ps = self.run_tagger(csv_path, config_path, defs, input_columns=["name"])
+        self.assertEqual(ps["status"], "finished")
+        self.assertEqual(ps.get("failed_cells", 0), 0)
+
+        # Every written cell is a value — none may read back as blank: the
+        # resume point must be "all done", not the first NA-string row.
+        self.assertEqual(utils.infer_resume_row(csv_path, defs), 4)
+
+        # A retry therefore calls the model zero times.
+        second = _FakeClient(_ok_answer("Best Answer: RETRIED\nExplanation: x"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(second, "test-model")):
+            ps2 = self.run_tagger(csv_path, config_path, defs, session_key="s-second",
+                                  input_columns=["name"], start_row=0)
+        self.assertEqual(ps2["status"], "finished")
+        self.assertEqual(len(second.completions.calls), 0,
+                         "NA-string answers ('None', 'null', 'N/A') must not be "
+                         "re-called as if they were blank cells")
+
+    def test_results_page_does_not_report_na_strings_as_failed(self):
+        """The reviewer's exact symptom: the results page reported N/A/None
+        answers as failed cells, and Retry re-called the model."""
+        csv_path = self.write_source_csv(n_rows=4)
+        with open(csv_path, "rb") as f:
+            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
+        self.client.post(reverse("define_columns"), {
+            "input_columns": ["name"],
+            "output_column": ["verdict", "note"],
+            "prompt_template": ["TASK_VERDICT: classify {name}", "TASK_NOTE: explain"],
+            "condition_field": ["", "verdict"],
+            "condition_op": ["==", "=="],
+            "condition_value": ["", "yes"],
+            "default_value": ["", "N/A"],
+        })
+        csv_path = self.client.session["csv_filepath"]  # the uploaded copy
+
+        fake = _FakeClient(self._verdict_script())
+        with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
+            before = self.other_thread_idents()
+            self.client.get(reverse("tagging"))
+            ps = self.wait_for_run(self.client.session["tagging_session_key"], before=before)
+        self.assertEqual(ps["status"], "finished")
+        self.assertEqual(ps.get("failed_cells", 0), 0)
+
+        # The results page must show no failed-cell banner: every answer here
+        # ('N/A', 'None', 'null', 'nan') is a value, not a failure.
+        r = self.client.get(reverse("results"))
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn("failed (left empty)", r.content.decode(),
+                         "NA-string answers must not be reported as failed cells")
+
+        # Retry therefore starts a run that calls the model zero times.
+        second = _FakeClient(_ok_answer("Best Answer: RETRIED\nExplanation: x"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(second, "test-model")):
+            before = self.other_thread_idents()
+            r = self.client.post(reverse("retry_failed"))
+            self.assertEqual(r.status_code, 200)
+            self.assertTrue(r.json()["success"])
+            ps2 = self.wait_for_run(self.client.session["tagging_session_key"], before=before)
+        self.assertEqual(ps2["status"], "finished")
+        self.assertEqual(len(second.completions.calls), 0,
+                         "retry must not re-call cells that already hold a value")
+
+    def test_failed_count_requires_failed_explanation(self):
+        """Review finding 1: a cell is failed only when it is empty AND its
+        <col>_exp starts with FAILED: — an empty cell whose explanation does
+        not say FAILED: is not a failed cell."""
+        config_path, _defs = self.write_config_csv([
+            {"OutputColumn": "verdict", "PromptTemplate": "TASK: x"},
+        ])
+        df = pd.DataFrame({
+            "verdict":      ["", "N/A", ""],
+            "verdict_exp": ["FAILED: connection refused", "", "Condition not met"],
+        })
+        self.assertEqual(views._count_empty_output_cells(df, config_path), 1)
 
 
 if __name__ == "__main__":
