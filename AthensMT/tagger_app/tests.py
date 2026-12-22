@@ -3,7 +3,10 @@ from django.urls import reverse
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.cache import cache
 import json
+import logging
 import os
+import subprocess
+import sys
 from django.conf import settings
 import pandas as pd
 
@@ -218,3 +221,17 @@ class SettingsHardeningTests(_IsolatedRegistryMixin, TestCase):
             self.assertEqual(response.status_code, 404)
             content = getattr(response, 'content', b'')
             self.assertNotIn(b'secret outside static root', content)
+
+    def test_request_errors_reach_the_console(self):
+        # Review finding 2: with DEBUG off, Django configures no logging
+        # handlers, so a 500 left no traceback anywhere — including the
+        # .run/app.log the runserver-based deployments capture stderr
+        # into. settings.py's LOGGING must route django.request errors to
+        # a console (stderr) handler.
+        logger = logging.getLogger('django.request')
+        console = [h for h in logger.handlers
+                   if isinstance(h, logging.StreamHandler)]
+        self.assertTrue(console,
+                        'django.request has no console handler — 500 '
+                        'tracebacks would be dropped with DEBUG off')
+        self.assertTrue(logger.isEnabledFor(logging.ERROR))
