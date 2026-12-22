@@ -2531,68 +2531,40 @@ def _cell_has_value(df, i, col):
 
 def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
                       output_definitions, project_id=None, mode='text', start_row=0):
+    output_ready = False   # set once `df` holds everything the tagged file did
     try:
         base, ext = os.path.splitext(csv_path)
         tagged_path = base + "_tagged.csv"
 
-        # start_row > 0 means we're continuing a run that was left paused
-        # across a process restart — PROGRESS_STATUS/PAUSE_FLAGS are
-        # in-memory only and don't survive that, but done_rows in the
-        # project registry does (see tagging_view). tagged_path already has
-        # real, previously-generated answers for every row before start_row,
-        # so read from there instead of the original csv_path — reading
-        # csv_path here would re-tag the whole file from row 0.
-        # T01: a text-mode run reads the tagged output whenever it exists and
-        # already has every output column — even at start_row == 0 — because a
-        # failed cell now stays empty, and infer_resume_row would hand us
-        # start_row=0 after a failure in row 0. Reading the original csv there
-        # would re-tag (and overwrite) every finished row; reading the tagged
-        # file lets the loop below skip every cell that already has a value.
-        # Image mode keeps its old start_row > 0 behaviour — its ERROR: cells
-        # and retry flow are a separate concern.
-        tagged_df = None
-        if os.path.exists(tagged_path) and (start_row > 0 or mode != 'image'):
-            # T01 review: keep_default_na=False — 'N/A', 'None', 'NA', 'null',
-            # 'nan' cells from an earlier run are answers, not blanks; reading
-            # them as NaN would make the gap-fill below re-call finished cells.
-            tagged_df = read_csv_safe(tagged_path, keep_default_na=False)
-            if mode != 'image' and output_definitions and not all(
-                    d['OutputColumn'] in tagged_df.columns for d in output_definitions):
-                # The tag config changed since this file was written — fall
-                # back to the source rather than guess at missing columns.
-                tagged_df = None
-        if tagged_df is not None:
-            df = tagged_df
-            # Empty output cells round-tripped through CSV come back as NaN
-            # rather than the "" a fresh run would have — fill them so a
-            # same-row cross-column reference to a not-yet-generated output
-            # column doesn't literally see the string "nan".
-            df = df.fillna("")
+        # done_rows in the project registry survives a process restart,
+        # PROGRESS_STATUS/PAUSE_FLAGS do not (see tagging_view), so the tagged
+        # file is what a continued run builds on.
+        #
+        # Image mode resumes by editing its tagged file in place when
+        # start_row > 0. It has its own ERROR: retry flow.
+        #
+        # Text mode always reads the rows from the source file, so that a
+        # resumed or retried cell gets the prompt a first run would have given
+        # it, and takes only the output columns from the tagged file. That
+        # holds at start_row == 0 too: a failure in row 0 puts the resume point
+        # there, and the finished rows must not be tagged again.
+        previous = None
+        if mode == 'image' and start_row > 0 and os.path.exists(tagged_path):
+            # keep_default_na=False: 'N/A', 'None' and friends are answers.
+            # Empty output cells must be "" rather than NaN so a same-row
+            # cross-column reference doesn't see the string "nan".
+            df = read_csv_safe(tagged_path, keep_default_na=False).fillna("")
         else:
             df = read_csv_safe(csv_path)
+            if mode != 'image' and os.path.exists(tagged_path):
+                # dtype=str: '007' or '1.50' must come back as written.
+                previous = read_csv_safe(tagged_path, keep_default_na=False, dtype=str)
+                if not all(d['OutputColumn'] in previous.columns for d in output_definitions):
+                    # The tag config changed since this file was written —
+                    # start over rather than guess at missing columns.
+                    previous = None
         total_rows = len(df)
-        PROGRESS_STATUS[session_key] = {
-            "done":        start_row,
-            "total":       total_rows,
-            "status":      "running",
-            "tagged_file": "",
-            "start_time":  time.time(),
-            "last_update": time.time(),
-            "live_logs":   [],
-            # Cumulative {out_col: {value: count}} across the whole run (not
-            # capped like live_logs) — lets the progress endpoint report a
-            # live categorical breakdown for low-cardinality output columns
-            # (YES/NO, 0/1, A/B/C…) while a run is still in flight.
-            "column_stats": {},
-            "project_id":  project_id,
-            "prompt_tokens":     0,
-            "completion_tokens": 0,
-            "llm_time_sec":      0.0,
-            # T01: cells left empty because their LLM call failed (or because
-            # they depend on a failed cell) — surfaced by the progress
-            # endpoint and the tagging page's "Done, N cells failed".
-            "failed_cells": 0,
-        }
+        PROGRESS_STATUS[session_key] = new_run_progress(project_id, done=start_row, total=total_rows)
 
         # For image mode, generated images go in a sibling folder under media/;
         # cells store the path relative to MEDIA_ROOT (not just the folder's
@@ -2632,7 +2604,20 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
                 ordered_output_cols.append(src_col)
         other_cols = [c for c in df.columns if c not in ordered_output_cols]
         df = df[other_cols + ordered_output_cols]
+        # `inputs` is what the prompts and conditions read. In text mode it
+        # stays as the first run saw it, while the output columns of `df` hold
+        # only this project's answers: never values that were already in the
+        # uploaded file under the same name.
+        inputs = df
+        if mode != 'image':
+            inputs = df.copy()
+            for col in ordered_output_cols:
+                if previous is not None and col in previous.columns:
+                    df[col] = previous[col].reindex(df.index).fillna("")
+                else:
+                    df[col] = ""
         df.to_csv(tagged_path, index=False)
+        output_ready = True
 
         context_cols = [c for c in input_columns if c in df.columns] if input_columns else list(df.columns)
 
@@ -2667,9 +2652,9 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
         for i in range(start_row, total_rows):
             if CANCEL_FLAGS.get(session_key, False):
                 break
-            row             = df.loc[i]
+            row             = inputs.loc[i]
             row_context     = {c: row[c] for c in context_cols}
-            all_row_context = {c: row[c] for c in df.columns}  # every CSV column
+            all_row_context = {c: row[c] for c in inputs.columns}  # every CSV column
             generated       = {}
             generated_detail = {}
             # Output columns of THIS row whose LLM call failed — later columns
@@ -2698,22 +2683,13 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
                 # lines and, for a condition column, the send-context block),
                 # so a retried cell got a different prompt from the run it
                 # repairs.
-                if mode != 'image' and _cell_has_value(df, i, out_col):
+                if previous is not None and _cell_has_value(previous, i, out_col):
                     existing_value = df.at[i, out_col]
-                    exp_col = out_col + '_exp'
-                    existing_explanation = ''
-                    if exp_col in df.columns:
-                        exp_val = df.at[i, exp_col]
-                        try:
-                            if exp_val is not None and not pd.isna(exp_val):
-                                existing_explanation = str(exp_val)
-                        except (TypeError, ValueError):
-                            existing_explanation = str(exp_val)
                     generated[out_col] = existing_value
                     generated_detail[out_col] = {
                         'prompt':      rendered_prompt,
                         'best_answer': existing_value,
-                        'explanation': existing_explanation,
+                        'explanation': df.at[i, out_col + '_exp'],
                     }
                     continue
 
@@ -2939,7 +2915,7 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
         if project_id:
             update_project(project_id, status='error')
         try:
-            if 'df' in locals() and 'tagged_path' in locals():
+            if output_ready:
                 df.to_csv(tagged_path, index=False)
         except Exception as save_error:
             print(f"ERROR: Failed to save partial progress: {save_error}")
