@@ -173,6 +173,10 @@ def lease(
 ) -> Cell | None:
     """Atomically move one ``pending`` cell to ``leased``.
 
+    The cell records the machine that holds it (``machine_id``,
+    ``machine_name``): the fields exist for in-flight visibility, and a release
+    or re-run clears them again when the cell goes back to an open state.
+
     Returns None when the cell is not pending in this run (another worker took
     it, or it was cancelled) — the conditional UPDATE is the arbiter, so two
     processes can never lease the same cell.
@@ -181,9 +185,10 @@ def lease(
     with write(conn):
         seq = next_value(conn, CELL_SEQ)
         cur = conn.execute(
-            "UPDATE cells SET status = 'leased', lease_expires_at = ?, seq = ?, updated_at = ?"
+            "UPDATE cells SET status = 'leased', machine_id = ?, machine_name = ?,"
+            " lease_expires_at = ?, seq = ?, updated_at = ?"
             " WHERE id = ? AND run_id = ? AND status = 'pending'",
-            (expires_at, seq, now(), cell_id, run_id),
+            (machine_id, machine_name, expires_at, seq, now(), cell_id, run_id),
         )
         if cur.rowcount == 0:
             return None
@@ -313,15 +318,18 @@ def mark_skipped(conn: sqlite3.Connection, cell_id: int, *, value: str) -> Cell 
 
 
 def cancel_cell(conn: sqlite3.Connection, cell_id: int) -> Cell | None:
-    """Move a cell to ``cancelled`` (run stop): value cleared, I1. Only a
+    """Move a cell to ``cancelled`` (run stop): value cleared, I1, and the
+    answer provenance cleared (the cell is open again until resumed). Only a
     ``pending`` or ``leased`` cell is accepted (§6: stop cancels open work);
     otherwise None."""
     stamp = now()
     with write(conn):
         seq = next_value(conn, CELL_SEQ)
         cur = conn.execute(
-            "UPDATE cells SET status = 'cancelled', value = NULL, lease_expires_at = NULL,"
-            " seq = ?, updated_at = ? WHERE id = ? AND status IN ('pending', 'leased')",
+            "UPDATE cells SET status = 'cancelled', value = NULL,"
+            " machine_id = NULL, machine_name = NULL, served_model = NULL,"
+            " lease_expires_at = NULL, seq = ?, updated_at = ?"
+            " WHERE id = ? AND status IN ('pending', 'leased')",
             (seq, stamp, cell_id),
         )
         if cur.rowcount == 0:
@@ -330,16 +338,17 @@ def cancel_cell(conn: sqlite3.Connection, cell_id: int) -> Cell | None:
 
 
 def rerun_cell(conn: sqlite3.Connection, cell_id: int) -> Cell | None:
-    """Manual re-run (§6): done/failed/skipped → pending, value cleared,
-    ``tries`` reset to 0 (the attempts table keeps the history), the cell's
-    reviews deleted (§5). A cell that is not done, failed or skipped is
-    refused: None, as ``lease`` does."""
+    """Manual re-run (§6): done/failed/skipped → pending, value cleared, the
+    answer provenance cleared, ``tries`` reset to 0 (the attempts table keeps
+    the history), the cell's reviews deleted (§5). A cell that is not done,
+    failed or skipped is refused: None, as ``lease`` does."""
     stamp = now()
     with write(conn):
         seq = next_value(conn, CELL_SEQ)
         cur = conn.execute(
             "UPDATE cells SET status = 'pending', value = NULL, explanation = NULL,"
-            " error = NULL, tries = 0, lease_expires_at = NULL, seq = ?, updated_at = ?"
+            " error = NULL, tries = 0, machine_id = NULL, machine_name = NULL,"
+            " served_model = NULL, lease_expires_at = NULL, seq = ?, updated_at = ?"
             " WHERE id = ? AND status IN ('done', 'failed', 'skipped')",
             (seq, stamp, cell_id),
         )
@@ -347,6 +356,98 @@ def rerun_cell(conn: sqlite3.Connection, cell_id: int) -> Cell | None:
             return None
         conn.execute("DELETE FROM reviews WHERE cell_id = ?", (cell_id,))
     return get_cell(conn, cell_id)
+
+
+def cancel_open_cells(conn: sqlite3.Connection, run_id: str) -> int:
+    """Whole-run stop, cell side (§6): every ``pending`` or ``leased`` cell of
+    the run becomes ``cancelled`` — value cleared (I1), answer provenance
+    cleared. One transaction for the whole run, not one per cell; every cell
+    gets its own fresh ``seq`` (§10), in id order. Returns how many cells were
+    cancelled."""
+    stamp = now()
+    with write(conn):
+        rows = conn.execute(
+            "SELECT id FROM cells WHERE run_id = ? AND status IN ('pending', 'leased')"
+            " ORDER BY id",
+            (run_id,),
+        ).fetchall()
+        count = len(rows)
+        if count:
+            top = next_value(conn, CELL_SEQ, count)
+            base = top - count
+            conn.executemany(
+                "UPDATE cells SET status = 'cancelled', value = NULL,"
+                " machine_id = NULL, machine_name = NULL, served_model = NULL,"
+                " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
+                [
+                    (base + offset + 1, stamp, int(row[0]))
+                    for offset, row in enumerate(rows)
+                ],
+            )
+        return count
+
+
+def resume_cancelled_cells(conn: sqlite3.Connection, run_id: str) -> int:
+    """Whole-run resume, cell side (§6: cancelled ──resume──▶ pending): every
+    ``cancelled`` cell of the run returns to ``pending``. One transaction for
+    the whole run, not one per cell; every cell gets its own fresh ``seq``
+    (§10), in id order. Returns how many cells were requeued."""
+    stamp = now()
+    with write(conn):
+        rows = conn.execute(
+            "SELECT id FROM cells WHERE run_id = ? AND status = 'cancelled' ORDER BY id",
+            (run_id,),
+        ).fetchall()
+        count = len(rows)
+        if count:
+            top = next_value(conn, CELL_SEQ, count)
+            base = top - count
+            conn.executemany(
+                "UPDATE cells SET status = 'pending', value = NULL, error = NULL,"
+                " machine_id = NULL, machine_name = NULL, served_model = NULL,"
+                " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
+                [
+                    (base + offset + 1, stamp, int(row[0]))
+                    for offset, row in enumerate(rows)
+                ],
+            )
+        return count
+
+
+def retry_failed_cells(conn: sqlite3.Connection, run_id: str) -> int:
+    """Whole-run retry-failed, cell side (§6: failed ──manual retry──▶
+    pending): every ``failed`` cell of the run returns to ``pending`` with
+    value and error cleared, ``tries`` reset to 0 and the cell's reviews
+    deleted (§5) — the attempts table keeps the history. One transaction for
+    the whole run, not one per cell; every cell gets its own fresh ``seq``
+    (§10), in id order. Returns how many cells were requeued."""
+    stamp = now()
+    with write(conn):
+        rows = conn.execute(
+            "SELECT id FROM cells WHERE run_id = ? AND status = 'failed' ORDER BY id",
+            (run_id,),
+        ).fetchall()
+        count = len(rows)
+        if count:
+            # The reviews go first, while the cells still read as failed.
+            conn.execute(
+                "DELETE FROM reviews WHERE cell_id IN"
+                " (SELECT id FROM cells WHERE run_id = ? AND status = 'failed')",
+                (run_id,),
+            )
+            top = next_value(conn, CELL_SEQ, count)
+            base = top - count
+            conn.executemany(
+                "UPDATE cells SET status = 'pending', value = NULL, error = NULL,"
+                " explanation = NULL, tries = 0, machine_id = NULL,"
+                " machine_name = NULL, served_model = NULL,"
+                " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
+                [
+                    (base + offset + 1, stamp, int(row[0]))
+                    for offset, row in enumerate(rows)
+                ],
+            )
+        return count
 
 
 def release_all_leases(conn: sqlite3.Connection, run_id: str | None = None) -> int:
@@ -369,8 +470,9 @@ def release_all_leases(conn: sqlite3.Connection, run_id: str | None = None) -> i
             top = next_value(conn, CELL_SEQ, count)
             base = top - count
             conn.executemany(
-                "UPDATE cells SET status = 'pending', lease_expires_at = NULL,"
-                " seq = ?, updated_at = ? WHERE id = ?",
+                "UPDATE cells SET status = 'pending',"
+                " machine_id = NULL, machine_name = NULL, served_model = NULL,"
+                " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
                 [
                     (base + offset + 1, stamp, int(row[0]))
                     for offset, row in enumerate(rows)
@@ -395,8 +497,9 @@ def release_expired_leases(conn: sqlite3.Connection) -> int:
             top = next_value(conn, CELL_SEQ, count)
             base = top - count
             conn.executemany(
-                "UPDATE cells SET status = 'pending', lease_expires_at = NULL,"
-                " seq = ?, updated_at = ? WHERE id = ?",
+                "UPDATE cells SET status = 'pending',"
+                " machine_id = NULL, machine_name = NULL, served_model = NULL,"
+                " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
                 [
                     (base + offset + 1, stamp, int(row[0]))
                     for offset, row in enumerate(rows)

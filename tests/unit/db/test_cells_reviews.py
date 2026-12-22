@@ -46,6 +46,10 @@ def test_lease_moves_pending_to_leased_and_back(conn: sqlite3.Connection, run_id
     assert leased.status == "leased"
     assert leased.lease_expires_at is not None
     assert leased.seq >= 1
+    # The lease records the machine that holds the cell (review nit: lease
+    # took machine_id and machine_name and ignored them).
+    assert leased.machine_id == "machine-1"
+    assert leased.machine_name == "synthetic-1"
 
     # Leasing the same cell again is a no-op: it is not pending any more.
     assert (
@@ -76,6 +80,9 @@ def test_lease_moves_pending_to_leased_and_back(conn: sqlite3.Connection, run_id
     released = cells.get_cell(conn, cell_ids[0])
     assert released.status == "pending"
     assert released.lease_expires_at is None
+    # The answer provenance goes with the lease: a released cell is open again.
+    assert released.machine_id is None
+    assert released.machine_name is None
 
     assert cells.release_all_leases(conn, run_id) == 0
 

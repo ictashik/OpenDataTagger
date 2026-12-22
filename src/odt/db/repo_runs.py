@@ -17,6 +17,7 @@ from typing import Any
 from odt.contracts import RunSnapshot
 from odt.db._common import dumps, new_id, now
 from odt.db.connection import write
+from odt.db.repo_cells import cancel_open_cells, resume_cancelled_cells, retry_failed_cells
 from odt.db.repo_columns import decode_spec, encode_spec
 
 
@@ -209,4 +210,59 @@ def set_status(
             conn.execute("UPDATE runs SET started_at = ? WHERE id = ?", (started_at, run_id))
         if finished_at is not None:
             conn.execute("UPDATE runs SET finished_at = ? WHERE id = ?", (finished_at, run_id))
+    return get_run(conn, run_id)
+
+
+def stop_run(conn: sqlite3.Connection, run_id: str) -> Run | None:
+    """Whole-run stop (§6, §12 ``odt stop RUN``): the run becomes ``stopped``
+    and its open cells (``pending``, ``leased``) become ``cancelled`` — one
+    transaction for the whole run, not one per cell. A late reply is ignored:
+    ``repo_cells.complete_cell`` only accepts ``leased`` cells. Returns the
+    new run row, or None when the run is unknown. Which transitions are legal
+    at a given moment is the engine's decision (T15); this is mechanical."""
+    with write(conn):
+        if get_run(conn, run_id) is None:
+            return None
+        cancel_open_cells(conn, run_id)
+        conn.execute(
+            "UPDATE runs SET status = 'stopped', wait_reason = NULL, finished_at = NULL"
+            " WHERE id = ?",
+            (run_id,),
+        )
+    return get_run(conn, run_id)
+
+
+def resume_run(conn: sqlite3.Connection, run_id: str) -> Run | None:
+    """Whole-run resume (§6: stopped → running; cancelled ──resume──▶ pending;
+    §12 ``odt resume RUN``): the run becomes ``running`` and its ``cancelled``
+    cells return to ``pending`` — one transaction for the whole run, not one
+    per cell. Returns the new run row, or None when the run is unknown."""
+    with write(conn):
+        if get_run(conn, run_id) is None:
+            return None
+        resume_cancelled_cells(conn, run_id)
+        conn.execute(
+            "UPDATE runs SET status = 'running', wait_reason = NULL, finished_at = NULL"
+            " WHERE id = ?",
+            (run_id,),
+        )
+    return get_run(conn, run_id)
+
+
+def retry_failed_run(conn: sqlite3.Connection, run_id: str) -> Run | None:
+    """Whole-run retry-failed (§6: finished|finished_with_errors → running;
+    failed ──manual retry──▶ pending; §12 ``odt retry-failed RUN``): the run
+    becomes ``running`` and its ``failed`` cells return to ``pending`` (tries
+    reset, reviews deleted, attempts kept) — one transaction for the whole run,
+    not one per cell. Returns the new run row, or None when the run is
+    unknown."""
+    with write(conn):
+        if get_run(conn, run_id) is None:
+            return None
+        retry_failed_cells(conn, run_id)
+        conn.execute(
+            "UPDATE runs SET status = 'running', wait_reason = NULL, finished_at = NULL"
+            " WHERE id = ?",
+            (run_id,),
+        )
     return get_run(conn, run_id)

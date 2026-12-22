@@ -27,6 +27,10 @@ def connect(path: str | Path) -> sqlite3.Connection:
     ``isolation_level=None`` puts sqlite3 in autocommit mode so that this module
     controls transactions explicitly with ``BEGIN IMMEDIATE`` (the default
     deferred mode would silently downgrade a write lock).
+
+    A connection belongs to one thread: sqlite3 binds it to the creating thread
+    (``check_same_thread``), so T15 opens one connection per worker thread and
+    never shares it across threads.
     """
     conn = sqlite3.connect(str(path), isolation_level=None)
     conn.row_factory = sqlite3.Row
