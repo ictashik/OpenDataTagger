@@ -48,6 +48,17 @@ def _build_mid_run(db_path: Path) -> tuple[str, list[int], int]:
         ).fetchall()
         cell_ids = [int(row[0]) for row in rows]
         # Two answers recorded, one lease held, one review made, one attempt logged.
+        # §6: done comes from leased, so the engine leases before it records.
+        for cell_id in cell_ids[:2]:
+            leased = cells.lease(
+                connection,
+                run.id,
+                cell_id,
+                machine_id="machine-1",
+                machine_name="synthetic-1",
+                lease_seconds=60.0,
+            )
+            assert leased is not None and leased.status == "leased"
         cells.complete_cell(
             connection,
             cell_ids[0],
