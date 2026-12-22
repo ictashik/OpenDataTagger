@@ -5,3 +5,8 @@
 rag_projects.json
 .secret_key
 media/
+
+# Data the running app writes. Never tracked; the app creates each when missing.
+AthensMT/db.sqlite3
+AthensMT/projects.csv
+AthensMT/stats.csv
