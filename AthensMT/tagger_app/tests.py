@@ -187,3 +187,34 @@ class SettingsHardeningTests(_IsolatedRegistryMixin, TestCase):
             response = self.client.get(settings.MEDIA_URL + '../t05_secret.txt')
             self.assertEqual(response.status_code, 404)
             self.assertNotIn(b'secret outside media root', response.content)
+
+    def test_static_file_served_with_debug_off(self):
+        # Review finding 1: with DEBUG off, runserver served no static
+        # files, so /static/tagger_app/js/graph_view.js (the Define
+        # Columns graph view) and the admin CSS 404'd in the real
+        # runserver-based deployments. The explicit STATIC_URL route must
+        # serve them with DEBUG off.
+        static_url = '/' + settings.STATIC_URL.lstrip('/')
+        with override_settings(DEBUG=False):
+            response = self.client.get(static_url + 'tagger_app/js/graph_view.js')
+            self.assertEqual(response.status_code, 200)
+            payload = b''.join(response.streaming_content)
+            response.close()
+        js_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            'static', 'tagger_app', 'js', 'graph_view.js')
+        with open(js_path, 'rb') as fh:
+            self.assertEqual(payload, fh.read())
+
+    def test_static_path_traversal_is_refused(self):
+        # A static URL that escapes a static root with '..' must be
+        # refused with 404, never serve a file outside it.
+        static_url = '/' + settings.STATIC_URL.lstrip('/')
+        outside = os.path.join(self.tmp_dir, 't05_static_secret.txt')
+        with open(outside, 'wb') as fh:
+            fh.write(b'secret outside static root\n')
+        with override_settings(DEBUG=False):
+            response = self.client.get(static_url + '../t05_static_secret.txt')
+            self.assertEqual(response.status_code, 404)
+            content = getattr(response, 'content', b'')
+            self.assertNotIn(b'secret outside static root', content)
