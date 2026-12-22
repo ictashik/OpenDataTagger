@@ -1,21 +1,32 @@
 """Fake Ollama and fake router servers for tests (DESIGN §8, §9).
 
 ONE ASGI app in two modes. Tests never call a real machine (RULES §5.4); every
-provider test runs against this module, in process or on a loopback socket:
+provider test runs against this module, in process, on a loopback socket or as
+a separate process:
 
 - in process:   ``httpx.ASGITransport(app=FakeServer(mode="ollama"))``
 - real socket:  ``with serve(FakeServer(mode="router")) as base_url: …``
                 (uvicorn in a daemon thread; host is always 127.0.0.1)
+- killable:     ``with LoopbackServer(server) as running:`` then
+                ``running.kill()`` and ``running.start()`` (same port)
 - CLI:          ``python -m odt.testing.fake_server --port 0 --mode router``
-                (prints the bound base URL on its first stdout line)
+                (prints the bound base URL on its first stdout line; ``--help``
+                lists the switches; kill the process to kill the machine)
+
+Several machines: run one server per ``ollama`` host; a ``router`` has one per
+entry of ``backends``.
 
 Behaviour switches (plain attributes; set them on the instance before the
 request, or mutate between requests):
 
 - ``delay_s``: sleep before answering every request (timeout tests).
+  ``completion_delay_s`` delays completions only, so health probes stay quick.
 - ``fail_nth``: every Nth request fails with ``fail_status`` (default 500) and
   an error body carrying ``fail_code`` and ``failure_message`` when set. The
-  count includes discovery requests, so plan probe + completion calls together.
+  count includes discovery requests unless ``fail_completions_only`` is set,
+  which counts and fails completions only (a host whose probe works).
+- ``invalid_nth``: every Nth completion answers 200 with content that is not
+  JSON (outcome ``invalid``, §7).
 - ``malformed_body``: answer completions with 200 and an invalid JSON body.
 - ``finish_reason``, ``reply_content``, ``thinking_text``, ``thinking_field``,
   ``prompt_tokens``, ``completion_tokens``: the completion payload.
@@ -32,7 +43,11 @@ request, or mutate between requests):
   header value counts as missing.
 - Discovery data: ``version``, ``model_tags``, ``context_length`` (ollama);
   ``backends`` (router — several machines, different models and contexts).
-- ``requests``: the request log (method, path, headers, body) to assert on.
+
+The request log: ``requests`` in memory, in arrival order, with the ``status``
+answered (None while unanswered, and for good if the server was killed first).
+With ``log_path`` it is also appended to a file, which outlives the process;
+``read_request_log`` reads it back.
 """
 
 from __future__ import annotations
@@ -41,11 +56,14 @@ import argparse
 import asyncio
 import contextlib
 import json
+import logging
 import threading
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Iterator
-from dataclasses import dataclass
-from typing import Any, Literal
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Literal, Self
 
 import uvicorn
 
@@ -66,6 +84,8 @@ class LoggedRequest:
     path: str
     headers: dict[str, str]
     body: bytes
+    received_at: float = 0.0  # time.time() on arrival
+    status: int | None = None  # None: never answered
 
     def json_body(self) -> Any:
         """The parsed JSON body; raises ValueError when it is not valid JSON."""
@@ -88,7 +108,7 @@ class FakeServer:
     """The ASGI app: mode "ollama" speaks the §8 wire format, mode "router"
     the §9 contract. Everything a test needs to switch is a public attribute."""
 
-    def __init__(self, mode: Mode = "ollama") -> None:
+    def __init__(self, mode: Mode = "ollama", *, log_path: Path | str | None = None) -> None:
         if mode not in ("ollama", "router"):
             raise ValueError(f"unknown mode: {mode!r} (expected 'ollama' or 'router')")
         self.mode = mode
@@ -100,7 +120,10 @@ class FakeServer:
         self.backends: list[FakeBackend] = _default_backends()
         # behaviour switches
         self.delay_s: float = 0.0
+        self.completion_delay_s: float = 0.0
         self.fail_nth: int | None = None
+        self.fail_completions_only: bool = False
+        self.invalid_nth: int | None = None
         self.fail_status: int = 500
         self.fail_code: str | None = None
         self.failure_message: str = "fake failure"
@@ -118,7 +141,11 @@ class FakeServer:
         self.force_model: str | None = None
         # the request log
         self.requests: list[LoggedRequest] = []
+        self.log_path = None if log_path is None else Path(log_path)
+        if self.log_path is not None:
+            _end_last_line(self.log_path)
         self._count: int = 0
+        self._completions: int = 0
 
     # -- ASGI entry point -------------------------------------------------
 
@@ -132,10 +159,38 @@ class FakeServer:
         }
         body = await _read_body(receive)
         self._count += 1
-        self.requests.append(LoggedRequest(method=method, path=path, headers=headers, body=body))
-        if self.delay_s > 0:
-            await asyncio.sleep(self.delay_s)
-        status, response_headers, response_body = self._respond(method, path, body, headers)
+        is_completion = method == "POST" and path == self._completion_path
+        if is_completion:
+            self._completions += 1
+        entry = LoggedRequest(
+            method=method, path=path, headers=headers, body=body, received_at=time.time()
+        )
+        index = len(self.requests)
+        self.requests.append(entry)
+        log_id = uuid.uuid4().hex  # unique across restarts that share one file
+        self._write_log(_request_record(log_id, entry))
+        # decided on arrival, so a slow request keeps its own turn
+        fail = self._should_fail(is_completion)
+        invalid = (
+            is_completion
+            and self.invalid_nth is not None
+            and self._completions % self.invalid_nth == 0
+        )
+        delay = self.delay_s + (self.completion_delay_s if is_completion else 0.0)
+        if delay > 0:
+            await asyncio.sleep(delay)
+        if fail:
+            status, response_headers, response_body = _json_response(
+                self.fail_status, self._failure_body()
+            )
+        else:
+            status, response_headers, response_body = self._respond(
+                method, path, body, headers, invalid=invalid
+            )
+        # logged before it is sent: a client that has the answer finds it here
+        if index < len(self.requests) and self.requests[index] is entry:
+            self.requests[index] = replace(entry, status=status)
+        self._write_log({"event": "response", "id": log_id, "status": status})
         await send(
             {
                 "type": "http.response.start",
@@ -148,19 +203,30 @@ class FakeServer:
         )
         await send({"type": "http.response.body", "body": response_body})
 
+    def _write_log(self, record: dict[str, Any]) -> None:
+        if self.log_path is None:
+            return
+        # opened per line: what is written survives the process being killed
+        with self.log_path.open("a", encoding="utf-8") as log:
+            log.write(json.dumps(record) + "\n")
+
     # -- routing -----------------------------------------------------------
 
+    @property
+    def _completion_path(self) -> str:
+        return "/v1/chat/completions" if self.mode == "ollama" else "/batch/v1/chat/completions"
+
     def _respond(
-        self, method: str, path: str, body: bytes, headers: dict[str, str]
+        self, method: str, path: str, body: bytes, headers: dict[str, str], *, invalid: bool
     ) -> tuple[int, list[tuple[str, str]], bytes]:
-        if self._should_fail():
-            return _json_response(self.fail_status, self._failure_body())
+        if method == "POST" and path == self._completion_path:
+            return self._completion_response(body, headers, invalid=invalid)
         if self.mode == "ollama":
-            return self._respond_ollama(method, path, body, headers)
-        return self._respond_router(method, path, body, headers)
+            return self._respond_ollama(method, path, body)
+        return self._respond_router(method, path)
 
     def _respond_ollama(
-        self, method: str, path: str, body: bytes, headers: dict[str, str]
+        self, method: str, path: str, body: bytes
     ) -> tuple[int, list[tuple[str, str]], bytes]:
         if method == "GET" and path == "/api/version":
             return _json_response(200, {"version": self.version})
@@ -170,23 +236,21 @@ class FakeServer:
             )
         if method == "POST" and path == "/api/show":
             return _json_response(200, self._ollama_show(body))
-        if method == "POST" and path == "/v1/chat/completions":
-            return self._completion_response(body, headers)
         return _not_found(method, path)
 
-    def _respond_router(
-        self, method: str, path: str, body: bytes, headers: dict[str, str]
-    ) -> tuple[int, list[tuple[str, str]], bytes]:
+    def _respond_router(self, method: str, path: str) -> tuple[int, list[tuple[str, str]], bytes]:
         if method == "GET" and path == "/router/status":
             return _json_response(200, self._router_status())
-        if method == "POST" and path == "/batch/v1/chat/completions":
-            return self._completion_response(body, headers)
         return _not_found(method, path)
 
     # -- payloads ----------------------------------------------------------
 
-    def _should_fail(self) -> bool:
-        return self.fail_nth is not None and self._count % self.fail_nth == 0
+    def _should_fail(self, is_completion: bool) -> bool:
+        if self.fail_nth is None:
+            return False
+        if not self.fail_completions_only:
+            return self._count % self.fail_nth == 0
+        return is_completion and self._completions % self.fail_nth == 0
 
     def _failure_body(self) -> dict[str, Any]:
         error: dict[str, Any] = {"message": self.failure_message}
@@ -221,7 +285,7 @@ class FakeServer:
         }
 
     def _completion_response(
-        self, body: bytes, request_headers: dict[str, str]
+        self, body: bytes, request_headers: dict[str, str], *, invalid: bool
     ) -> tuple[int, list[tuple[str, str]], bytes]:
         if self.malformed_body:
             return 200, [("content-type", "application/json")], b"{not-json"
@@ -249,7 +313,8 @@ class FakeServer:
                 headers.append(("x-router-backend", backend_name))
             if not self.omit_model_header:
                 headers.append(("x-router-model", model_tag))
-        message: dict[str, Any] = {"role": "assistant", "content": self._reply_content(request)}
+        content = "not json" if invalid else self._reply_content(request)
+        message: dict[str, Any] = {"role": "assistant", "content": content}
         if self.thinking_text is not None:
             message[self.thinking_field] = self.thinking_text
         payload = {
@@ -418,35 +483,160 @@ def _not_found(method: str, path: str) -> tuple[int, list[tuple[str, str]], byte
     return _json_response(404, {"error": {"message": f"no route for {method} {path}"}})
 
 
+# -- the request log file -----------------------------------------------------
+
+
+def _request_record(log_id: str, entry: LoggedRequest) -> dict[str, Any]:
+    return {
+        "event": "request",
+        "id": log_id,
+        "received_at": entry.received_at,
+        "method": entry.method,
+        "path": entry.path,
+        "headers": entry.headers,
+        "body": entry.body.decode("utf-8", errors="surrogateescape"),
+    }
+
+
+def _end_last_line(path: Path) -> None:
+    """Close a line a killed server left half written, before appending more."""
+    if not path.exists():
+        return
+    with path.open("rb+") as log:
+        if log.seek(0, 2) == 0:
+            return
+        log.seek(-1, 2)
+        if log.read(1) != b"\n":
+            log.write(b"\n")
+
+
+def read_request_log(path: Path | str) -> list[LoggedRequest]:
+    """The requests a server with ``log_path=path`` received, in arrival order.
+
+    ``status`` is None for a request that was never answered. A line cut short
+    by a kill is ignored.
+    """
+    entries: dict[str, LoggedRequest] = {}
+    for line in Path(path).read_text(encoding="utf-8").split("\n")[:-1]:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if record["event"] == "request":
+            entries[record["id"]] = LoggedRequest(
+                method=record["method"],
+                path=record["path"],
+                headers=record["headers"],
+                body=record["body"].encode("utf-8", errors="surrogateescape"),
+                received_at=record["received_at"],
+            )
+        elif record["id"] in entries:
+            entries[record["id"]] = replace(entries[record["id"]], status=record["status"])
+    return list(entries.values())
+
+
 # -- running for real (loopback only) -------------------------------------------
+
+
+class LoopbackServer:
+    """A FakeServer under uvicorn in a daemon thread, which can be killed.
+
+    ``start`` binds 127.0.0.1; ``port`` 0 lets the OS pick a free port (RULES
+    §5.5) and every later ``start`` takes that same port again, so a killed
+    machine comes back at its old address. ``kill`` drops every connection
+    without a reply, as a killed process does; ``stop`` lets requests in flight
+    finish first. The FakeServer, with its switches and log, lives through both.
+    """
+
+    def __init__(self, server: FakeServer, *, host: str = "127.0.0.1", port: int = 0) -> None:
+        self.server = server
+        self.host = host
+        self.port = port
+        self._uvicorn: uvicorn.Server | None = None
+        self._thread: threading.Thread | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    @property
+    def base_url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+    def start(self) -> str:
+        """Listen (again) and return the base URL."""
+        if self._thread is not None:
+            raise RuntimeError("fake server is already running")
+        config = uvicorn.Config(self.server, host=self.host, port=self.port, log_level="warning")
+        uvicorn_server = uvicorn.Server(config)
+
+        async def _serve() -> None:
+            self._loop = asyncio.get_running_loop()
+            await uvicorn_server.serve()
+
+        def _run() -> None:
+            # uvicorn logs why it cannot listen, then exits: the loop below reports it
+            with contextlib.suppress(SystemExit):
+                asyncio.run(_serve())
+
+        thread = threading.Thread(target=_run, name="odt-fake-server", daemon=True)
+        thread.start()
+        deadline = time.monotonic() + STARTUP_TIMEOUT_S
+        while not (uvicorn_server.started and uvicorn_server.servers):
+            if not thread.is_alive() or time.monotonic() >= deadline:
+                uvicorn_server.should_exit = True
+                thread.join(timeout=STARTUP_TIMEOUT_S)
+                raise RuntimeError(f"fake server did not start on port {self.port}")
+            time.sleep(0.005)
+        self._uvicorn = uvicorn_server
+        self._thread = thread
+        self.port = _bound_port(uvicorn_server)
+        return self.base_url
+
+    def stop(self) -> None:
+        """Shut down, answering what is in flight. A no-op when not running."""
+        if self._uvicorn is None or self._thread is None:
+            return
+        self._uvicorn.should_exit = True
+        self._thread.join(timeout=STARTUP_TIMEOUT_S)
+        self._uvicorn = self._thread = self._loop = None
+
+    def kill(self) -> None:
+        """Go away at once: no reply to anything in flight. Returns when gone."""
+        uvicorn_server, thread, loop = self._uvicorn, self._thread, self._loop
+        if uvicorn_server is None or thread is None or loop is None:
+            return
+
+        def _drop() -> None:
+            uvicorn_server.should_exit = True
+            uvicorn_server.force_exit = True
+            for listener in uvicorn_server.servers:
+                listener.close()
+            for connection in list(uvicorn_server.server_state.connections):
+                connection.transport.abort()
+            for task in list(uvicorn_server.server_state.tasks):
+                task.cancel()
+
+        # uvicorn would report each cancelled request as an application error
+        errors = logging.getLogger("uvicorn.error")
+        was_disabled, errors.disabled = errors.disabled, True
+        try:
+            loop.call_soon_threadsafe(_drop)
+            thread.join(timeout=STARTUP_TIMEOUT_S)
+        finally:
+            errors.disabled = was_disabled
+        self._uvicorn = self._thread = self._loop = None
+
+    def __enter__(self) -> Self:
+        self.start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.stop()
 
 
 @contextlib.contextmanager
 def serve(server: FakeServer, *, host: str = "127.0.0.1", port: int = 0) -> Iterator[str]:
-    """Run ``server`` under uvicorn in a daemon thread; yield its base URL.
-
-    The host defaults to 127.0.0.1 and ``port`` 0 lets the OS pick a free port
-    (RULES §5.5: never occupy a taken port). The bound base URL is
-    ``http://host:port``.
-    """
-    config = uvicorn.Config(server, host=host, port=port, log_level="warning")
-    uvicorn_server = uvicorn.Server(config)
-    thread = threading.Thread(target=uvicorn_server.run, name="odt-fake-server", daemon=True)
-    thread.start()
-    deadline = time.monotonic() + STARTUP_TIMEOUT_S
-    while time.monotonic() < deadline:
-        if uvicorn_server.started and uvicorn_server.servers:
-            break
-        time.sleep(0.005)
-    else:
-        uvicorn_server.should_exit = True
-        thread.join(timeout=STARTUP_TIMEOUT_S)
-        raise RuntimeError("fake server did not start in time")
-    try:
-        yield f"http://{host}:{_bound_port(uvicorn_server)}"
-    finally:
-        uvicorn_server.should_exit = True
-        thread.join(timeout=STARTUP_TIMEOUT_S)
+    """Run ``server`` on a loopback socket; yield its base URL (LoopbackServer)."""
+    with LoopbackServer(server, host=host, port=port) as running:
+        yield running.base_url
 
 
 def _bound_port(uvicorn_server: uvicorn.Server) -> int:
@@ -457,30 +647,109 @@ def _bound_port(uvicorn_server: uvicorn.Server) -> int:
     return int(sockets[0].getsockname()[1])
 
 
+# -- the command line -----------------------------------------------------------
+
+
+def _positive(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
+def _backend(spec: str) -> dict[str, Any]:
+    """``name=N[,model=TAG][,context=N][,slots=N]`` → FakeBackend arguments."""
+    keys = {"name": "name", "model": "model", "context": "context", "slots": "batch_slots"}
+    fields: dict[str, Any] = {}
+    for part in spec.split(","):
+        key, separator, value = part.partition("=")
+        if not separator or key not in keys or not value:
+            raise argparse.ArgumentTypeError(
+                f"expected name=N[,model=TAG][,context=N][,slots=N], got {spec!r}"
+            )
+        fields[keys[key]] = int(value) if key in ("context", "slots") else value
+    if "name" not in fields:
+        raise argparse.ArgumentTypeError(f"a backend needs a name: {spec!r}")
+    return fields
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m odt.testing.fake_server",
+        description="Fake Ollama / fleet-router server for tests (DESIGN §8, §9). Loopback only.",
+    )
+    add = parser.add_argument
+    add("--port", type=int, default=0, help="port on 127.0.0.1 (0: the OS picks a free one)")
+    add("--mode", choices=("ollama", "router"), default="ollama", help="which contract to emulate")
+    add("--log-file", help="append the request log here (see read_request_log)")
+    add(
+        "--model",
+        action="append",
+        help="model tag served; repeatable for ollama. Router: the tag of the default backends",
+    )
+    add("--context", type=_positive, help="context length (ollama, and the default backends)")
+    add(
+        "--backend",
+        action="append",
+        type=_backend,
+        metavar="name=N[,model=TAG][,context=N][,slots=N]",
+        help="router: one machine; repeat for several (default: alpha and beta)",
+    )
+    add("--honour-schema", action="store_true", help="answer to match the requested schema")
+    add("--delay", type=float, default=0.0, help="seconds before each completion is answered")
+    add("--fail-nth", type=_positive, help="fail every Nth completion (discovery is unaffected)")
+    add("--fail-status", type=int, default=500, help="HTTP status of those failures")
+    add("--fail-code", help="error.code of those failures, e.g. no_capacity")
+    add("--invalid-nth", type=_positive, help="every Nth completion answers with invalid JSON")
+    add("--finish-reason", default="stop", help="finish_reason of completions, e.g. length")
+    add("--omit-provenance", action="store_true", help="router: leave out both reply headers")
+    return parser
+
+
+def build_server(args: argparse.Namespace) -> FakeServer:
+    """The FakeServer the command-line arguments describe."""
+    server = FakeServer(mode=args.mode, log_path=args.log_file)
+    if args.model:
+        if args.mode == "router" and len(args.model) > 1:
+            raise ValueError("a router backend runs one model: use --backend for several")
+        server.model_tags = list(args.model)
+        for backend in server.backends:
+            backend.model = args.model[0]
+    if args.context is not None:
+        server.context_length = args.context
+        for backend in server.backends:
+            backend.context = args.context
+    if args.backend:
+        unnamed: dict[str, Any] = {}
+        if args.model:
+            unnamed["model"] = args.model[0]
+        if args.context is not None:
+            unnamed["context"] = args.context
+        server.backends = [FakeBackend(**{**unnamed, **fields}) for fields in args.backend]
+    server.honour_schema = args.honour_schema
+    server.completion_delay_s = args.delay
+    server.fail_nth = args.fail_nth
+    server.fail_completions_only = True
+    server.fail_status = args.fail_status
+    server.fail_code = args.fail_code
+    server.invalid_nth = args.invalid_nth
+    server.finish_reason = args.finish_reason
+    server.omit_backend_header = server.omit_model_header = args.omit_provenance
+    return server
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry: ``python -m odt.testing.fake_server --port N --mode MODE``.
 
     Binds 127.0.0.1 only and prints the base URL on the first stdout line, so a
     test can parse it (``--port 0`` = OS-assigned free port).
     """
-    parser = argparse.ArgumentParser(
-        prog="python -m odt.testing.fake_server",
-        description="Fake Ollama / fleet-router server for tests (DESIGN §8, §9). Loopback only.",
-    )
-    parser.add_argument(
-        "--port",
-        type=int,
-        default=0,
-        help="TCP port to bind on 127.0.0.1 (0: the OS picks a free port)",
-    )
-    parser.add_argument(
-        "--mode",
-        choices=("ollama", "router"),
-        default="ollama",
-        help="which contract to emulate",
-    )
+    parser = _parser()
     args = parser.parse_args(argv)
-    server = FakeServer(mode=args.mode)
+    try:
+        server = build_server(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     with serve(server, port=args.port) as base_url:
         print(base_url, flush=True)
         try:
