@@ -432,6 +432,7 @@ def define_columns_view(request):
             test_pid, test_csv, test_cfg = create_image_test_run_project(
                 csv_path, config_path, base_name, image_naming_col, image_format,
             )
+            update_project(test_pid, input_columns=json.dumps(input_cols))
             request.session['csv_filepath']    = test_csv
             request.session['config_filepath'] = test_cfg
             request.session['project_id']      = test_pid
@@ -462,6 +463,8 @@ def define_columns_view(request):
     context = {
         'columns':       all_columns,
         'columns_json':  json.dumps(all_columns),
+        # The project's saved choice, not whatever this browser saved last.
+        'selected_columns': _resolve_input_columns(request) or [],
         'config_data':   config_data,
         'mode':          mode,
         'image_models':  [],

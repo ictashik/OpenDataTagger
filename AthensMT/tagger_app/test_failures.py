@@ -1112,5 +1112,50 @@ class OneLiveRunPerProjectTests(FailureTestBase):
                          self.client.session["tagging_session_key"])
 
 
+class SavedColumnsReachEveryStartTests(FailureTestBase):
+
+    def test_define_columns_prechecks_the_saved_columns(self):
+        # Reopening project A after defining project B pre-checked B's
+        # columns, so saving A's layout again replaced A's saved columns.
+        first = self._media_path("a.csv")
+        pd.DataFrame({"name": ["x"], "secret": ["s"]}).to_csv(first, index=False)
+        with open(first, "rb") as f:
+            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
+        self._define(["name"], ["verdict"], ["classify {name}"])
+        project_id = self.client.session["project_id"]
+        second = self._media_path("b.csv")
+        pd.DataFrame({"secret": ["s"], "name": ["x"]}).to_csv(second, index=False)
+        with open(second, "rb") as f:
+            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
+        self._define(["secret"], ["verdict"], ["classify {name}"])
+
+        self.client.get(reverse("project_open", args=[project_id]) + "?action=edit")
+        response = self.client.get(reverse("define_columns"))
+
+        self.assertEqual(response.context["selected_columns"], ["name"])
+        checked = [line for line in response.content.decode().split("<label")
+                   if 'class="chip-cb"' in line and "checked" in line]
+        self.assertEqual(len(checked), 1)
+        self.assertIn('value="name"', checked[0])
+
+    def test_image_test_run_with_no_input_columns_starts(self):
+        # The throwaway test project had no saved columns, and an empty
+        # session list counts as unknown: Test Run bounced back to Define
+        # Columns.
+        csv_path = self.write_source_csv(n_rows=2)
+        with mock.patch.object(utils, "IMAGE_CONNECTIONS_CSV",
+                               self._media_path("image_connections.csv")):
+            with open(csv_path, "rb") as f:
+                self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "image"})
+            self.client.post(reverse("define_columns"), {
+                "output_column": ["picture"], "prompt_template": ["draw {name}"],
+                "test_run": "1",
+            })
+            with mock.patch.object(views.threading, "Thread") as thread:
+                response = self.client.get(reverse("tagging"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(thread.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
