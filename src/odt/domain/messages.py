@@ -1,0 +1,89 @@
+"""The exact prompt messages of DESIGN §7 (``prompt_format: 2``).
+
+::
+
+    system:
+    You label one record of a dataset at a time.
+    Fields generated earlier for this record are facts.
+    Reply only with JSON that matches the given schema.
+
+    user:
+    Record:
+      <column>: <value>          (inputs in file order, then outputs by position)
+
+    [Context from '<condition column>':   (only with condition.send_context)
+      Prompt: …
+      Answer: …
+      Explanation: …]
+
+    Task: <rendered prompt>
+
+The blocks are separated by one blank line; the condition block appears only
+when the column's ``send_context`` is set and the condition column was
+generated for this row (the engine decides that and passes a
+``ConditionContext``).
+"""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+from odt.contracts import ColumnSpec
+from odt.domain.templates import render_prompt
+
+SYSTEM_TEXT = (
+    "You label one record of a dataset at a time.\n"
+    "Fields generated earlier for this record are facts.\n"
+    "Reply only with JSON that matches the given schema."
+)
+
+
+@dataclass(frozen=True)
+class ConditionContext:
+    """The earlier generated field a condition points at (DESIGN §7).
+
+    The engine builds this only when ``condition.send_context`` is set and the
+    condition column was generated for this row; ``build_messages`` drops it
+    otherwise. ``prompt`` is the condition column's raw prompt template; it is
+    rendered with the same context as the task prompt.
+    """
+
+    column: str
+    prompt: str
+    answer: str
+    explanation: str
+
+
+def build_messages(
+    spec: ColumnSpec,
+    record: Sequence[tuple[str, str]],
+    context: Mapping[str, str],
+    condition: ConditionContext | None = None,
+) -> tuple[dict[str, str], ...]:
+    """The system and user messages for one cell, exactly as DESIGN §7 fixes
+    them.
+
+    ``record`` is the row's values in display order: input columns in file
+    order, then the outputs generated so far by position. ``context`` is the
+    cell's resolved context: only its names substitute ``{Column}``
+    placeholders in the task prompt; every other brace stays as written.
+    """
+    rendered_prompt = render_prompt(spec.prompt, context)
+    record_block = "\n".join(["Record:", *(f"  {name}: {value}" for name, value in record)])
+    blocks = [record_block]
+    if condition is not None and spec.condition is not None and spec.condition.send_context:
+        condition_prompt = render_prompt(condition.prompt, context)
+        blocks.append(
+            "\n".join(
+                [
+                    f"Context from '{condition.column}':",
+                    f"  Prompt: {condition_prompt}",
+                    f"  Answer: {condition.answer}",
+                    f"  Explanation: {condition.explanation}",
+                ]
+            )
+        )
+    blocks.append(f"Task: {rendered_prompt}")
+    return (
+        {"role": "system", "content": SYSTEM_TEXT},
+        {"role": "user", "content": "\n\n".join(blocks)},
+    )

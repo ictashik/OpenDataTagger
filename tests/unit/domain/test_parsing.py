@@ -1,0 +1,235 @@
+"""Parser and value canonicalisation (DESIGN §7, invariant I1).
+
+Acceptance: accepts fenced and whitespace-padded JSON; rejects wrong enum
+values, out-of-range numbers (min/max) and truncated JSON. Synthetic data only.
+"""
+
+from typing import Any
+
+import pytest
+
+from odt.contracts import AnswerType, ColumnSpec, CompletionResult, Outcome
+from odt.domain.parsing import parse_completion
+
+
+def _result(text: str, finish_reason: str = "stop") -> CompletionResult:
+    return CompletionResult(
+        text=text,
+        prompt_tokens=0,
+        completion_tokens=0,
+        thinking_chars=0,
+        elapsed_ms=0,
+        served_by="synthetic-1",
+        model="synthetic",
+        finish_reason=finish_reason,
+    )
+
+
+def _spec(**overrides: Any) -> ColumnSpec:
+    overrides.setdefault("explain", False)
+    return ColumnSpec(name="col", prompt="p", **overrides)  # type: ignore[arg-type]
+
+
+BOOL_SPEC = _spec(type=AnswerType.BOOL)
+NUMBER_SPEC = _spec(type=AnswerType.NUMBER, minimum=0.0, maximum=10.0)
+CATEGORY_SPEC = _spec(type=AnswerType.CATEGORY, options=("alpha", "beta"))
+JSON_SPEC = _spec(type=AnswerType.JSON, json_schema=None)
+
+# --- accepted replies ------------------------------------------------------
+
+
+def test_accepts_plain_json() -> None:
+    parsed = parse_completion(_result('{"answer": "yes"}'), BOOL_SPEC)
+    assert parsed.outcome is Outcome.OK
+    assert parsed.value == "yes"
+    assert parsed.error == ""
+
+
+def test_accepts_whitespace_padded_json() -> None:
+    parsed = parse_completion(_result('\n\n   {"answer": "no"}   \n\n'), BOOL_SPEC)
+    assert parsed.outcome is Outcome.OK
+    assert parsed.value == "no"
+
+
+def test_accepts_fenced_json() -> None:
+    parsed = parse_completion(_result('```json\n{"answer": "yes"}\n```'), BOOL_SPEC)
+    assert parsed.outcome is Outcome.OK
+    assert parsed.value == "yes"
+
+
+def test_accepts_fence_without_a_language_tag() -> None:
+    parsed = parse_completion(_result('```\n{"answer": "yes"}\n```'), BOOL_SPEC)
+    assert parsed.outcome is Outcome.OK
+
+
+def test_accepts_single_line_fence() -> None:
+    parsed = parse_completion(_result('```{"answer": "yes"}```'), BOOL_SPEC)
+    assert parsed.outcome is Outcome.OK
+
+
+def test_accepts_text_answers_verbatim() -> None:
+    parsed = parse_completion(_result('{"answer": "  hello  "}'), _spec(type=AnswerType.TEXT))
+    assert parsed.value == "  hello  "
+
+
+def test_accepts_category_option() -> None:
+    assert parse_completion(_result('{"answer": "alpha"}'), CATEGORY_SPEC).value == "alpha"
+
+
+def test_accepts_number_and_renders_shortest_decimal_form() -> None:
+    # An integer and the same value as a float canonicalise identically.
+    assert parse_completion(_result('{"answer": 5}'), NUMBER_SPEC).value == "5.0"
+    assert parse_completion(_result('{"answer": 5.0}'), NUMBER_SPEC).value == "5.0"
+    assert parse_completion(_result('{"answer": 1.500}'), NUMBER_SPEC).value == "1.5"
+    assert parse_completion(_result('{"answer": 1.25}'), NUMBER_SPEC).value == "1.25"
+
+
+def test_number_bounds_are_inclusive() -> None:
+    assert parse_completion(_result('{"answer": 0}'), NUMBER_SPEC).outcome is Outcome.OK
+    assert parse_completion(_result('{"answer": 10}'), NUMBER_SPEC).outcome is Outcome.OK
+
+
+def test_accepts_json_type_and_compacts_it() -> None:
+    parsed = parse_completion(_result('{"answer": {"b": 1, "a": [1, 2], "c": null}}'), JSON_SPEC)
+    assert parsed.outcome is Outcome.OK
+    assert parsed.value == '{"b":1,"a":[1,2],"c":null}'
+
+
+def test_json_type_keeps_non_ascii_readable() -> None:
+    parsed = parse_completion(_result('{"answer": {"t": "caf\u00e9"}}'), JSON_SPEC)
+    assert parsed.value == '{"t":"caf\u00e9"}'
+
+
+def test_explanation_is_kept_when_the_column_asks_for_it() -> None:
+    spec = _spec(type=AnswerType.TEXT, explain=True)
+    parsed = parse_completion(_result('{"answer": "x", "explanation": "  why  "}'), spec)
+    assert parsed.outcome is Outcome.OK
+    assert parsed.value == "x"
+    assert parsed.explanation == "  why  "
+
+
+# --- rejected replies ------------------------------------------------------
+
+
+def test_rejects_wrong_enum_value() -> None:
+    parsed = parse_completion(_result('{"answer": "maybe"}'), BOOL_SPEC)
+    assert parsed.outcome is Outcome.INVALID
+    assert parsed.error
+
+
+def test_rejects_wrong_enum_case() -> None:
+    # The enum is ["yes", "no"]: case is part of the contract.
+    assert parse_completion(_result('{"answer": "YES"}'), BOOL_SPEC).outcome is Outcome.INVALID
+
+
+def test_rejects_category_outside_options() -> None:
+    parsed = parse_completion(_result('{"answer": "gamma"}'), CATEGORY_SPEC)
+    assert parsed.outcome is Outcome.INVALID
+    assert parsed.error
+
+
+def test_rejects_truncated_json() -> None:
+    assert parse_completion(_result('{"answer": "yes"'), BOOL_SPEC).outcome is Outcome.INVALID
+
+
+def test_rejects_json_with_trailing_comma() -> None:
+    assert parse_completion(_result('{"answer": "yes",}'), BOOL_SPEC).outcome is Outcome.INVALID
+
+
+def test_rejects_prose_around_the_json() -> None:
+    # Reasoning text is never part of the answer: the reply must be the JSON.
+    parsed = parse_completion(_result('Here you go: {"answer": "yes"}'), BOOL_SPEC)
+    assert parsed.outcome is Outcome.INVALID
+
+
+def test_rejects_non_object_json() -> None:
+    for text in ('["yes"]', '"yes"', "123", "null"):
+        assert parse_completion(_result(text), BOOL_SPEC).outcome is Outcome.INVALID
+
+
+def test_rejects_missing_answer() -> None:
+    assert parse_completion(_result('{"explanation": "x"}'), BOOL_SPEC).outcome is Outcome.INVALID
+
+
+def test_rejects_extra_property() -> None:
+    parsed = parse_completion(_result('{"answer": "yes", "extra": 1}'), BOOL_SPEC)
+    assert parsed.outcome is Outcome.INVALID
+
+
+def test_rejects_explanation_when_the_column_does_not_ask_for_it() -> None:
+    parsed = parse_completion(_result('{"answer": "yes", "explanation": "x"}'), BOOL_SPEC)
+    assert parsed.outcome is Outcome.INVALID
+
+
+def test_rejects_missing_explanation_when_required() -> None:
+    spec = _spec(type=AnswerType.TEXT, explain=True)
+    assert parse_completion(_result('{"answer": "x"}'), spec).outcome is Outcome.INVALID
+
+
+def test_rejects_non_string_explanation() -> None:
+    spec = _spec(type=AnswerType.TEXT, explain=True)
+    parsed = parse_completion(_result('{"answer": "x", "explanation": 42}'), spec)
+    assert parsed.outcome is Outcome.INVALID
+    assert parsed.error
+
+
+def test_rejects_number_below_minimum() -> None:
+    parsed = parse_completion(_result('{"answer": -1}'), NUMBER_SPEC)
+    assert parsed.outcome is Outcome.INVALID
+    assert "below" in parsed.error
+
+
+def test_rejects_number_above_maximum() -> None:
+    parsed = parse_completion(_result('{"answer": 11}'), NUMBER_SPEC)
+    assert parsed.outcome is Outcome.INVALID
+    assert "above" in parsed.error
+
+
+def test_number_bounds_are_checked_after_parsing() -> None:
+    # A huge integer is a valid JSON number but not finite as a float.
+    assert parse_completion(_result('{"answer": 1e400}'), NUMBER_SPEC).outcome is Outcome.INVALID
+
+
+def test_rejects_boolean_and_string_for_number_column() -> None:
+    # The schema says "number": JSON true and "5" are not numbers.
+    assert parse_completion(_result('{"answer": true}'), NUMBER_SPEC).outcome is Outcome.INVALID
+    assert parse_completion(_result('{"answer": "5"}'), NUMBER_SPEC).outcome is Outcome.INVALID
+
+
+def test_rejects_nan_and_infinity_constants() -> None:
+    assert parse_completion(_result('{"answer": NaN}'), NUMBER_SPEC).outcome is Outcome.INVALID
+    assert parse_completion(_result('{"answer": Infinity}'), NUMBER_SPEC).outcome is Outcome.INVALID
+
+
+def test_rejects_non_finite_value_inside_json_type_answer() -> None:
+    parsed = parse_completion(_result('{"answer": {"v": 1e400}}'), JSON_SPEC)
+    assert parsed.outcome is Outcome.INVALID
+
+
+def test_finish_reason_length_is_invalid_even_with_valid_json() -> None:
+    result = _result('{"answer": "yes"}', finish_reason="length")
+    parsed = parse_completion(result, BOOL_SPEC)
+    assert parsed.outcome is Outcome.INVALID
+    assert parsed.value is None
+
+
+# --- invariant I1 ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("spec", "text"),
+    [
+        (BOOL_SPEC, '{"answer": "maybe"}'),
+        (BOOL_SPEC, '{"answer": "yes"'),
+        (NUMBER_SPEC, '{"answer": -1}'),
+        (NUMBER_SPEC, '{"answer": NaN}'),
+        (CATEGORY_SPEC, '{"answer": "gamma"}'),
+        (JSON_SPEC, '{"answer": {"v": 1e400}}'),
+    ],
+)
+def test_i1_a_failure_is_never_stored_as_a_value(spec: ColumnSpec, text: str) -> None:
+    parsed = parse_completion(_result(text), spec)
+    assert parsed.outcome is Outcome.INVALID
+    assert parsed.value is None
+    assert parsed.explanation is None
+    assert parsed.error
