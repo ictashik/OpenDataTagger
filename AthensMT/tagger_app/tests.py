@@ -1,4 +1,4 @@
-from django.test import TestCase, Client
+from django.test import TestCase, Client, override_settings
 from django.urls import reverse
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.cache import cache
@@ -162,3 +162,28 @@ class SettingsHardeningTests(_IsolatedRegistryMixin, TestCase):
             )
         if 'ODT_TRUSTED_ORIGINS' not in os.environ:
             self.assertEqual(settings.CSRF_TRUSTED_ORIGINS, [])
+
+    def test_media_download_with_debug_off(self):
+        # With DEBUG off the dev static handler is gone; the explicit
+        # MEDIA_URL route must still serve files from MEDIA_ROOT.
+        with override_settings(DEBUG=False):
+            payload = b'odt t05 evidence\n'
+            target = os.path.join(settings.MEDIA_ROOT, 't05_download.txt')
+            with open(target, 'wb') as fh:
+                fh.write(payload)
+            response = self.client.get(settings.MEDIA_URL + 't05_download.txt')
+            self.assertEqual(response.status_code, 200)
+            # serve() returns a FileResponse: read its streaming content.
+            self.assertEqual(b''.join(response.streaming_content), payload)
+            response.close()
+
+    def test_media_path_traversal_is_refused(self):
+        # A media URL that escapes MEDIA_ROOT with '..' must not leak a
+        # file outside it.
+        outside = os.path.join(self.tmp_dir, 't05_secret.txt')
+        with open(outside, 'wb') as fh:
+            fh.write(b'secret outside media root\n')
+        with override_settings(DEBUG=False):
+            response = self.client.get(settings.MEDIA_URL + '../t05_secret.txt')
+            self.assertEqual(response.status_code, 404)
+            self.assertNotIn(b'secret outside media root', response.content)
