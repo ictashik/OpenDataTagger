@@ -260,8 +260,8 @@ def get_active_connection():
     return connections[0] if connections else dict(_DEFAULT_CONNECTION)
 
 
-def get_llm_client():
-    conn = get_active_connection()
+def get_llm_client(conn=None):
+    conn = conn or get_active_connection()
     client = openai.OpenAI(base_url=f"http://{conn['host']}:{conn['port']}/v1", api_key='ollama')
     return client, conn['model']
 
@@ -1851,7 +1851,7 @@ def _short_failure_reason(err):
     return reason[:200] + ('…' if len(reason) > 200 else '')
 
 
-def call_llm_tagging(system_prompt, user_prompt):
+def call_llm_tagging(system_prompt, user_prompt, conn=None):
     """
     Returns (best_answer, explanation, usage_dict).
     usage_dict keys: prompt_tokens, completion_tokens, elapsed_sec, host, port, model.
@@ -1860,14 +1860,17 @@ def call_llm_tagging(system_prompt, user_prompt):
     `explanation` — a failure is never a value. An empty reply from the model
     counts as a failure too. Callers must leave the cell empty on failure and
     must not record failed calls in the stats.
+
+    `conn` is the connection of the run making the call; without one, the
+    active connection.
     """
-    conn = get_active_connection()
+    conn = conn or get_active_connection()
     try:
         request_count = cache.get(LLM_CACHE_KEYS["requests"], 0) + 1
         cache.set(LLM_CACHE_KEYS["requests"], request_count, None)
 
         start_time = time.time()
-        client, model_name = get_llm_client()
+        client, model_name = get_llm_client(conn)
         response = client.chat.completions.create(
             model=model_name,
             messages=[
@@ -2368,7 +2371,7 @@ def load_reference_index(project_id):
     return vectors, meta
 
 
-def retrieve_reference_chunks(project_id, query_text, top_k=3):
+def retrieve_reference_chunks(project_id, query_text, top_k=3, conn=None):
     """Embed `query_text` with the same model the index was built with, then
     return the top_k reference chunks by cosine similarity. Plain numpy
     brute-force — adequate at the scale this feature targets (thousands to
@@ -2385,7 +2388,7 @@ def retrieve_reference_chunks(project_id, query_text, top_k=3):
     if not embedding_model:
         return []
     try:
-        embeds = embed_texts([query_text], embedding_model)
+        embeds = embed_texts([query_text], embedding_model, conn=conn)
         if not embeds:
             return []
         query_vec = np.array(embeds[0], dtype=np.float32)
@@ -2566,6 +2569,14 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
         total_rows = len(df)
         PROGRESS_STATUS[session_key] = new_run_progress(project_id, done=start_row, total=total_rows)
 
+        # T02: one run, one server and model. Read once here and passed to
+        # every model call, so editing the connection cannot split a column
+        # between two models. Image generation has its own connection.
+        conn = None
+        if mode != 'image':
+            conn = get_active_connection()
+            PROGRESS_STATUS[session_key]['connection'] = conn
+
         # For image mode, generated images go in a sibling folder under media/;
         # cells store the path relative to MEDIA_ROOT (not just the folder's
         # basename) so results/logs still render correctly now that uploads
@@ -2702,7 +2713,8 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
                 retrieved_chunks = []
                 if retrieval_cfg['enabled'] and project_id:
                     query_text = " ".join(str(v) for v in display_context.values())
-                    retrieved_chunks = retrieve_reference_chunks(project_id, query_text, top_k=retrieval_cfg['top_k'])
+                    retrieved_chunks = retrieve_reference_chunks(
+                        project_id, query_text, top_k=retrieval_cfg['top_k'], conn=conn)
 
                 user_prompt = (
                     f"Row {i+1}/{total_rows}:\n"
@@ -2756,7 +2768,8 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
                         )
                         image_urls = [settings.MEDIA_URL + p for p in all_paths]
                     else:
-                        best_answer, explanation, usage = call_llm_tagging(system_prompt, user_prompt)
+                        best_answer, explanation, usage = call_llm_tagging(
+                            system_prompt, user_prompt, conn=conn)
                         if best_answer is None:
                             # A failed call is not an answer: the cell stays
                             # empty, the failure is never recorded in the stats
