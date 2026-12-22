@@ -23,18 +23,24 @@ A file fails the check when:
    * the GitHub token prefixes ``ghp_``, ``gho_``, ``ghu_``, ``ghs_`` and
      ``github_pat_``, each followed by a run of 20 or more word characters;
    * a conservative secret-looking assignment: one of the words ``api_key``,
-     ``apikey``, ``secret``, ``token``, ``password`` (case-insensitive)
-     followed by an assignment operator and a quoted value of 16 or more
-     characters.
+     ``apikey``, ``secret``, ``token``, ``password`` (case-insensitive) as
+     part of the assigned name — the word may sit inside a longer name such
+     as SECRET_KEY, OPENAI_API_KEY, DB_PASSWORD or AUTH_TOKEN — followed by
+     an assignment operator and a quoted value of 16 or more characters.
 
    Every pattern here is written so that it does NOT match this script's own
    source; no complete bad value ever appears in this file. For the same
    reason (the bootstrap trap), ``tests/unit/test_check_repo.py`` builds every
    bad string programmatically from parts.
-3. its name ends in ``.csv``, ``.sqlite3`` or ``.env`` and it is not under
-   ``tests/fixtures/``. That exemption is for the extension rule only: the
-   address and key content rules still apply to ``tests/`` and ``docs/`` and
-   the other scanned trees. Extension violations are reported at line 0.
+3. its name ends in ``.csv`` or ``.sqlite3``, or it is an environment file
+   (ends in ``.env``, as ``prod.env`` does, or starts with ``.env.``, as
+   ``.env.local`` does), and it is not under ``tests/fixtures/``. That exemption
+   is for the extension rule only: the address and key content rules still
+   apply to ``tests/`` and ``docs/`` and the other scanned trees. Extension
+   violations are reported at line 0.
+
+Files that are not valid UTF-8 are scanned leniently (invalid bytes become
+U+FFFD); only files that look binary — they contain a NUL byte — are skipped.
 
 Usage: ``python scripts/check_repo.py [REPO_ROOT]`` — REPO_ROOT defaults to
 the current directory. Exit status: 0 clean, 1 violations found, 2 usage
@@ -54,7 +60,11 @@ SCAN_PREFIXES = ("src/", "web/", "tests/", "docs/", "scripts/")
 # The only place data-like files such as .csv may be committed.
 DATA_EXEMPT_PREFIX = "tests/fixtures/"
 # Extensions that must never be committed outside the exemption above.
-DISALLOWED_EXTENSIONS = (".csv", ".sqlite3", ".env")
+DISALLOWED_EXTENSIONS = (".csv", ".sqlite3")
+# Environment files: any name ending in ".env" (prod.env, .env), or starting
+# with ".env." (.env.local). A strict superset of the old endswith(".env").
+ENV_SUFFIX = ".env"
+ENV_PREFIX = ".env."
 
 # A complete dotted quad, not embedded in a longer dotted number: the guards
 # reject anything preceded or followed by a word character or a dot.
@@ -70,8 +80,13 @@ CONTENT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # followed by a run of 20 or more word characters.
     (re.compile(r"\b(?:gh[pous]_|github_pat_)[A-Za-z0-9_]{20,}\b"), "GitHub token"),
     # A conservative secret-looking assignment, e.g. password = "long value".
+    # The surrounding [\w-]* runs let the keyword sit inside a longer name:
+    # SECRET_KEY, OPENAI_API_KEY, DB_PASSWORD, AUTH_TOKEN and the like.
     (
-        re.compile(r"(?i)\b(?:api[_-]?key|secret|token|password)\s*[:=]\s*['\"][^'\"]{16,}['\"]"),
+        re.compile(
+            r"(?i)\b[\w-]*(?:api[_-]?key|secret|token|password)[\w-]*"
+            r"\s*[:=]\s*['\"][^'\"]{16,}['\"]"
+        ),
         "secret-looking assignment",
     ),
 ]
@@ -94,8 +109,9 @@ def _is_private_ipv4(quad: str) -> bool:
 def scan_text(path: str, text: str) -> list[str]:
     """Content violations in one file, as ``path:line: reason`` lines.
 
-    Pure function: no filesystem or git access. Callers skip undecodable
-    (binary) files; this function only ever sees text.
+    Pure function: no filesystem or git access. Callers skip binary files
+    (those containing a NUL byte) and hand over every other file's text,
+    decoded leniently when it is not valid UTF-8.
     """
     violations: list[str] = []
     for match in _IPV4_QUAD.finditer(text):
@@ -114,10 +130,14 @@ def extension_violation(path: str) -> str | None:
 
     Pure function. ``tests/fixtures/`` is exempt; ``AthensMT/`` needs no
     exemption here because the scope rule in main() never scans that tree.
+    Environment files count too: a name ending in ``.env`` (``prod.env``,
+    ``.env``) or starting with ``.env.`` (``.env.local``).
     """
     if path.startswith(DATA_EXEMPT_PREFIX):
         return None
     name = path.rsplit("/", 1)[-1].lower()
+    if name.endswith(ENV_SUFFIX) or name.startswith(ENV_PREFIX):
+        return f"{path}:0: disallowed file type (.env)"
     for ext in DISALLOWED_EXTENSIONS:
         if name.endswith(ext):
             return f"{path}:0: disallowed file type ({ext})"
@@ -180,10 +200,14 @@ def main(argv: list[str] | None = None) -> int:
         if violation is not None:
             violations.append(violation)
         try:
-            text = (repo_root / path).read_bytes().decode("utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue  # binary or unreadable: skipped gracefully
-        violations.extend(scan_text(path, text))
+            data = (repo_root / path).read_bytes()
+        except OSError:
+            continue  # unreadable: skipped gracefully
+        if b"\x00" in data:
+            continue  # binary: skipped, as undecodable files were before
+        # Not every text file is UTF-8: decode leniently (invalid bytes
+        # become U+FFFD) so e.g. a latin-1 file is still scanned.
+        violations.extend(scan_text(path, data.decode("utf-8", errors="replace")))
 
     for line in violations:
         print(line)
