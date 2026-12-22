@@ -1,0 +1,647 @@
+"""Cells repository: materialise, lease, complete, fail, releases, change feed.
+
+Every write here is one ``BEGIN IMMEDIATE`` transaction and every cell write
+stamps a fresh ``seq`` taken from the ``counters`` table inside that
+transaction (DESIGN §5) — never computed in Python. The CHECK constraints of
+0001_init.sql enforce I1 (a value exists only on done/skipped) and I3 (done
+carries machine, model, tokens and time) in the database itself.
+
+The §6 "ready/blocked" dependency rule is queryable from this module
+(``ready_pending_cells``, ``blocked_pending_cell_ids``, and the ``blocked``
+flag of ``cells_by_row_range``): a pending cell is **ready** when every cell
+it depends on in the same row is done, skipped, or has an ``edit`` review, and
+**blocked** when one of them is failed without an edit. A cell depends on
+earlier output columns of the same row by position: those in its resolved
+context (§7), plus ``condition.field`` when that names an earlier output column.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from odt.contracts import ColumnSpec
+from odt.db._common import now
+from odt.db.connection import write
+from odt.db.repo_counters import CELL_SEQ, next_value
+
+#: Cell statuses, in the §6 state machine's order.
+STATUSES = ("pending", "leased", "done", "skipped", "failed", "cancelled")
+
+
+@dataclass(frozen=True)
+class Cell:
+    id: int
+    run_id: str
+    row_idx: int
+    column_id: str
+    column_version_id: str
+    status: str
+    value: str | None
+    explanation: str | None
+    tries: int
+    machine_id: str | None
+    machine_name: str | None
+    served_model: str | None
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    elapsed_ms: int | None
+    error: str | None
+    lease_expires_at: float | None
+    flag: str | None
+    seq: int
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class CellReview:
+    """The latest review of a cell, as ``CellView.review`` of DESIGN §11."""
+
+    action: str
+    value: str | None
+
+
+@dataclass(frozen=True)
+class CellView:
+    """One grid cell as the API shows it (DESIGN §11 CellView)."""
+
+    id: int
+    row_idx: int
+    column_id: str
+    status: str
+    blocked: bool
+    value: str | None
+    effective_value: str | None
+    explanation: str | None
+    machine: str | None
+    model: str | None
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    elapsed_ms: int | None
+    tries: int
+    error: str | None
+    seq: int
+    flag: str | None
+    review: CellReview | None
+
+
+_COLUMNS = (
+    "c.id, c.run_id, c.row_idx, c.column_id, c.column_version_id, c.status,"
+    " c.value, c.explanation, c.tries, c.machine_id, c.machine_name, c.served_model,"
+    " c.prompt_tokens, c.completion_tokens, c.elapsed_ms, c.error, c.lease_expires_at,"
+    " c.flag, c.seq, c.updated_at"
+)
+
+
+def _cell_from_row(row: sqlite3.Row) -> Cell:
+    return Cell(
+        id=int(row["id"]),
+        run_id=str(row["run_id"]),
+        row_idx=int(row["row_idx"]),
+        column_id=str(row["column_id"]),
+        column_version_id=str(row["column_version_id"]),
+        status=str(row["status"]),
+        value=str(row["value"]) if row["value"] is not None else None,
+        explanation=str(row["explanation"]) if row["explanation"] is not None else None,
+        tries=int(row["tries"]),
+        machine_id=str(row["machine_id"]) if row["machine_id"] is not None else None,
+        machine_name=str(row["machine_name"]) if row["machine_name"] is not None else None,
+        served_model=str(row["served_model"]) if row["served_model"] is not None else None,
+        prompt_tokens=int(row["prompt_tokens"]) if row["prompt_tokens"] is not None else None,
+        completion_tokens=(
+            int(row["completion_tokens"]) if row["completion_tokens"] is not None else None
+        ),
+        elapsed_ms=int(row["elapsed_ms"]) if row["elapsed_ms"] is not None else None,
+        error=str(row["error"]) if row["error"] is not None else None,
+        lease_expires_at=(
+            float(row["lease_expires_at"]) if row["lease_expires_at"] is not None else None
+        ),
+        flag=str(row["flag"]) if row["flag"] is not None else None,
+        seq=int(row["seq"]),
+        updated_at=str(row["updated_at"]),
+    )
+
+
+# --- writes -----------------------------------------------------------------
+
+
+def materialise(
+    conn: sqlite3.Connection, run_id: str, cells: Sequence[tuple[int, str, str]]
+) -> int:
+    """Bulk-insert ``pending`` cells for a run: ``(row_idx, column_id,
+    column_version_id)`` triples, in order.
+
+    One transaction; the global ``cell_seq`` counter is bumped once by the
+    number of cells and each cell takes the next value (base + 1, base + 2, …),
+    so the change feed stays ordered. Returns how many cells were inserted.
+    """
+    if not cells:
+        return 0
+    stamp = now()
+    with write(conn):
+        top = next_value(conn, CELL_SEQ, len(cells))
+        base = top - len(cells)
+        payload = [
+            (
+                run_id,
+                row_idx,
+                column_id,
+                column_version_id,
+                base + offset + 1,
+                stamp,
+            )
+            for offset, (row_idx, column_id, column_version_id) in enumerate(cells)
+        ]
+        conn.executemany(
+            "INSERT INTO cells (run_id, row_idx, column_id, column_version_id, status,"
+            " seq, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?)",
+            payload,
+        )
+    return len(payload)
+
+
+def lease(
+    conn: sqlite3.Connection,
+    run_id: str,
+    cell_id: int,
+    *,
+    machine_id: str,
+    machine_name: str,
+    lease_seconds: float,
+) -> Cell | None:
+    """Atomically move one ``pending`` cell to ``leased``.
+
+    Returns None when the cell is not pending in this run (another worker took
+    it, or it was cancelled) — the conditional UPDATE is the arbiter, so two
+    processes can never lease the same cell.
+    """
+    expires_at = time.time() + lease_seconds
+    with write(conn):
+        seq = next_value(conn, CELL_SEQ)
+        cur = conn.execute(
+            "UPDATE cells SET status = 'leased', lease_expires_at = ?, seq = ?, updated_at = ?"
+            " WHERE id = ? AND run_id = ? AND status = 'pending'",
+            (expires_at, seq, now(), cell_id, run_id),
+        )
+        if cur.rowcount == 0:
+            return None
+    return get_cell(conn, cell_id)
+
+
+def complete_cell(
+    conn: sqlite3.Connection,
+    cell_id: int,
+    *,
+    value: str,
+    machine_id: str,
+    machine_name: str,
+    served_model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    elapsed_ms: int,
+    explanation: str | None = None,
+    tries: int | None = None,
+) -> Cell:
+    """Move a cell to ``done`` with full provenance (I3).
+
+    The CHECK constraint of 0001_init.sql rejects the write when any provenance
+    field is missing, so a failure can never be stored as a value (I1): the
+    transaction rolls back with ``sqlite3.IntegrityError``.
+    """
+    stamp = now()
+    with write(conn):
+        seq = next_value(conn, CELL_SEQ)
+        if tries is None:
+            conn.execute(
+                "UPDATE cells SET status = 'done', value = ?, explanation = ?,"
+                " machine_id = ?, machine_name = ?, served_model = ?,"
+                " prompt_tokens = ?, completion_tokens = ?, elapsed_ms = ?,"
+                " error = NULL, lease_expires_at = NULL, seq = ?, updated_at = ?"
+                " WHERE id = ?",
+                (
+                    value,
+                    explanation,
+                    machine_id,
+                    machine_name,
+                    served_model,
+                    prompt_tokens,
+                    completion_tokens,
+                    elapsed_ms,
+                    seq,
+                    stamp,
+                    cell_id,
+                ),
+            )
+        else:
+            conn.execute(
+                "UPDATE cells SET status = 'done', value = ?, explanation = ?,"
+                " machine_id = ?, machine_name = ?, served_model = ?,"
+                " prompt_tokens = ?, completion_tokens = ?, elapsed_ms = ?, tries = ?,"
+                " error = NULL, lease_expires_at = NULL, seq = ?, updated_at = ?"
+                " WHERE id = ?",
+                (
+                    value,
+                    explanation,
+                    machine_id,
+                    machine_name,
+                    served_model,
+                    prompt_tokens,
+                    completion_tokens,
+                    elapsed_ms,
+                    tries,
+                    seq,
+                    stamp,
+                    cell_id,
+                ),
+            )
+    return get_cell(conn, cell_id)
+
+
+def fail_cell(
+    conn: sqlite3.Connection, cell_id: int, *, error: str, tries: int | None = None
+) -> Cell:
+    """Move a cell to ``failed``: the error is kept, the value cleared (I1)."""
+    stamp = now()
+    with write(conn):
+        seq = next_value(conn, CELL_SEQ)
+        if tries is None:
+            conn.execute(
+                "UPDATE cells SET status = 'failed', value = NULL, error = ?,"
+                " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
+                (error, seq, stamp, cell_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE cells SET status = 'failed', value = NULL, error = ?, tries = ?,"
+                " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
+                (error, tries, seq, stamp, cell_id),
+            )
+    return get_cell(conn, cell_id)
+
+
+def mark_skipped(conn: sqlite3.Connection, cell_id: int, *, value: str) -> Cell:
+    """Move a cell to ``skipped`` (condition false): value is the column's
+    default ("N/A" if unset — the caller decides, §6)."""
+    stamp = now()
+    with write(conn):
+        seq = next_value(conn, CELL_SEQ)
+        conn.execute(
+            "UPDATE cells SET status = 'skipped', value = ?, error = NULL,"
+            " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
+            (value, seq, stamp, cell_id),
+        )
+    return get_cell(conn, cell_id)
+
+
+def cancel_cell(conn: sqlite3.Connection, cell_id: int) -> Cell:
+    """Move a cell to ``cancelled`` (run stop): value cleared, I1."""
+    stamp = now()
+    with write(conn):
+        seq = next_value(conn, CELL_SEQ)
+        conn.execute(
+            "UPDATE cells SET status = 'cancelled', value = NULL, lease_expires_at = NULL,"
+            " seq = ?, updated_at = ? WHERE id = ?",
+            (seq, stamp, cell_id),
+        )
+    return get_cell(conn, cell_id)
+
+
+def rerun_cell(conn: sqlite3.Connection, cell_id: int) -> Cell:
+    """Manual re-run (§6): done/failed/skipped → pending, value cleared,
+    attempts kept, the cell's reviews deleted (§5)."""
+    stamp = now()
+    with write(conn):
+        seq = next_value(conn, CELL_SEQ)
+        conn.execute("DELETE FROM reviews WHERE cell_id = ?", (cell_id,))
+        conn.execute(
+            "UPDATE cells SET status = 'pending', value = NULL, explanation = NULL,"
+            " error = NULL, lease_expires_at = NULL, seq = ?, updated_at = ?"
+            " WHERE id = ?",
+            (seq, stamp, cell_id),
+        )
+    return get_cell(conn, cell_id)
+
+
+def release_all_leases(conn: sqlite3.Connection, run_id: str | None = None) -> int:
+    """Every ``leased`` cell returns to ``pending`` (DESIGN §10 start-up, and
+    the I6 reopen path). Returns how many cells were released. The released
+    cells share one fresh ``seq``, so the change feed shows them all."""
+    stamp = now()
+    with write(conn):
+        seq = next_value(conn, CELL_SEQ)
+        if run_id is None:
+            cur = conn.execute(
+                "UPDATE cells SET status = 'pending', lease_expires_at = NULL,"
+                " seq = ?, updated_at = ? WHERE status = 'leased'",
+                (seq, stamp),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE cells SET status = 'pending', lease_expires_at = NULL,"
+                " seq = ?, updated_at = ? WHERE status = 'leased' AND run_id = ?",
+                (seq, stamp, run_id),
+            )
+        return cur.rowcount
+
+
+def release_expired_leases(conn: sqlite3.Connection) -> int:
+    """Released cells whose lease has run out (``lease_expires_at`` in the
+    past); a dead worker's work returns to ``pending``."""
+    stamp = now()
+    with write(conn):
+        seq = next_value(conn, CELL_SEQ)
+        cur = conn.execute(
+            "UPDATE cells SET status = 'pending', lease_expires_at = NULL,"
+            " seq = ?, updated_at = ? WHERE status = 'leased' AND lease_expires_at IS NOT NULL"
+            " AND lease_expires_at <= ?",
+            (seq, stamp, time.time()),
+        )
+        return cur.rowcount
+
+
+# --- reads --------------------------------------------------------------------
+
+
+def get_cell(conn: sqlite3.Connection, cell_id: int) -> Cell:
+    row = conn.execute(f"SELECT {_COLUMNS} FROM cells c WHERE c.id = ?", (cell_id,)).fetchone()
+    if row is None:
+        raise KeyError(f"no cell with id {cell_id}")
+    return _cell_from_row(row)
+
+
+def changes_since(
+    conn: sqlite3.Connection, run_id: str, since_seq: int, limit: int = 500
+) -> list[Cell]:
+    """Cells whose ``seq`` is greater than ``since_seq``, oldest first (§11
+    change feed; at most ``limit`` per message)."""
+    rows = conn.execute(
+        f"SELECT {_COLUMNS} FROM cells c WHERE c.run_id = ? AND c.seq > ?"
+        " ORDER BY c.seq, c.id LIMIT ?",
+        (run_id, since_seq, limit),
+    ).fetchall()
+    return [_cell_from_row(row) for row in rows]
+
+
+def status_counts(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
+    """``{status: count}`` for a run; statuses with no cells are absent."""
+    rows = conn.execute(
+        "SELECT status, COUNT(*) AS n FROM cells WHERE run_id = ? GROUP BY status", (run_id,)
+    ).fetchall()
+    return {str(row[0]): int(row[1]) for row in rows}
+
+
+def cells_by_row_range(
+    conn: sqlite3.Connection, run_id: str, row_from: int, row_to: int
+) -> list[CellView]:
+    """Cells of the rows ``row_from..row_to`` (inclusive) as §11 CellViews:
+    effective value (§5), latest review, and the computed §6 ``blocked`` flag
+    for pending cells."""
+    rows = conn.execute(
+        f"SELECT {_COLUMNS}, r.action AS review_action, r.value AS review_value"
+        " FROM cells c LEFT JOIN reviews r ON r.id = ("
+        " SELECT MAX(id) FROM reviews WHERE cell_id = c.id)"
+        " WHERE c.run_id = ? AND c.row_idx BETWEEN ? AND ?"
+        " ORDER BY c.row_idx, c.id",
+        (run_id, row_from, row_to),
+    ).fetchall()
+    cells = [_cell_from_row(row) for row in rows]
+    blocked = _blocked_cell_ids(conn, run_id, {cell.row_idx for cell in cells})
+    views: list[CellView] = []
+    for row, cell in zip(rows, cells, strict=True):
+        review = (
+            CellReview(action=str(row["review_action"]), value=str(row["review_value"]))
+            if row["review_action"] is not None
+            else None
+        )
+        views.append(
+            CellView(
+                id=cell.id,
+                row_idx=cell.row_idx,
+                column_id=cell.column_id,
+                status=cell.status,
+                blocked=cell.id in blocked,
+                value=cell.value,
+                effective_value=_effective_value(cell.value, review),
+                explanation=cell.explanation,
+                machine=cell.machine_name,
+                model=cell.served_model,
+                prompt_tokens=cell.prompt_tokens,
+                completion_tokens=cell.completion_tokens,
+                elapsed_ms=cell.elapsed_ms,
+                tries=cell.tries,
+                error=cell.error,
+                seq=cell.seq,
+                flag=cell.flag,
+                review=review,
+            )
+        )
+    return views
+
+
+def effective_value(conn: sqlite3.Connection, cell_id: int) -> str | None:
+    """The §5 rule for one cell: ``edit`` → the edited value; ``reject`` →
+    empty; ``accept`` or no review → ``cells.value``."""
+    cell = get_cell(conn, cell_id)
+    review = latest_review_action_value(conn, cell_id)
+    return _effective_value(cell.value, review)
+
+
+def latest_review_action_value(conn: sqlite3.Connection, cell_id: int) -> CellReview | None:
+    row = conn.execute(
+        "SELECT action, value FROM reviews WHERE cell_id = ? ORDER BY id DESC LIMIT 1",
+        (cell_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return CellReview(action=str(row[0]), value=str(row[1]) if row[1] is not None else None)
+
+
+def _effective_value(value: str | None, review: CellReview | None) -> str | None:
+    if review is None:
+        return value
+    if review.action == "edit":
+        return review.value
+    if review.action == "reject":
+        return ""
+    return value
+
+
+# --- the §6 ready/blocked dependency rule ---------------------------------------
+
+
+def _dependency_column_ids(
+    snapshot_columns: dict[str, tuple[int, ColumnSpec]], input_names: set[str]
+) -> dict[str, set[str]]:
+    """Map column_id → the set of column_ids it depends on (§6).
+
+    A column depends on earlier output columns only (by position): those in its
+    resolved context (§7), plus ``condition.field`` when that names an earlier
+    output column.
+    """
+    by_position = sorted(snapshot_columns.items(), key=lambda item: item[1][0])
+    earlier: list[tuple[str, str]] = []  # (column_id, name) of earlier output columns
+    result: dict[str, set[str]] = {}
+    for column_id, (_position, spec) in by_position:
+        deps: set[str] = set()
+        names = _resolved_context_names(spec, earlier, input_names)
+        for earlier_id, earlier_name in earlier:
+            if earlier_name in names:
+                deps.add(earlier_id)
+        condition = spec.condition
+        if condition is not None:
+            for earlier_id, earlier_name in earlier:
+                if earlier_name == condition.field:
+                    deps.add(earlier_id)
+        result[column_id] = deps
+        earlier.append((column_id, spec.name))
+    return result
+
+
+def _resolved_context_names(
+    spec: ColumnSpec, earlier: list[tuple[str, str]], input_names: set[str]
+) -> set[str]:
+    """The resolved context names of one ColumnSpec (§7), as names that can
+    have cells: earlier output columns, plus any input columns it names."""
+    context = spec.context
+    earlier_names = [name for _, name in earlier]
+    if context is None:
+        return set(earlier_names)
+    if len(context) == 0:
+        return set()
+    matched = {name for name in context if name in input_names or name in earlier_names}
+    if not matched:
+        return set(earlier_names)  # a non-empty list that matches nothing: the null rule
+    return matched
+
+
+def _run_dependency_context(
+    conn: sqlite3.Connection, run_id: str
+) -> tuple[dict[str, set[str]], set[str]]:
+    """``(dependency_column_ids, input_column_names)`` for a run, from its
+    frozen snapshot (I2) and its dataset's input columns."""
+    from odt.db.repo_datasets import get_dataset
+    from odt.db.repo_runs import get_run
+
+    run = get_run(conn, run_id)
+    if run is None:
+        raise KeyError(f"no run with id {run_id}")
+    dataset = get_dataset(conn, run.dataset_id)
+    input_names = set(dataset.columns) if dataset is not None else set()
+    snapshot_columns: dict[str, tuple[int, ColumnSpec]] = {}
+    for position, (column_id, _version_id, spec) in enumerate(run.snapshot.columns):
+        snapshot_columns[column_id] = (position, spec)
+    return _dependency_column_ids(snapshot_columns, input_names), input_names
+
+
+def _cells_of_run(
+    conn: sqlite3.Connection, run_id: str, row_idxs: set[int] | None = None
+) -> list[Cell]:
+    sql = f"SELECT {_COLUMNS} FROM cells c WHERE c.run_id = ?"
+    params: list[object] = [run_id]
+    if row_idxs is not None:
+        if not row_idxs:
+            return []
+        marks = ",".join("?" * len(row_idxs))
+        sql += f" AND c.row_idx IN ({marks})"
+        params.extend(sorted(row_idxs))
+    sql += " ORDER BY c.row_idx, c.id"
+    rows = conn.execute(sql, params).fetchall()
+    return [_cell_from_row(row) for row in rows]
+
+
+def _blocked_cell_ids(conn: sqlite3.Connection, run_id: str, row_idxs: set[int]) -> set[int]:
+    """Ids of the pending cells that are §6-blocked: one dependency failed
+    without an edit review."""
+    if not row_idxs:
+        return set()
+    deps_by_column, _ = _run_dependency_context(conn, run_id)
+    cells = _cells_of_run(conn, run_id, row_idxs)
+    reviews = _latest_review_actions(conn, {cell.id for cell in cells})
+    blocked: set[int] = set()
+    by_row: dict[int, list[Cell]] = {}
+    for cell in cells:
+        by_row.setdefault(cell.row_idx, []).append(cell)
+    for row_cells in by_row.values():
+        by_column = {cell.column_id: cell for cell in row_cells}
+        for cell in row_cells:
+            if cell.status != "pending":
+                continue
+            for dep_id in deps_by_column.get(cell.column_id, ()):
+                dep = by_column.get(dep_id)
+                if dep is None or dep.status != "failed":
+                    continue
+                review = reviews.get(dep.id)
+                if review is None or review.action != "edit":
+                    blocked.add(cell.id)
+                    break
+    return blocked
+
+
+def _latest_review_actions(conn: sqlite3.Connection, cell_ids: set[int]) -> dict[int, CellReview]:
+    if not cell_ids:
+        return {}
+    marks = ",".join("?" * len(cell_ids))
+    rows = conn.execute(
+        "SELECT cell_id, action, value FROM reviews WHERE cell_id IN ("
+        f"{marks}) AND id IN (SELECT MAX(id) FROM reviews WHERE cell_id IN ({marks})"
+        " GROUP BY cell_id)",
+        tuple(cell_ids) * 2,
+    ).fetchall()
+    return {
+        int(row[0]): CellReview(
+            action=str(row[1]), value=str(row[2]) if row[2] is not None else None
+        )
+        for row in rows
+    }
+
+
+def blocked_pending_cell_ids(conn: sqlite3.Connection, run_id: str) -> set[int]:
+    """Ids of the §6-blocked pending cells of a run: one dependency failed
+    without an edit review. Blocked is computed, never stored."""
+    rows = conn.execute("SELECT DISTINCT row_idx FROM cells WHERE run_id = ?", (run_id,)).fetchall()
+    return _blocked_cell_ids(conn, run_id, {int(row[0]) for row in rows})
+
+
+def ready_pending_cells(
+    conn: sqlite3.Connection, run_id: str, limit: int | None = None
+) -> list[Cell]:
+    """Pending cells whose §6 dependencies are all satisfied (ready), ordered
+    by row then id. Blocked and in-progress dependencies exclude a cell."""
+    deps_by_column, _ = _run_dependency_context(conn, run_id)
+    cells = _cells_of_run(conn, run_id)
+    reviews = _latest_review_actions(conn, {cell.id for cell in cells})
+    by_row: dict[int, list[Cell]] = {}
+    for cell in cells:
+        by_row.setdefault(cell.row_idx, []).append(cell)
+    ready: list[Cell] = []
+    for row_cells in by_row.values():
+        by_column = {cell.column_id: cell for cell in row_cells}
+        for cell in row_cells:
+            if cell.status != "pending":
+                continue
+            if all(
+                _dependency_satisfied(dep_id, by_column, reviews, deps_by_column)
+                for dep_id in deps_by_column.get(cell.column_id, ())
+            ):
+                ready.append(cell)
+    ready.sort(key=lambda cell: (cell.row_idx, cell.id))
+    if limit is not None:
+        return ready[:limit]
+    return ready
+
+
+def _dependency_satisfied(
+    dep_id: str,
+    by_column: dict[str, Cell],
+    reviews: dict[int, CellReview],
+    deps_by_column: dict[str, set[str]],
+) -> bool:
+    dep = by_column.get(dep_id)
+    if dep is None:
+        return True  # the dependency names no cell in this run: nothing to wait for
+    if dep.status in ("done", "skipped"):
+        return True
+    review = reviews.get(dep.id)
+    return review is not None and review.action == "edit"
