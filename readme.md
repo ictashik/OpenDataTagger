@@ -181,12 +181,12 @@ OpenDataTagger/
     ├── Dockerfile
     ├── requirements.txt
     ├── manage.py
-    ├── db.sqlite3                # Django sessions only — no domain models
-    ├── projects.csv               # project registry
+    ├── db.sqlite3                # Django sessions only (not in git, created when missing)
+    ├── projects.csv               # project registry (not in git, created when missing)
     ├── connections.csv            # Ollama connection history
     ├── image_connections.csv      # SD server connection history
     ├── rag_projects.json          # retrieval: reference files + index state per project
-    ├── stats.csv                  # per-call token/latency log
+    ├── stats.csv                  # per-call token/latency log (not in git, created when missing)
     ├── media/                     # uploads, tagged output, generated images
     ├── AthensMT/
     │   ├── __init__.py
