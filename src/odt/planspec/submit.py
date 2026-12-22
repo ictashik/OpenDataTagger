@@ -161,7 +161,9 @@ def _find_run(
     sample: int | None,
 ) -> repo_runs.Run | None:
     """The newest run with the same specs, data, models and sample that is not
-    stopped and uses no machine the project no longer allows."""
+    stopped. The engine applies the project's machines as they are now (I4), so
+    narrowing them does not make a run another run; but an unfinished run with
+    none of its machines still allowed could never go on, and is passed over."""
     for run in reversed(repo_runs.list_runs(conn, project.id)):
         snapshot = run.snapshot
         if run.status == "stopped" or run.dataset_id != dataset_id or run.sample_rows != sample:
@@ -172,19 +174,21 @@ def _find_run(
         if set(snapshot.models) != set(request.models):
             continue
         allowed = project.allowed_machines
-        if allowed is not None and not set(snapshot.machine_ids) <= set(allowed):
-            continue
+        finished = run.status in ("finished", "finished_with_errors")
+        if not finished and allowed is not None and snapshot.machine_ids:
+            if not set(snapshot.machine_ids) & set(allowed):
+                continue
         return run
     return None
 
 
 def _outside_warnings(conn: sqlite3.Connection, project: repo_projects.Project) -> list[str]:
-    """Unfinished runs that still send to machines the project no longer allows."""
+    """Unfinished runs that were started with more machines than are allowed now."""
     if project.allowed_machines is None:
         return []
     allowed = set(project.allowed_machines)
     return [
-        f"run {run.number} still uses machines the project no longer allows; stop it"
+        f"run {run.number} was started with machines the project no longer allows"
         for run in repo_runs.list_runs(conn, project.id)
         if run.status in ("draft", "running", "paused", "waiting")
         and not set(run.snapshot.machine_ids) <= allowed

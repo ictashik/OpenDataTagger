@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from planspec_helpers import Runs, add_machine, column, plan
 
-from odt.db import repo_columns, repo_datasets, repo_projects, repo_runs
+from odt.db import repo_columns, repo_datasets, repo_fleet, repo_projects, repo_runs
 from odt.planspec import Applied, PlanError, apply, preview
 
 
@@ -139,7 +139,7 @@ def test_i4_a_plan_cannot_widen_a_projects_machines(
     assert _counts(conn) == before
 
 
-def test_i4_narrowing_does_not_reuse_a_run_that_reaches_further(
+def test_i4_narrowing_reuses_a_run_that_can_go_on_and_says_so(
     conn: sqlite3.Connection, fleet: dict[str, str], runs: Runs
 ) -> None:
     wide = _apply(conn, runs, plan())
@@ -147,9 +147,21 @@ def test_i4_narrowing_does_not_reuse_a_run_that_reaches_further(
     narrow = _apply(
         conn, runs, plan(run={"models": ["qwen3:8b"], "machines": "this_computer"})
     )
-    assert not narrow.existing
-    assert _machines_of(conn, narrow.run_id) == {fleet["local"]}
-    assert "run 1 still uses machines" in narrow.warnings[0]
+    assert (narrow.run_id, narrow.existing) == (wide.run_id, True)
+    assert _allowed(conn, narrow) == (fleet["local"],), "what the engine dispatches by"
+    assert "run 1 was started with machines" in narrow.warnings[0]
+
+
+def test_i4_a_run_with_no_allowed_machine_left_is_not_reused(
+    conn: sqlite3.Connection, fleet: dict[str, str], runs: Runs
+) -> None:
+    repo_fleet.set_trusted(conn, fleet["local"], False)
+    away = _apply(conn, runs, plan())
+    assert _machines_of(conn, away.run_id) == {fleet["other"]}
+    repo_fleet.set_trusted(conn, fleet["local"], True)
+    here = _apply(conn, runs, plan(run={"models": ["qwen3:8b"], "machines": "this_computer"}))
+    assert not here.existing
+    assert _machines_of(conn, here.run_id) == {fleet["local"]}
 
 
 def test_i4_an_untrusted_machine_stays_out_and_a_router_is_not_this_computer(
