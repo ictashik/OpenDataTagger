@@ -757,6 +757,7 @@ def tagging_progress_view(request):
         "prompt_tokens":     progress_data.get("prompt_tokens", 0),
         "completion_tokens": progress_data.get("completion_tokens", 0),
         "llm_time_sec":      progress_data.get("llm_time_sec", 0.0),
+        "failed_cells":      progress_data.get("failed_cells", 0),
         "live_analytics":    _build_live_analytics(progress_data.get("column_stats", {})),
     })
 
@@ -890,6 +891,14 @@ def results_view(request):
             table_rows.append(cells)
         error_cell_count = 0
 
+    # T01: in text mode a failed call leaves its cell EMPTY (a failure is
+    # never stored as a value), so the failed count is the number of empty
+    # cells in the run's output columns — exactly what Retry failed refills.
+    # Image mode counts its own 'ERROR:' cells as error_cell_count above.
+    failed_cell_count = 0
+    if mode != 'image':
+        failed_cell_count = _count_empty_output_cells(df, request.session.get('config_filepath'))
+
     def _media_rel(p):
         return os.path.relpath(p, settings.MEDIA_ROOT).replace(os.sep, '/')
 
@@ -902,10 +911,27 @@ def results_view(request):
         "mode":              mode,
         "review_filter":     review_filter,
         "error_cell_count":  error_cell_count,
+        "failed_cell_count": failed_cell_count,
         "total_rows":        len(df),
         "shown_rows":        len(table_rows),
         "analytics_columns": _build_yes_no_analytics(df, table_columns),
     })
+
+
+def _count_empty_output_cells(df, config_path):
+    """T01: how many (row, output-column) cells of a text-mode run are empty —
+    i.e. failed and waiting for a retry. A failed call is never stored as a
+    value, so its cell is empty; the Retry failed button refills exactly
+    these."""
+    if not config_path:
+        return 0
+    output_cols = [d['OutputColumn'] for d in load_config_file(config_path)]
+    present = [c for c in output_cols if c in df.columns]
+    count = 0
+    for col in present:
+        s = df[col]
+        count += int((s.isna() | (s.astype(str).str.strip() == '')).sum())
+    return count
 
 
 # Categorical breakdown shown on the Results "Analytics" tab: any column
@@ -1002,6 +1028,58 @@ def bulk_retry_status_view(request):
     if not job_key or job_key not in BULK_RETRY_STATUS:
         return JsonResponse({'success': False, 'error': 'No such job.'}, status=400)
     return JsonResponse({'success': True, **BULK_RETRY_STATUS[job_key]})
+
+
+def retry_failed_view(request):
+    """T01: 'Retry failed' on the Results page (text mode) — fill only the
+    empty cells of a run. A failed call is never stored as a value, so its
+    cell (and any cell depending on it) is empty; the tagging loop resumed
+    with start_row=0 loads the existing tagged output and skips every
+    (row, column) that already has a value, so finished cells are never
+    re-called. The user watches progress through the existing tagging
+    progress endpoint (the session key is reused/created here)."""
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'POST required.'}, status=400)
+
+    if _project_mode(request) == 'image':
+        return JsonResponse({'success': False, 'error': 'Retry failed is for text-mode runs.'},
+                            status=400)
+
+    csv_path = request.session.get('csv_filepath')
+    config_path = request.session.get('config_filepath')
+    if not csv_path or not os.path.exists(csv_path):
+        return JsonResponse({'success': False, 'error': 'No CSV loaded.'}, status=400)
+
+    config_data = load_config_file(config_path) if config_path else []
+    if not config_data:
+        return JsonResponse({'success': False, 'error': 'No tag config saved for this project.'},
+                            status=400)
+
+    session_key = request.session.get('tagging_session_key') or str(uuid.uuid4())
+    request.session['tagging_session_key'] = session_key
+
+    # Replace any previous run state for this session synchronously — otherwise
+    # the progress endpoint (and anything polling it) would briefly keep showing
+    # the finished/error status of the run being retried, before the thread
+    # below gets to overwrite it.
+    PROGRESS_STATUS[session_key] = {
+        'done': 0, 'total': 0, 'status': 'running', 'tagged_file': '',
+        'start_time': time.time(), 'last_update': time.time(),
+        'live_logs': [], 'column_stats': {},
+        'project_id': request.session.get('project_id'),
+        'prompt_tokens': 0, 'completion_tokens': 0, 'llm_time_sec': 0.0,
+        'failed_cells': 0,
+    }
+
+    t = threading.Thread(
+        target=row_by_row_tagger,
+        args=(session_key, csv_path, config_path, request.session.get('input_columns', []),
+              config_data),
+        kwargs={'project_id': request.session.get('project_id'), 'mode': 'text', 'start_row': 0},
+        daemon=True,
+    )
+    t.start()
+    return JsonResponse({'success': True, 'session_key': session_key})
 
 
 def regenerate_image_view(request):
