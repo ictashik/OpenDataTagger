@@ -2607,13 +2607,6 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
             for definition in output_definitions:
                 out_col = definition['OutputColumn']
 
-                # T01 gap-filling: a (row, column) that already holds a value
-                # (loaded from an earlier run's tagged output) is finished —
-                # skip it instead of re-calling the model. Text mode only;
-                # image mode has its own ERROR: retry flow.
-                if mode != 'image' and _cell_has_value(df, i, out_col):
-                    continue
-
                 # full_context: globally selected cols + AI-generated cols (for conditions + default prompt)
                 full_context = {**row_context, **generated}
                 # all_context: every CSV col + AI-generated cols (for per-tag overrides)
@@ -2621,6 +2614,36 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
 
                 # Per-tag column filter: draws from all_context so any CSV column is reachable
                 rendered_prompt, display_context = render_tag_prompt(definition, full_context, all_context)
+
+                # T01 gap-filling: a (row, column) that already holds a value
+                # (loaded from an earlier run's tagged output) is finished —
+                # skip it instead of re-calling the model. Text mode only;
+                # image mode has its own ERROR: retry flow.
+                # Review finding 2: fill generated/generated_detail from the
+                # existing value and the _exp column exactly as the non-skip
+                # path below would — a bare `continue` here left later columns
+                # of the row without the skipped cell's context (its prompt
+                # lines and, for a condition column, the send-context block),
+                # so a retried cell got a different prompt from the run it
+                # repairs.
+                if mode != 'image' and _cell_has_value(df, i, out_col):
+                    existing_value = df.at[i, out_col]
+                    exp_col = out_col + '_exp'
+                    existing_explanation = ''
+                    if exp_col in df.columns:
+                        exp_val = df.at[i, exp_col]
+                        try:
+                            if exp_val is not None and not pd.isna(exp_val):
+                                existing_explanation = str(exp_val)
+                        except (TypeError, ValueError):
+                            existing_explanation = str(exp_val)
+                    generated[out_col] = existing_value
+                    generated_detail[out_col] = {
+                        'prompt':      rendered_prompt,
+                        'best_answer': existing_value,
+                        'explanation': existing_explanation,
+                    }
+                    continue
 
                 # Retrieval-augmented grounding: query the project's reference
                 # index (if this tag has it enabled) with the same columns
