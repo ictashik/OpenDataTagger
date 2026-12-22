@@ -283,6 +283,16 @@ def retry_failed_run(conn: sqlite3.Connection, run_id: str) -> Run | None:
         return run
 
 
+def reopen_finished_run(conn: sqlite3.Connection, run_id: str) -> Run | None:
+    """``finished|finished_with_errors → running``, clearing ``finished_at``:
+    something made cells ready again (an ``edit`` review on a failed cell).
+    None when the run is unknown or not finished."""
+    with write(conn):
+        if not _is_in(conn, run_id, ("finished", "finished_with_errors")):
+            return None
+        return _reopen(conn, run_id)
+
+
 def _reopen(conn: sqlite3.Connection, run_id: str) -> Run | None:
     conn.execute(
         "UPDATE runs SET status = 'running', wait_reason = NULL, finished_at = NULL"
