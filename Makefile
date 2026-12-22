@@ -3,9 +3,16 @@
 # Every uv invocation passes --locked: a stale uv.lock fails the target instead
 # of being silently rewritten, so a lock change is always a deliberate commit.
 
-.PHONY: setup fmt lint type test repo check
+.PHONY: setup fmt lint type test repo check api-types web-build web-check
 
-setup:  ## create .venv and install every dependency from uv.lock
+# Written by npm ci, so its age says whether node_modules matches the lock file.
+WEB_MODULES := web/node_modules/.package-lock.json
+
+$(WEB_MODULES): web/package.json web/package-lock.json
+	cd web && npm ci --no-audit --no-fund
+	touch $@
+
+setup: $(WEB_MODULES)  ## install every dependency from uv.lock and web/package-lock.json
 	uv sync --locked
 
 fmt:  ## format and auto-fix (ruff)
@@ -24,4 +31,18 @@ test:  ## run the test suite (pytest)
 repo:  ## repository hygiene check, invariant I7
 	uv run --locked python scripts/check_repo.py
 
-check: lint type test repo  ## everything CI runs on a pull request to v2
+api-types: $(WEB_MODULES)  ## generate web/src/api/schema.d.ts from odt.api (starts no server)
+	uv run --locked python scripts/dump_openapi.py web/openapi.json
+	cd web && npm run api-types
+
+web-build: api-types  ## build the web app into web/dist
+	cd web && npm run build
+
+web-check: api-types  ## lint, type-check, test and build the web app
+	cd web && npm run lint
+	cd web && npm run typecheck
+	cd web && npm test
+	cd web && npm run build
+	cd web && npm run check-dist
+
+check: lint type test repo web-check  ## everything CI runs on a pull request to v2
