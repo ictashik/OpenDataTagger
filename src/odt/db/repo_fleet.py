@@ -160,11 +160,19 @@ def record_machines(
     Existing machines keep their id, ``trusted`` and ``drained`` flags: a probe
     updates what is observable (healthy, slots, models, context, version), not
     the operator's trust decisions. Unknown machines are inserted untrusted.
+
+    A machine the probe did not report is unhealthy: the report is the machine's
+    whole truth, and a machine that dropped out of it must not keep receiving
+    work on the strength of an older probe (review finding). Its ``seen_at``
+    stays as it was, so callers can age it out. An empty report marks every
+    machine of the host unhealthy, for the same reason.
     """
     seen_at = seen_at or now()
     result: list[Machine] = []
     with write(conn):
+        reported: list[str] = []
         for info in infos:
+            reported.append(info.name)
             row = conn.execute(
                 "SELECT id FROM machines WHERE host_id = ? AND name = ?", (host_id, info.name)
             ).fetchone()
@@ -205,6 +213,18 @@ def record_machines(
             if machine is None:  # pragma: no cover — the write above guarantees the row
                 raise RuntimeError(f"machine {machine_id!r} vanished mid-transaction")
             result.append(machine)
+        # Machines the host had but the probe did not report go unhealthy. The
+        # IN list is sized by the probe's own report — machines per host, never
+        # by rows or cells.
+        if reported:
+            placeholders = ", ".join("?" for _ in reported)
+            conn.execute(
+                f"UPDATE machines SET healthy = 0 WHERE host_id = ?"
+                f" AND name NOT IN ({placeholders})",
+                (host_id, *reported),
+            )
+        else:
+            conn.execute("UPDATE machines SET healthy = 0 WHERE host_id = ?", (host_id,))
     return result
 
 

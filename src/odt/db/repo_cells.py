@@ -666,8 +666,12 @@ def _dependency_column_ids(
                 deps.add(earlier_id)
         condition = spec.condition
         if condition is not None:
+            # A CSV-authored condition can carry whitespace around the field
+            # name; the comparison trims. (Canonical validation lives in
+            # odt.domain, which waits for PR #29.)
+            field = condition.field.strip()
             for earlier_id, earlier_name in earlier:
-                if earlier_name == condition.field:
+                if earlier_name == field:
                     deps.add(earlier_id)
         result[column_id] = deps
         earlier.append((column_id, spec.name))

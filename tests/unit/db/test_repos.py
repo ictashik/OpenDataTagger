@@ -125,8 +125,9 @@ def test_columns_versions_and_editing(conn: sqlite3.Connection, project_id: str)
     assert columns.latest_version(conn, version.column_id) == edited
     assert [v.version for v in columns.list_versions(conn, version.column_id)] == [1, 2]
 
-    # Editing a spec whose name changed keeps the column row's name; archiving
-    # frees the name for a new active column (the partial unique index).
+    # Renaming through edit_spec renames the column too (see
+    # test_edit_spec_rename_updates_the_column_name); archiving frees the name
+    # for a new active column (the partial unique index).
     columns.set_archived(conn, version.column_id, True)
     fresh = columns.create_column(conn, project_id, "a", 0, ColumnSpec(name="a", prompt="New."))
     assert fresh.column_id != version.column_id
@@ -141,6 +142,27 @@ def test_duplicate_active_column_name_raises(conn: sqlite3.Connection, project_i
     columns.create_column(conn, project_id, "a", 0, ColumnSpec(name="a", prompt="p"))
     with pytest.raises(sqlite3.IntegrityError):
         columns.create_column(conn, project_id, "a", 1, ColumnSpec(name="a", prompt="p"))
+
+
+def test_edit_spec_rename_updates_the_column_name(conn: sqlite3.Connection, project_id: str):
+    """Review finding: renaming through edit_spec left columns.name unchanged."""
+    version = columns.create_column(
+        conn, project_id, "old-name", 0, ColumnSpec(name="old-name", prompt="p")
+    )
+    renamed = columns.edit_spec(conn, version.column_id, ColumnSpec(name="new-name", prompt="p"))
+    assert renamed.version == 2
+    column = columns.get_column(conn, version.column_id)
+    assert column is not None
+    assert column.name == "new-name"
+    assert [c.name for c in columns.list_columns(conn, project_id)] == ["new-name"]
+
+    # Renaming onto another active column's name raises, and rolls back.
+    columns.create_column(conn, project_id, "another", 1, ColumnSpec(name="another", prompt="p"))
+    with pytest.raises(sqlite3.IntegrityError):
+        columns.edit_spec(conn, version.column_id, ColumnSpec(name="another", prompt="p"))
+    column = columns.get_column(conn, version.column_id)
+    assert column is not None
+    assert column.name == "new-name"
 
 
 def test_hosts_and_machines(conn: sqlite3.Connection):
@@ -195,6 +217,14 @@ def test_hosts_and_machines(conn: sqlite3.Connection):
     assert again[0].healthy is False
     assert len(fleet.list_machines(conn, host_id=host.id)) == 2
 
+    # Review finding: synthetic-2 went missing from the second probe, and stayed
+    # healthy. A probe result is the machine's whole truth: machines the probe
+    # did not report are unhealthy (their trusted/drained flags stay — a probe
+    # never touches the operator's decisions).
+    by_name = {machine.name: machine for machine in fleet.list_machines(conn, host_id=host.id)}
+    assert by_name["synthetic-2"].healthy is False
+    assert by_name["synthetic-1"].seen_at == "2026-01-02T00:00:00"
+
     machine_id = machines[0].id
     fleet.set_trusted(conn, machine_id, True)
     fleet.set_drained(conn, machine_id, True)
@@ -207,6 +237,34 @@ def test_hosts_and_machines(conn: sqlite3.Connection):
     fleet.delete_host(conn, host.id)
     assert fleet.list_hosts(conn) == []
     assert fleet.list_machines(conn) == []  # machines cascaded
+
+
+def test_a_probe_that_reports_nothing_marks_every_machine_unhealthy(
+    conn: sqlite3.Connection,
+):
+    """The empty probe is the same rule taken literally: every machine the host
+    had is absent from the report, so none is healthy now."""
+    host = fleet.add_host(conn, "synthetic-host", "ollama", "http://127.0.0.1:11434")
+    fleet.record_machines(
+        conn,
+        host.id,
+        [
+            MachineInfo(
+                name="synthetic-1",
+                healthy=True,
+                models=("synthetic",),
+                slots=2,
+                context_length=8192,
+                version="0.40.21",
+            )
+        ],
+        "2026-01-01T00:00:00",
+    )
+    assert fleet.record_machines(conn, host.id, [], "2026-01-02T00:00:00") == []
+    machines = fleet.list_machines(conn, host_id=host.id)
+    assert [machine.healthy for machine in machines] == [False]
+    # The machine row itself survives: only its health changed.
+    assert [machine.name for machine in machines] == ["synthetic-1"]
 
 
 def test_bad_host_kind_raises(conn: sqlite3.Connection):

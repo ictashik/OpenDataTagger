@@ -164,6 +164,12 @@ def _insert_version(conn: sqlite3.Connection, version: ColumnVersion) -> None:
 def edit_spec(conn: sqlite3.Connection, column_id: str, spec: ColumnSpec) -> ColumnVersion:
     """Editing a column creates a new version (max + 1).
 
+    When the spec renames the column (``spec.name`` differs from the stored
+    name), the ``columns`` row is renamed too — the review finding was that a
+    rename left ``columns.name`` stale. A rename onto another *active* column's
+    name raises ``sqlite3.IntegrityError`` (the partial unique index), and the
+    transaction rolls back, so no half-renamed state survives.
+
     An unknown ``column_id`` raises ``sqlite3.IntegrityError`` (the foreign key
     on ``column_versions.column_id``), so no version is ever orphaned.
     """
@@ -174,6 +180,10 @@ def edit_spec(conn: sqlite3.Connection, column_id: str, spec: ColumnSpec) -> Col
         ).fetchone()
         if row is None:  # pragma: no cover — an aggregate always returns a row
             raise RuntimeError("aggregate query returned no row")
+        conn.execute(
+            "UPDATE columns SET name = ? WHERE id = ? AND name != ?",
+            (spec.name, column_id, spec.name),
+        )
         version = ColumnVersion(
             id=new_id(),
             column_id=column_id,
