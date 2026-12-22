@@ -9,6 +9,9 @@ never part of the answer.
 
 Models pad JSON with whitespace and often wrap it in Markdown code fences;
 both are tolerated before parsing.
+
+Validating never leaves the process: a ``$ref`` to a URL or a file in a
+column's ``json_schema`` is not retrieved, it makes the answer invalid.
 """
 
 import json
@@ -17,12 +20,17 @@ from dataclasses import dataclass
 from typing import Any
 
 import jsonschema
+from referencing import Registry
+from referencing.jsonschema import SchemaRegistry
 
 from odt.contracts import AnswerType, ColumnSpec, CompletionResult, Outcome
 from odt.domain.schema import build_schema
 
 # The same truncation the provider layer applies to error messages.
 ERROR_LIMIT = 500
+
+# An empty registry. Without one, jsonschema downloads any URL a $ref names.
+_NO_RETRIEVAL: SchemaRegistry = Registry()
 
 
 @dataclass(frozen=True)
@@ -89,7 +97,7 @@ def parse_completion(result: CompletionResult, spec: ColumnSpec) -> ParsedAnswer
     except ValueError as exc:
         return _invalid(f"invalid JSON: {exc}")
     try:
-        jsonschema.validate(instance=data, schema=build_schema(spec))
+        jsonschema.validate(instance=data, schema=build_schema(spec), registry=_NO_RETRIEVAL)
     except jsonschema.ValidationError as exc:
         return _invalid(f"schema mismatch: {exc.message}")
     except Exception as exc:

@@ -4,6 +4,10 @@ Acceptance: accepts fenced and whitespace-padded JSON; rejects wrong enum
 values, out-of-range numbers (min/max) and truncated JSON. Synthetic data only.
 """
 
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -335,6 +339,50 @@ def test_json_schema_references_into_itself_resolve(
     rejected = parse_completion(_result('{"answer": %s}' % bad), spec)
     assert rejected.outcome is Outcome.INVALID
     assert "schema mismatch" in rejected.error
+
+
+@pytest.fixture
+def schema_server() -> Iterator[tuple[str, list[str]]]:
+    """A loopback server that would hand out a schema, and its request log."""
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's name
+            requests.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"type": "string"}')
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/schema.json", requests
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_remote_ref_is_never_fetched(schema_server: tuple[str, list[str]]) -> None:
+    # The domain does no I/O: a schema must not make this process send requests.
+    url, requests = schema_server
+    spec = _spec(type=AnswerType.JSON, json_schema={"$ref": url})
+    parsed = parse_completion(_result('{"answer": "x"}'), spec)
+    assert requests == []
+    assert parsed.outcome is Outcome.INVALID
+    assert parsed.value is None
+
+
+def test_a_file_ref_is_never_read(tmp_path: Path) -> None:
+    target = tmp_path / "outside.json"
+    target.write_text('{"type": "string"}')
+    spec = _spec(type=AnswerType.JSON, json_schema={"$ref": target.as_uri()})
+    parsed = parse_completion(_result('{"answer": "x"}'), spec)
+    assert parsed.outcome is Outcome.INVALID
+    assert parsed.value is None
 
 
 # --- invariant I1 ----------------------------------------------------------
