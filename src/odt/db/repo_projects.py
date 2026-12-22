@@ -50,11 +50,18 @@ def create(
     mode: str = "text",
     context_columns: Sequence[str] | None = None,
     allowed_machines: Sequence[str] | None = None,
+    *,
+    project_id: str | None = None,
 ) -> Project:
-    """Insert a project and return its typed row."""
+    """Insert a project and return its typed row.
+
+    ``project_id`` is for a caller that derives the id from the source, so that
+    bringing the same source twice finds the project (the v1 import); without
+    it the id is new.
+    """
     stamp = now()
     project = Project(
-        id=new_id(),
+        id=project_id or new_id(),
         name=name,
         mode=mode,
         context_columns=tuple(context_columns) if context_columns is not None else None,
