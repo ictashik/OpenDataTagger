@@ -1,0 +1,16 @@
+{
+  "planspec": 1,
+  "name": "record-matching",
+  "data": {"file": "./candidate-pairs.csv"},
+  "columns": [
+    {"name": "same_entity", "type": "bool", "prompt": "Do left and right describe the same product?"},
+    {
+      "name": "differs_in",
+      "type": "labels",
+      "prompt": "Where do they differ?",
+      "options": ["size", "colour", "brand", "model"],
+      "condition": {"field": "same_entity", "op": "==", "value": "no", "default": "[]"}
+    }
+  ],
+  "run": {"models": ["qwen3:8b"]}
+}

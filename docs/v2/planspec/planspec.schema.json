@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ODT PlanSpec, version 1",
+  "description": "A tagging job an agent or a person writes and submits to ODT. See docs/v2/PLANSPEC.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["planspec", "name", "data", "columns"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "planspec": { "const": 1 },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "description": "Identifies the project. Submitting the same name again updates it."
+    },
+    "description": { "type": "string", "maxLength": 2000 },
+    "data": { "$ref": "#/$defs/data" },
+    "context": {
+      "$ref": "#/$defs/names",
+      "description": "Input columns the model may see. Omit for all of them."
+    },
+    "columns": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/column" }
+    },
+    "run": { "$ref": "#/$defs/run" }
+  },
+  "$defs": {
+    "names": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "oneOf": [
+        { "required": ["records"] },
+        { "required": ["file"] },
+        { "required": ["folder"] },
+        { "required": ["lines"] },
+        { "required": ["count"] }
+      ],
+      "properties": {
+        "records": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5000,
+          "items": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
+          }
+        },
+        "file": { "type": "string", "description": "A .csv, .tsv, .jsonl or .xlsx file." },
+        "folder": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path"],
+          "description": "One row per text file: columns path, name, text.",
+          "properties": {
+            "path": { "type": "string" },
+            "glob": { "type": "string" },
+            "max_file_bytes": { "type": "integer", "minimum": 1, "maximum": 1000000 }
+          }
+        },
+        "lines": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path"],
+          "description": "One row per non-blank line: columns line_no, line.",
+          "properties": { "path": { "type": "string" } }
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "description": "Generate from nothing: this many rows with one column, n."
+        },
+        "keep": { "$ref": "#/$defs/names" },
+        "limit": { "type": "integer", "minimum": 1 },
+        "window": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["column", "as"],
+          "description": "Adds a column holding the neighbouring rows of the same group.",
+          "properties": {
+            "column": { "type": "string" },
+            "as": { "type": "string" },
+            "group_by": { "type": "string" },
+            "order_by": { "type": "string" },
+            "before": { "type": "integer", "minimum": 0, "maximum": 50 },
+            "after": { "type": "integer", "minimum": 0, "maximum": 50 }
+          }
+        },
+        "split": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["column", "max_chars"],
+          "description": "Cuts long text into several rows.",
+          "properties": {
+            "column": { "type": "string" },
+            "max_chars": { "type": "integer", "minimum": 200 },
+            "overlap": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "option": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["value"],
+          "properties": {
+            "value": { "type": "string", "minLength": 1 },
+            "means": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "scalar": { "enum": ["string", "number", "integer", "boolean"] },
+    "field": {
+      "oneOf": [
+        { "$ref": "#/$defs/scalar" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "$ref": "#/$defs/scalar" },
+            "options": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "means": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "op"],
+      "properties": {
+        "field": { "type": "string" },
+        "op": { "enum": ["==", "!=", "contains", "not_contains", "is_empty", "is_not_empty"] },
+        "value": { "type": "string" },
+        "default": { "type": "string" },
+        "send_context": { "type": "boolean" }
+      }
+    },
+    "column": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "prompt"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[^{}\\n\\r]{1,64}$" },
+        "type": { "enum": ["category", "labels", "bool", "number", "text", "json"] },
+        "prompt": { "type": "string", "minLength": 1 },
+        "options": { "type": "array", "minItems": 2, "maxItems": 200, "items": { "$ref": "#/$defs/option" } },
+        "unsure": { "type": "boolean" },
+        "minimum": { "type": "number" },
+        "maximum": { "type": "number" },
+        "anchors": { "type": "object", "additionalProperties": { "type": "string" } },
+        "max_words": { "type": "integer", "minimum": 1 },
+        "fields": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/field" } },
+        "list": { "type": "boolean" },
+        "json_schema": { "type": "object" },
+        "examples": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["input", "answer"],
+            "properties": {
+              "input": { "type": "object" },
+              "answer": true,
+              "why": { "type": "string" }
+            }
+          }
+        },
+        "context": { "$ref": "#/$defs/names" },
+        "condition": { "$ref": "#/$defs/condition" },
+        "explain": { "type": "boolean" },
+        "think": { "enum": ["off", "low", "medium", "high"] },
+        "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+        "max_tokens": { "type": "integer", "minimum": 1 }
+      },
+      "dependentRequired": { "list": ["fields"] },
+      "allOf": [
+        {
+          "if": { "required": ["type"], "properties": { "type": { "enum": ["category", "labels"] } } },
+          "then": { "required": ["options"] },
+          "else": { "not": { "anyOf": [{ "required": ["options"] }, { "required": ["unsure"] }] } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "number" } } },
+          "else": {
+            "not": { "anyOf": [{ "required": ["minimum"] }, { "required": ["maximum"] }, { "required": ["anchors"] }] }
+          }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "json" } } },
+          "then": { "oneOf": [{ "required": ["fields"] }, { "required": ["json_schema"] }] },
+          "else": { "not": { "anyOf": [{ "required": ["fields"] }, { "required": ["json_schema"] }] } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "text" } } },
+          "else": { "not": { "required": ["max_words"] } }
+        }
+      ]
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["models"],
+      "properties": {
+        "models": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "sample": { "type": "integer", "minimum": 1 },
+        "priority": { "type": "integer", "minimum": -10, "maximum": 10 },
+        "machines": {
+          "oneOf": [
+            { "const": "this_computer" },
+            { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[^/]+/[^/]+$" } }
+          ],
+          "description": "Narrows where this project's rows may go. It can never widen it."
+        }
+      }
+    }
+  }
+}
