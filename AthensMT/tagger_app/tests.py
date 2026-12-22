@@ -7,6 +7,7 @@ import logging
 import os
 import subprocess
 import sys
+from unittest import mock
 from django.conf import settings
 import pandas as pd
 
@@ -104,8 +105,13 @@ class APITests(_IsolatedRegistryMixin, TestCase):
             'output_column': ['new_col'],
             'prompt_template': ['test template']
         }
-        response = self.client.post(reverse('define_columns'), post_data)
+        # Saving starts the run; the thread is held back so the test never
+        # calls a model server.
+        with mock.patch('tagger_app.views.threading.Thread') as thread:
+            response = self.client.post(reverse('define_columns'), post_data)
         self.assertEqual(response.status_code, 302)  # Redirect to tagging
+        thread.return_value.start.assert_called_once_with()
+        utils.PROGRESS_STATUS.clear()
 
     def test_tagging_progress_view(self):
         # Setup: Create a mock session key
