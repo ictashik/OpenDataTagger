@@ -277,6 +277,66 @@ def test_finish_reason_length_is_invalid_even_with_valid_json() -> None:
     assert parsed.value is None
 
 
+# --- references inside a user json_schema ----------------------------------
+
+# Each schema is valid on its own. It is sent to the model (and validated) as
+# the "answer" property of the response schema, so its own references have to
+# keep resolving from there.
+SELF_REFERRING_SCHEMAS = [
+    pytest.param(
+        {
+            "type": "object",
+            "properties": {"a": {"$ref": "#/$defs/word"}},
+            "$defs": {"word": {"type": "string"}},
+        },
+        '{"a": "x"}',
+        '{"a": 1}',
+        id="defs",
+    ),
+    pytest.param(
+        {
+            "type": "array",
+            "items": {"$ref": "#/definitions/word"},
+            "definitions": {"word": {"type": "string"}},
+        },
+        '["x"]',
+        "[1]",
+        id="definitions",
+    ),
+    pytest.param(
+        {
+            "type": "object",
+            "properties": {"kids": {"type": "array", "items": {"$ref": "#"}}},
+            "additionalProperties": False,
+        },
+        '{"kids": [{"kids": []}]}',
+        '{"kids": [{"other": 1}]}',
+        id="recursive-root",
+    ),
+    pytest.param(
+        {
+            "type": "object",
+            "properties": {"a": {"type": "string"}, "b": {"$ref": "#/properties/a"}},
+        },
+        '{"a": "x", "b": "y"}',
+        '{"a": "x", "b": 2}',
+        id="pointer-to-a-sibling",
+    ),
+]
+
+
+@pytest.mark.parametrize(("schema", "good", "bad"), SELF_REFERRING_SCHEMAS)
+def test_json_schema_references_into_itself_resolve(
+    schema: dict[str, Any], good: str, bad: str
+) -> None:
+    spec = _spec(type=AnswerType.JSON, json_schema=schema)
+    accepted = parse_completion(_result('{"answer": %s}' % good), spec)
+    assert (accepted.outcome, accepted.error) == (Outcome.OK, "")
+    rejected = parse_completion(_result('{"answer": %s}' % bad), spec)
+    assert rejected.outcome is Outcome.INVALID
+    assert "schema mismatch" in rejected.error
+
+
 # --- invariant I1 ----------------------------------------------------------
 
 
