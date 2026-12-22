@@ -7,6 +7,9 @@ If something here is wrong or missing, say so in your PR. Do not quietly build s
 Companion files: [PLAN.md](PLAN.md) (tasks), [RULES.md](RULES.md) (commits and PRs),
 [REVIEW.md](REVIEW.md) (how work is judged), [mockups/cockpit.html](mockups/cockpit.html) (UI reference).
 
+[PLANSPEC.md](PLANSPEC.md), the job file an agent writes and submits, is a contract like §5–§12.
+§17 onwards adds what agent access and M3–M4 need, without changing what §5–§12 already promise.
+
 ---
 
 ## 1. What we are building
@@ -636,7 +639,7 @@ focus; WCAG AA contrast; tabular numerals; 100,000 rows scroll smoothly.
 
 ## 14. Images (M4)
 
-`sd_server/` stays. It becomes a third host kind. Designed at the start of M4; do not build ahead.
+`sd_server/` stays. It becomes a third host kind. Designed in §22; built in M4.
 
 ## 15. Security and configuration
 
@@ -660,3 +663,478 @@ focus; WCAG AA contrast; tabular numerals; 100,000 rows scroll smoothly.
 | D3 | New projects use trusted machines only | accepted 2026-12-22 |
 | D4 | Pipeline graph view returns in M4 | accepted 2026-12-22 |
 | D5 | Licence (proposed Apache-2.0) | **open**: operator to confirm who holds rights in the code |
+| D6 | "Uncertain" is what the model says (an `unsure` answer, or `"sure": false`) or what another model disputes. No self-scoring from probabilities. One quality mode per column | proposed |
+| D7 | When a later call is given up, the answer already held is kept and flagged; a consensus tie takes the first answer | proposed |
+| D8 | Gold labels carry their source. Labels sent through MCP are `agent`, which never replaces `human` | proposed |
+| D9 | The Arena counts a row without an answer as wrong | proposed |
+| D10 | A retrieval failure fails the call (v1 answered without the references). No numpy; 20,000 chunks per project | proposed |
+| D11 | Images: no Hugging Face token in column specs; v1's estimate and compare screens become a sample run and an Arena | proposed |
+| D12 | MCP makes no network requests and has no tool for hosts, trust, hours or deletion | proposed |
+
+---
+
+## 17. Additions for agent access, M3 and M4
+
+Every change to §5–§12 is in this table. Nothing is removed, renamed or tightened. A test that lists
+migrations or contract fields gets the new names added to its list, which does not weaken it.
+
+| § | Addition | Built by |
+|---|---|---|
+| 5 | Migration `0004`: tables `votes`, `gold`, `arenas`; columns `cells.escalated`, `runs.arena_id`, `runs.arena_label`; triggers (§19, §21) | T32 |
+| 5 | Migrations `0005`–`0007`: tables `images`, `node_positions`, `reference_files`, `reference_chunks`; columns `cells.seed`, `cells.sources`, `runs.seeds_from`, `runs.start_after`, `machines.hours`; `hosts.kind` also allows `sd` (§22–§24) | T40 |
+| 6 | A leased cell that needs another call returns to `pending` with `tries` 0 (§19) | T32 |
+| 6 | A run is also `waiting` when it is scheduled for later or its machines are outside their hours (§24) | T40, T48 |
+| 7 | Optional `sure` property and line, verify and check messages, `Reference data:` block. A column without `quality` or retrieval sends exactly what it sends today | T34, T43, T44 |
+| 8 | `CompletionRequest` gains `images: tuple[str, ...] = ()` as its last field (§22) | T40 |
+| 10 | Sticky model (§19); `plan()` runs once per call kind (§22); closed machines are left out (§24) | T32, T40 |
+| 11 | New routes (§26). `GET /api/cells/{id}` gains `votes` and `sources`. Run and re-run bodies gain optional fields | with each feature |
+| 12 | New commands (§26). Export adds `name_flag` (with provenance, when any cell is flagged), `name_sources`, image names. `--model` is optional when every column makes images | T32, T40, T41 |
+
+Invariants apply to everything new: `votes` and `images` for I1 and I3, embedding, image and check calls for
+I4, every new `GET` for I5.
+
+## 18. Agent access: `odt mcp` (T30)
+
+An MCP server over **stdio** for a coding agent, such as opencode, on the same computer.
+
+- **Local.** No listening socket and no outgoing connection. It reads and writes the database in
+  `ODT_DATA_DIR` as the CLI does, with or without `odt serve` or `odt engine` running. It never starts a
+  process. When no engine holds `engine.lock`, results say so and name the command that starts one.
+- **Jobs are PlanSpecs** ([PLANSPEC.md](PLANSPEC.md)). The tools call `odt.planspec`; they do not repeat its
+  rules.
+- **People only:** adding or changing hosts; trust, drain and hours; widening the machines a project may use;
+  deleting anything. A plan's `run.machines` only narrows (PLANSPEC §5).
+- Results never contain a host address, a token or the data directory's path.
+
+| Tool | Does |
+|---|---|
+| `capabilities` | PlanSpec schema, what this build supports, how to write a good plan (PLANSPEC §8) |
+| `models` | hosts and machines: name, trusted, drained, healthy, models, slots, last seen |
+| `validate` | problems with JSON pointers, or the preview: compiled columns, row 0's messages, calls, machines |
+| `submit` | applies the plan (PLANSPEC §4) |
+| `projects`, `runs` | lists |
+| `status` | RunSummary (§11) and whether an engine is running |
+| `summary` | value counts per column (PLANSPEC §6) |
+| `results` | one page of rows; input values only with `include_inputs` (PLANSPEC §6) |
+| `pause`, `resume`, `stop`, `retry_failed` | as §6. `retry_failed` is refused when a failed cell has a review, because retrying deletes it |
+| `export` | CSV, XLSX or JSONL to a new file inside an allowed folder (PLANSPEC §5) |
+
+## 19. Several calls for one cell (M3, M4)
+
+**One call per cell at a time.** After a successful call that is not the last, its answer goes into `votes`,
+the cell returns to `pending` with `tries` 0, and `cells.value` stays NULL. The scheduler treats it as any
+pending cell. Which call comes next is derived from the column spec, the votes and `cells.escalated`, never
+from memory, so a restart continues where it stopped (I6). Columns that depend on the cell wait until it is
+`done`.
+
+**The engine seam** (`engine/steps.py`). For each ready cell the dispatcher asks the column's *steps* for the
+next call: its kind (`chat` or `image`), role, models, messages, schema, images and parameters. Preparing a
+call may itself await a request (retrieval). It hands back each reply, or that the call was given up, and gets
+one of: record and continue; done (value, provenance, explanation, flag); failed. The plain column is one
+implementation. M3 and M4 add others without editing the dispatcher.
+
+**Provenance (I3).** A `done` cell carries the machine, model, tokens and time of the call whose answer it
+stores. Every call is in `attempts`; every valid answer is in `votes`.
+
+**Giving up.** A call is given up when `tries` reaches `max_tries`, or on `bad_request`. A cell that already
+holds an answer (a vote, or an image) is finished with it and flagged. A cell with none fails (I1).
+
+**Sticky model.** When an `ollama` target has nothing in flight, the dispatcher still passes the model it ran
+last as `busy_model`, while a ready cell that may use that target needs it and no ready cell for that target
+has a higher priority. Without this, one-slot servers reload a model between every two calls. `plan()` is
+unchanged.
+
+Migration `0004_trust.sql`:
+
+```sql
+-- One row per valid answer. A failure has no answer, so no row (I1); provenance is required (I3).
+CREATE TABLE votes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cell_id INTEGER NOT NULL REFERENCES cells(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('answer','escalation','voter','verdict')),
+  value TEXT NOT NULL,                       -- canonical answer; a verdict is 'yes' or 'no'
+  explanation TEXT,
+  sure INTEGER CHECK (sure IN (0,1)),
+  machine_id TEXT NOT NULL,
+  machine_name TEXT NOT NULL,
+  served_model TEXT NOT NULL,
+  prompt_tokens INTEGER NOT NULL,
+  completion_tokens INTEGER NOT NULL,
+  elapsed_ms INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX votes_cell ON votes(cell_id);
+CREATE TRIGGER votes_need_a_leased_cell BEFORE INSERT ON votes
+WHEN (SELECT status FROM cells WHERE id = NEW.cell_id) != 'leased'
+BEGIN
+  SELECT RAISE(ABORT, 'a vote needs a leased cell');
+END;
+
+ALTER TABLE cells ADD COLUMN escalated INTEGER NOT NULL DEFAULT 0;
+
+-- A re-run starts over: the earlier answers and their flag are not evidence for the new one.
+CREATE TRIGGER cells_rerun_starts_over AFTER UPDATE OF status ON cells
+WHEN OLD.status IN ('done','skipped') AND NEW.status = 'pending'
+BEGIN
+  DELETE FROM votes WHERE cell_id = NEW.id;
+  UPDATE cells SET flag = NULL, escalated = 0 WHERE id = NEW.id;
+END;
+
+CREATE TABLE gold (
+  column_id TEXT NOT NULL REFERENCES columns(id) ON DELETE CASCADE,
+  dataset_id TEXT NOT NULL,
+  row_idx INTEGER NOT NULL,
+  value TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('human','agent')),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (column_id, dataset_id, row_idx),
+  FOREIGN KEY (dataset_id, row_idx) REFERENCES rows(dataset_id, idx) ON DELETE CASCADE
+);
+CREATE TRIGGER gold_human_label_stays BEFORE UPDATE ON gold
+WHEN OLD.source = 'human' AND NEW.source = 'agent'
+BEGIN
+  SELECT RAISE(ABORT, 'an agent label never replaces a human label');
+END;
+
+CREATE TABLE arenas (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  column_id TEXT NOT NULL REFERENCES columns(id) ON DELETE CASCADE,
+  dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+  rows TEXT NOT NULL,                        -- JSON list of row indexes
+  gold TEXT NOT NULL,                        -- JSON {"<row>": {"value","source"}}; {} = comparison
+  created_at TEXT NOT NULL
+);
+ALTER TABLE runs ADD COLUMN arena_id TEXT REFERENCES arenas(id) ON DELETE CASCADE;
+ALTER TABLE runs ADD COLUMN arena_label TEXT;
+```
+
+`retry_failed` and resume keep a cell's votes, so only the missing calls are made.
+
+## 20. Cascade, consensus, verify (M3)
+
+`ColumnSpec.extra["quality"]` holds at most one of:
+
+```json
+{"cascade":   {"to": ["<tag>"], "values": ["unsure"], "not_sure": true}}
+{"consensus": {"voters": ["<tag>", "same"], "min_agree": 3}}
+{"verify":    {"by": ["<tag>"]}}
+```
+
+The run's models give the first answer in all three. `to` and `by` are tags treated as the same model, like
+`run.models`. Because the spec is in the snapshot, it is frozen with the run (I2).
+
+**Cascade.** The first answer is the cell's, unless it is invalid, it is one of `values` (`bool` and
+`category` only; PlanSpec's `unsure` option is the usual one), or, with `not_sure`, the model replied
+`"sure": false`. Then the answer is kept as a vote (nothing for an invalid one), `escalated` is set, and `to`
+gives the cell's answer. An invalid first answer escalates at once, without a retry. With `not_sure`, the
+first call's schema gains a required boolean `sure` after `explanation`, and the user message gets one more
+block, exactly: `If you are not certain that your answer is right, set "sure" to false.`
+
+**Consensus.** Each voter is one more call with the same messages. `"same"` means the run's model again, at
+temperature 0.7 if the column's is 0. After all of them the most frequent answer wins; a tie takes the
+earliest. The cell is flagged `disagreement: yes 2, no 1` when fewer than `min_agree` (default: all) gave the
+winner. Types: `bool`, `category`, `number`, and arrays of strings (compared as sets).
+
+**Verify.** A second call, by the `by` models, with these messages and schema
+`{"ok": boolean, "reason": string}`:
+
+```
+system:
+You check one label of one record of a dataset.
+Reply only with JSON that matches the given schema.
+
+user:
+Record:
+  <as in the answer call>
+
+Task: <rendered prompt>
+
+Proposed answer: <answer>
+
+Is the proposed answer right for this record? Reply with ok true or false and a short reason.
+```
+
+The first answer is stored either way. `ok: false` flags the cell `verify: <reason>` (200 characters at most).
+
+**Flags after giving up** (§19): `escalation failed: …`, `only 2 of 3 answered`, `unverified: …`. A flagged
+cell is `done`: dependent columns use it, and it counts in `needs_review` until someone reviews it.
+
+A model that no allowed machine serves leaves the run `waiting`, naming the model. The start dialog and
+`odt run` list every model each column needs and the machines that have it. Invalid: two modes at once,
+consensus on free text, `values` on other types, `quality` on an image column.
+
+## 21. Gold set and Arena (M3)
+
+**Gold** is the right answer for one row and column, typed like the column, with its source. The web app and
+CLI write `human`; labels arriving through MCP are `agent` whatever the plan says. Ways in: labelling blind
+(row data, no model answer shown); the reviews of a run (`accept` → the value, `edit` → the edit, `reject` →
+left out); a data column, refused if the column's context would show it to the model; PlanSpec (§25).
+
+**Arena.** A column, a list of contenders `{label, models, column_version_id?}`, and rows. Rows default to
+the gold rows of the newest dataset that has gold for the column. Each contender is an ordinary run with
+`arena_id`, with cells only for those rows: the column and the columns it depends on. Gold is copied into
+`arenas.gold` when the arena is created. Arena runs are left out of run lists and `/api/status`. An arena over
+rows without gold is a **comparison**: answers side by side, no scores.
+
+**Report**, per contender, computed separately for human and agent gold (agreement with an agent is not
+accuracy, and the report says so):
+
+| Field | Definition |
+|---|---|
+| `n`, `answered`, `failed` | gold rows; rows with an answer; failed cells |
+| `accuracy`, `interval` | correct / `n` (no answer counts as wrong); 95% Wilson interval |
+| `kappa` | `bool`, `category`: Cohen's κ of gold against answers, `(no answer)` being a class of its own; null when undefined |
+| `confusion` | gold × answer counts, for the same types |
+| `mae` | `number`: mean absolute error over answered rows |
+| `flagged`, `accuracy_unflagged` | flagged cells; accuracy over the others |
+| `seconds_per_cell`, `tokens_per_cell` | mean per cell of the sum over its attempts |
+| `projected_seconds` | `seconds_per_cell` × dataset rows / slots of the eligible machines |
+
+`cells.value` is scored, never the effective value: a review must not raise a model's score. `text` matches
+trimmed and case-folded; `json` by parsed equality, arrays of strings as sets.
+
+## 22. Images (M4)
+
+**Host kind `sd`** is `sd_server/`, unchanged: `odt host add NAME URL --kind sd`. Discovery is `GET /health`
+and `GET /models` (downloaded ids are the machine's models). One machine per host, `slots` from
+`max_concurrency` (default 1), trusted as an `ollama` host is. `plan()` runs once for chat calls with chat
+hosts and once for image calls with `sd` hosts.
+
+**Column:** `type: text`, `explain: false`, and `ColumnSpec.extra["image"]`:
+
+```json
+{"model": "<repo id>", "negative_prompt": "", "width": 512, "height": 512, "steps": 30, "guidance": 7.5,
+ "seed": null, "num_images": 1, "loras": [{"id": "<repo id>", "scale": 1.0}], "scheduler": "default",
+ "name_from": null, "format": "png"}
+```
+
+The prompt is rendered by the §7 rules and sent alone. The run's `models` do not apply to it.
+
+**Call:** `POST {base}/generate` with `model_id, prompt, negative_prompt, width, height, steps,
+guidance_scale, seed, num_images, loras, scheduler` → `{images: [base64 PNG], seed_used, elapsed_sec}`. ODT
+chooses the seed when it is null, and a new one for every retry. A token is never stored in a spec or sent.
+Timeout: the larger of the run's and 600 s. 400 or 422 → `bad_request`; other errors as §8; no image in the
+reply → `invalid`. Stop sends `POST /cancel` only to a host with one of our generations in flight.
+
+**Files:** `$ODT_DATA_DIR/files/<project_id>/images/<image_id>.<png|jpg>`. ODT chooses every name; row data is
+never part of a path. Each image has an `images` row. The cell's value is the chosen image's path relative to
+the data directory, its model the `sd` model, its tokens 0.
+
+**Gallery.** Choosing another candidate is an `edit` review holding that image's path (it must belong to the
+cell); approve is `accept`; reject is `reject`. A re-run keeps older images as history. Re-run takes
+`{"same_seed": true}`; a new run with `seeds_from` reuses a run's seeds by row and column.
+
+**Names** are made at export and zip time: the row's `name_from` value reduced to letters, digits, `_` and
+`-`, 80 characters at most, else `row<idx>`; a collision adds `_row<idx>`, further images `_2`, `_3`. The CSV
+export writes these names, and the zip holds `images/` beside it.
+
+**Image inputs (optional).** A text column with `extra["images"] = ["<column>"]` sends those images with its
+call: an earlier image column, or an imported image column of the data. `CompletionRequest.images` holds
+`data:` URIs, appended to the user message as content parts: `ollama` hosts
+`{"type":"image_url","image_url":"data:…"}` (as Ollama documents it), routers
+`{"type":"image_url","image_url":{"url":"data:…"}}`. With no images the request body is unchanged. It needs a
+vision model. Image files in data are copied in when a plan is submitted, under the path rules of PLANSPEC §5,
+into `files/<project_id>/inputs/`; a path found in row data is never opened at run time.
+
+**Make-and-check (optional).** `extra["image"]["check"] = {"models": ["<tag>"], "prompt": "…",
+"max_attempts": 3}`. After generating, a chat call with the image asks a vision model:
+
+```
+system:
+You check one generated image. Reply only with JSON that matches the given schema.
+
+user:
+The image was made from: <rendered image prompt>
+
+Check: <check prompt>
+
+Does the image pass? Reply with ok true or false and a short reason.
+```
+
+A pass finishes the cell. A fail marks the image rejected and generates again; after `max_attempts` the cell
+is finished with the last image and flagged `check failed: <reason>`. A check given up flags `unchecked`.
+
+Migration `0005_images.sql`:
+
+```sql
+-- hosts.kind gains 'sd'. SQLite cannot alter a CHECK, and dropping hosts cascades to machines,
+-- so both are copied aside and put back inside the migration's transaction.
+CREATE TABLE hosts_keep AS SELECT * FROM hosts;
+CREATE TABLE machines_keep AS SELECT * FROM machines;
+DROP TABLE hosts;
+CREATE TABLE hosts (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK (kind IN ('ollama','router','sd')),
+  base_url TEXT NOT NULL,
+  settings TEXT NOT NULL DEFAULT '{}',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+INSERT INTO hosts SELECT id, name, kind, base_url, settings, enabled, created_at FROM hosts_keep;
+INSERT INTO machines SELECT * FROM machines_keep;
+DROP TABLE hosts_keep;
+DROP TABLE machines_keep;
+
+CREATE TABLE images (
+  id TEXT PRIMARY KEY,
+  cell_id INTEGER NOT NULL REFERENCES cells(id) ON DELETE CASCADE,
+  file TEXT NOT NULL UNIQUE,                 -- relative to the data directory; ODT names it
+  seed INTEGER NOT NULL,
+  params TEXT NOT NULL,                      -- JSON, the request as sent
+  machine_id TEXT NOT NULL,
+  machine_name TEXT NOT NULL,
+  served_model TEXT NOT NULL,
+  elapsed_ms INTEGER NOT NULL,
+  current INTEGER NOT NULL DEFAULT 1,        -- 0 once the cell was re-run
+  verdict TEXT CHECK (verdict IN ('accepted','rejected')),
+  verdict_reason TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX images_cell ON images(cell_id);
+CREATE TRIGGER images_rerun AFTER UPDATE OF status ON cells
+WHEN OLD.status IN ('done','skipped') AND NEW.status = 'pending'
+BEGIN
+  UPDATE images SET current = 0 WHERE cell_id = NEW.id;
+END;
+ALTER TABLE cells ADD COLUMN seed INTEGER;   -- wanted seed for the next generation
+ALTER TABLE runs ADD COLUMN seeds_from TEXT; -- run whose seeds to reuse
+CREATE TABLE node_positions (
+  column_id TEXT PRIMARY KEY REFERENCES columns(id) ON DELETE CASCADE,
+  x REAL NOT NULL,
+  y REAL NOT NULL
+);
+```
+
+## 23. Reference documents and retrieval (M4)
+
+A project holds reference files: `.csv` (one chunk per row, `name: value` lines), `.pdf` (page by page),
+`.txt` and `.md`; prose in windows of 800 characters overlapping by 100. At most 50 MB a file and 20,000
+chunks a project. Originals are kept in `files/<project_id>/reference/`, chunks and vectors in the database.
+
+**Embeddings:** `POST {base}/api/embed {"model", "input": […]}` (16 texts at most) on `ollama` hosts only, and
+only on machines the project allows (I4): both reference text and queries are project data. One embedding
+model per project. Vectors are stored as unit-length float32; similarity is `math.sumprod`. The engine builds
+the index and resumes it after a restart (I6).
+
+**Column:** `ColumnSpec.extra["retrieval"] = {"top_k": 3}`. The query is the values of the cell's context
+joined by spaces. The best chunks go into one block just before `Task:`:
+
+```
+Reference data:
+  [1] (<source>) <text>
+```
+
+A run uses the files added before it was created and not removed before then (I2), and waits while one of
+them is not ready. A failed retrieval is a failed attempt: the model is never asked without its references.
+The sources are stored in `cells.sources`, shown in the inspector and exported as `name_sources`.
+
+**Long code lists (optional).** A `category` column with no `options` and
+`{"top_k": 20, "options_from": "<reference CSV column>"}` takes its answer enum from that column of the
+retrieved rows.
+
+Migration `0006_reference.sql`:
+
+```sql
+CREATE TABLE reference_files (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,                    -- a label, never used as a path
+  file TEXT NOT NULL,                        -- relative to the data directory
+  sha256 TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  embedding_model TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending','ready','failed')),
+  error TEXT,
+  chunk_count INTEGER,
+  added_at TEXT NOT NULL,
+  removed_at TEXT
+);
+CREATE TABLE reference_chunks (
+  file_id TEXT NOT NULL REFERENCES reference_files(id) ON DELETE CASCADE,
+  ord INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  text TEXT NOT NULL,
+  embedding BLOB,                            -- float32, unit length; NULL until embedded
+  PRIMARY KEY (file_id, ord)
+);
+ALTER TABLE cells ADD COLUMN sources TEXT;   -- JSON list of the sources the model saw
+CREATE TRIGGER sources_rerun AFTER UPDATE OF status ON cells
+WHEN OLD.status IN ('done','skipped') AND NEW.status = 'pending'
+BEGIN
+  UPDATE cells SET sources = NULL WHERE id = NEW.id;
+END;
+```
+
+## 24. Night shift and graph view (M4)
+
+`machines.hours` is JSON `[{"days": [0..6, Monday = 0], "from": "22:00", "to": "07:00"}]` in the server's
+local time; `days` may be left out; NULL means always; `to` earlier than `from` crosses midnight. Outside its
+hours a machine gets no new lease; calls in flight finish. Nothing is leased for a run before its
+`start_after`. Either leaves the run `waiting` with the reason and the time. People set hours; a plan may set
+a start time, never hours.
+
+```sql
+-- 0007_schedule.sql
+ALTER TABLE machines ADD COLUMN hours TEXT;      -- JSON list of windows; NULL = any time
+ALTER TABLE runs ADD COLUMN start_after TEXT;    -- ISO-8601 with offset
+```
+
+**Graph view** (D4): one node for the data's columns and one per output column; wires are `context` and
+`condition.field`. Connecting or removing a wire edits the column, which creates a version. Positions live in
+`node_positions`, so moving a node does not; they start from imported v1 `NodeX`/`NodeY`, else an automatic
+layout. Library: `@xyflow/react`.
+
+## 25. PlanSpec keys added by M3 and M4
+
+PlanSpec v1 does not have these and rejects them. The task that builds a feature adds its key to
+PLANSPEC.md, the schema and `capabilities()`, exactly as here.
+
+| Key | Holds | Milestone |
+|---|---|---|
+| `columns[].quality` | at most one of `cascade`, `consensus`, `verify` as in §20 (compiles to `extra.quality`), and optionally `gold` | M3 |
+| `columns[].quality.gold` | `{"source": "human"\|"agent", "labels": [{"row": 0, "value": "yes"}]}` or `{"source": …, "column": "<data column>"}`. `row` is the number `results` returns. Applied to the gold set, not part of the spec | M3 |
+| `references` | `{"embedding_model": "<tag>", "files": ["./codebook.pdf"]}`, under the path rules of PLANSPEC §5 | M4 |
+| `columns[].retrieval` | §23 | M4 |
+| `columns[].image` | output: §22's `extra.image`, `check` included | M4 |
+| `columns[].images` | input: names of image columns, §22 | M4 |
+| `data.images` | names of data columns whose values are image files to import | M4 |
+| `run.schedule` | `{"start_after": "<ISO-8601 with offset>"}` | M4 |
+
+`gold.source` is what the file claims; through MCP it is always recorded as `agent` (§21).
+
+## 26. Routes and commands added
+
+```
+M3  GET|POST /api/projects/{id}/gold          ?column_id ; POST {column_id, labels | from_run | from_column}
+    GET      /api/projects/{id}/gold/queue    ?column_id&limit → rows without a label
+    GET|POST /api/projects/{id}/arenas        POST {column_id, contenders[], rows?}
+    GET      /api/arenas/{id}                 the report
+    GET      /api/arenas/{id}/rows?offset&limit
+M4  GET      /api/images?project_id&filter&offset&limit     GET /api/images/{id}/file
+    GET      /api/images/options              LoRAs and schedulers
+    POST     /api/images/zip                  {project_id? | cell_ids?}
+    POST     /api/cells/rerun                 {cell_ids, same_seed?}
+    GET|POST /api/projects/{id}/references    DELETE /api/references/{id}
+    GET      /api/runs/{id}/counts?column_id
+    GET      /api/projects/{id}/graph         PUT /api/columns/{id}/position
+    POST     /api/projects/{id}/config        a v1 config CSV
+    GET      /api/planspec/schema
+    GET      /api/hosts/{id}/models           POST /api/hosts/{id}/models/pull {name, kind?: model|lora, token?}
+    GET      /api/hosts/{id}/models/pull/{job}
+    DELETE   /api/hosts/{id}/models?name=
+    PATCH    /api/machines/{id}               also {hours?}
+    POST     /api/projects/{id}/runs          also {seeds_from?, start_after?}
+```
+
+```
+odt mcp
+odt plan validate|submit FILE
+odt gold set PROJECT --column NAME (--file labels.csv | --from-column X | --from-run RUN)
+odt gold show PROJECT --column NAME
+odt arena PROJECT --column NAME --model A --model B … [--rows N] [--wait] ; odt arena report ID
+odt ref add PROJECT FILE --embedding-model TAG ; odt ref list|remove
+odt images zip RUN --out images.zip
+odt machine hours HOST/MACHINE 22:00-07:00|always ; odt run … --at TIME
+```

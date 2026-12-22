@@ -1,0 +1,22 @@
+{
+  "planspec": 1,
+  "name": "synthetic-questions",
+  "data": {"count": 100},
+  "columns": [
+    {
+      "name": "question",
+      "type": "text",
+      "prompt": "Write one question a new customer might ask a bicycle shop. This is request number {n}; vary the subject.",
+      "temperature": 1.0,
+      "explain": false
+    },
+    {
+      "name": "subject",
+      "type": "category",
+      "prompt": "What is the question about?",
+      "options": ["repair", "buying", "fitting", "other"],
+      "context": ["question"]
+    }
+  ],
+  "run": {"models": ["qwen3:8b"]}
+}
