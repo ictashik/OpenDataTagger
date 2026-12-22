@@ -677,8 +677,8 @@ migrations or contract fields gets the new names added to its list, which does n
 
 | § | Addition | Built by |
 |---|---|---|
-| 5 | Migration `0003`: tables `votes`, `gold`, `arenas`; columns `cells.escalated`, `runs.arena_id`, `runs.arena_label`; triggers (§19, §21) | T32 |
-| 5 | Migrations `0004`–`0006`: tables `images`, `node_positions`, `reference_files`, `reference_chunks`; columns `cells.seed`, `cells.sources`, `runs.seeds_from`, `runs.start_after`, `machines.hours`; `hosts.kind` also allows `sd` (§22–§24) | T40 |
+| 5 | Migration `0004`: tables `votes`, `gold`, `arenas`; columns `cells.escalated`, `runs.arena_id`, `runs.arena_label`; triggers (§19, §21) | T32 |
+| 5 | Migrations `0005`–`0007`: tables `images`, `node_positions`, `reference_files`, `reference_chunks`; columns `cells.seed`, `cells.sources`, `runs.seeds_from`, `runs.start_after`, `machines.hours`; `hosts.kind` also allows `sd` (§22–§24) | T40 |
 | 6 | A leased cell that needs another call returns to `pending` with `tries` 0 (§19) | T32 |
 | 6 | A run is also `waiting` when it is scheduled for later or its machines are outside their hours (§24) | T40, T48 |
 | 7 | Optional `sure` property and line, verify and check messages, `Reference data:` block. A column without `quality` or retrieval sends exactly what it sends today | T34, T43, T44 |
@@ -741,7 +741,7 @@ last as `busy_model`, while a ready cell that may use that target needs it and n
 has a higher priority. Without this, one-slot servers reload a model between every two calls. `plan()` is
 unchanged.
 
-Migration `0003_trust.sql`:
+Migration `0004_trust.sql`:
 
 ```sql
 -- One row per valid answer. A failure has no answer, so no row (I1); provenance is required (I3).
@@ -952,7 +952,7 @@ Does the image pass? Reply with ok true or false and a short reason.
 A pass finishes the cell. A fail marks the image rejected and generates again; after `max_attempts` the cell
 is finished with the last image and flagged `check failed: <reason>`. A check given up flags `unchecked`.
 
-Migration `0004_images.sql`:
+Migration `0005_images.sql`:
 
 ```sql
 -- hosts.kind gains 'sd'. SQLite cannot alter a CHECK, and dropping hosts cascades to machines,
@@ -1031,7 +1031,7 @@ The sources are stored in `cells.sources`, shown in the inspector and exported a
 `{"top_k": 20, "options_from": "<reference CSV column>"}` takes its answer enum from that column of the
 retrieved rows.
 
-Migration `0005_reference.sql`:
+Migration `0006_reference.sql`:
 
 ```sql
 CREATE TABLE reference_files (
@@ -1073,7 +1073,7 @@ hours a machine gets no new lease; calls in flight finish. Nothing is leased for
 a start time, never hours.
 
 ```sql
--- 0006_schedule.sql
+-- 0007_schedule.sql
 ALTER TABLE machines ADD COLUMN hours TEXT;      -- JSON list of windows; NULL = any time
 ALTER TABLE runs ADD COLUMN start_after TEXT;    -- ISO-8601 with offset
 ```
