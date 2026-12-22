@@ -124,7 +124,7 @@ A plan is applied, not just run, so submitting twice is safe (agents retry).
 | `name` | the project of that name, created if missing |
 | columns | a changed spec becomes a new column version; a missing one is archived; nothing is deleted |
 | data | same content → same dataset; otherwise a new dataset. Earlier runs keep theirs |
-| `run` | if an identical run (specs, dataset, models, sample) exists, is not stopped and uses no machine the project no longer allows, it is returned with `existing: true`; `force_new_run` starts another. A `sample` of every row is the full run |
+| `run` | if an identical run (specs, dataset, models, sample) exists and is not stopped, it is returned with `existing: true`; `force_new_run` starts another. A `sample` of every row is the full run, and an unfinished run none of whose machines is still allowed is not reused |
 | no `run` | the project is set up and nothing is called |
 
 To tag new rows later, submit the same plan with only the new rows: same project, new dataset, new run.
