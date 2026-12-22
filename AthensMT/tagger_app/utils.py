@@ -2678,8 +2678,6 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
         if project_id:
             update_project(project_id, status='finished', done_rows=total_rows, total_rows=total_rows)
 
-        print(f"DEBUG: Tagging completed -> {tagged_path}")
-
     except Exception as e:
         PROGRESS_STATUS[session_key]["status"]      = f"error: {str(e)}"
         PROGRESS_STATUS[session_key]["last_update"] = time.time()
