@@ -985,5 +985,29 @@ class SavedEmptyInputColumnsRunAllTests(FailureTestBase):
             self.assertIn("qty:", prompt, "every column must reach the model")
 
 
+class OneLiveRunPerProjectTests(FailureTestBase):
+    """Brief item 7: no second run starts while one is live for the project.
+    Only the Retry endpoint checked; the tagging page looked at this
+    browser's own session key, so another tab started a second run."""
+
+    def test_another_browser_attaches_to_the_live_run(self):
+        csv_path = self.write_source_csv(n_rows=2)
+        with open(csv_path, "rb") as f:
+            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
+        self._define(["name"], ["verdict"], ["classify {name}"])
+        project_id = self.client.session["project_id"]
+        other = Client()
+        # The thread is never started, which is also the moment between
+        # starting a run and that run reporting its first progress.
+        with mock.patch.object(views.threading, "Thread") as thread:
+            self.client.get(reverse("tagging"))
+            other.get(reverse("project_open", args=[project_id]) + "?action=edit")
+            response = other.get(reverse("tagging"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(thread.call_count, 1)
+        self.assertEqual(other.session["tagging_session_key"],
+                         self.client.session["tagging_session_key"])
+
+
 if __name__ == "__main__":
     unittest.main()
