@@ -1157,7 +1157,7 @@ def list_image_candidates(tagged_path, row_index, out_col):
 
 def select_image_candidate(tagged_path, row_index, out_col, rel_path):
     """Point a tagged-CSV image cell at a different already-generated candidate."""
-    df = read_csv_safe(tagged_path, keep_default_na=False)
+    df = read_csv_safe(tagged_path, keep_default_na=False, dtype=str)
     if row_index < 0 or row_index >= len(df) or out_col not in df.columns:
         raise ValueError("Invalid row index or column.")
     df.at[row_index, out_col] = rel_path
@@ -1509,7 +1509,7 @@ def regenerate_image_cell(tagged_path, config_data, row_index, out_col, images_d
     if not definition:
         raise ValueError(f"No such output column: {out_col}")
 
-    df = read_csv_safe(tagged_path, keep_default_na=False)
+    df = read_csv_safe(tagged_path, keep_default_na=False, dtype=str)
     if row_index < 0 or row_index >= len(df):
         raise ValueError(f"Row {row_index} out of range.")
     row_context = {c: df.loc[row_index, c] for c in df.columns}  # already holds final generated state
@@ -1955,7 +1955,8 @@ def load_config_file(config_path):
     if not config_path or not os.path.exists(config_path):
         return []
     try:
-        df = read_csv_safe(config_path)
+        # As written: a condition or default value of 'N/A' or 'None' is text.
+        df = read_csv_safe(config_path, keep_default_na=False, dtype=str)
         if 'OutputColumn' not in df.columns or 'PromptTemplate' not in df.columns:
             return []
         records = df.to_dict('records')
@@ -2590,9 +2591,11 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
             # keep_default_na=False: 'N/A', 'None' and friends are answers.
             # Empty output cells must be "" rather than NaN so a same-row
             # cross-column reference doesn't see the string "nan".
-            df = read_csv_safe(tagged_path, keep_default_na=False).fillna("")
+            df = read_csv_safe(tagged_path, keep_default_na=False, dtype=str).fillna("")
         else:
-            df = read_csv_safe(csv_path)
+            # As written: '007' stays '007', 'N/A' is a value and an empty
+            # cell is '' in the output, the prompts and the conditions.
+            df = read_csv_safe(csv_path, keep_default_na=False, dtype=str)
             if mode != 'image' and os.path.exists(tagged_path):
                 # dtype=str: '007' or '1.50' must come back as written.
                 previous = read_csv_safe(tagged_path, keep_default_na=False, dtype=str)
