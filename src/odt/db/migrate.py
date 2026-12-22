@@ -53,6 +53,13 @@ def applied_versions(conn: sqlite3.Connection) -> list[str]:
     return [str(row[0]) for row in rows]
 
 
+def _has_bookkeeping(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+    ).fetchone()
+    return row is not None
+
+
 def _is_applied(conn: sqlite3.Connection, version: str) -> bool:
     row = conn.execute(
         "SELECT 1 FROM schema_migrations WHERE version = ?", (version,)
@@ -99,7 +106,11 @@ def migrate(conn: sqlite3.Connection, directory: Path | None = None) -> list[str
     (see the module docstring), so a failed script leaves nothing behind and a
     concurrent opener waits for the lock instead of racing the schema.
     """
-    conn.execute(_BOOKKEEPING)
+    # Opening a migrated database only reads: the CLI and the server open it
+    # while the other one is writing.
+    if not _has_bookkeeping(conn):
+        with write(conn):
+            conn.execute(_BOOKKEEPING)
     applied: list[str] = []
     for path in migration_files(directory):
         version = path.stem
