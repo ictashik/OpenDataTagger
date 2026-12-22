@@ -432,7 +432,13 @@ def cells_by_row_range(
         (run_id, row_from, row_to),
     ).fetchall()
     cells = [_cell_from_row(row) for row in rows]
-    blocked = _blocked_cell_ids(conn, run_id, {cell.row_idx for cell in cells})
+    blocked: set[int] = set()
+    if cells:
+        deps_by_column, _ = _run_dependency_context(conn, run_id)
+        for column_id, deps in deps_by_column.items():
+            blocked.update(
+                _blocked_ids_of_column(conn, run_id, column_id, deps, row_from, row_to)
+            )
     views: list[CellView] = []
     for row, cell in zip(rows, cells, strict=True):
         review = (
@@ -560,73 +566,111 @@ def _run_dependency_context(
     return _dependency_column_ids(snapshot_columns, input_names), input_names
 
 
-def _cells_of_run(
-    conn: sqlite3.Connection, run_id: str, row_idxs: set[int] | None = None
+#: SQL: the latest review of dependency cell ``d`` is an ``edit`` — a human
+#: answered a cell whose machine output failed or is still open. Migration
+#: 0002 indexes ``reviews(cell_id)`` so this lookup stays O(log n) per cell.
+_LATEST_REVIEW_IS_EDIT = (
+    "EXISTS (SELECT 1 FROM reviews r WHERE r.cell_id = d.id AND r.action = 'edit'"
+    " AND r.id = (SELECT MAX(id) FROM reviews r2 WHERE r2.cell_id = d.id))"
+)
+
+#: SQL: dependency cell ``d`` satisfies the §6 rule — done, skipped, or has an
+#: ``edit`` review.
+_DEPENDENCY_SATISFIED = f"(d.status IN ('done', 'skipped') OR {_LATEST_REVIEW_IS_EDIT})"
+
+
+def _dependency_marks(deps: set[str]) -> str:
+    """The ``?`` placeholders for the dependency columns of one output column.
+
+    The IN list is sized by the project's column count, never by its row or
+    cell count — that is what keeps a 40,000-cell run under SQLite's
+    bound-variable limit (review finding).
+    """
+    return ",".join("?" * len(deps))
+
+
+def _ready_cells_of_column(
+    conn: sqlite3.Connection, run_id: str, column_id: str, deps: set[str]
 ) -> list[Cell]:
-    sql = f"SELECT {_COLUMNS} FROM cells c WHERE c.run_id = ?"
-    params: list[object] = [run_id]
-    if row_idxs is not None:
-        if not row_idxs:
-            return []
-        marks = ",".join("?" * len(row_idxs))
-        sql += f" AND c.row_idx IN ({marks})"
-        params.extend(sorted(row_idxs))
-    sql += " ORDER BY c.row_idx, c.id"
-    rows = conn.execute(sql, params).fetchall()
-    return [_cell_from_row(row) for row in rows]
+    """The §6-ready pending cells of one output column, by row then id.
+
+    A pending cell is ready when every dependency cell of its column in the
+    same row satisfies §6. The dependency check is a ``NOT EXISTS`` join over
+    the row's own cells: no per-cell bound variables, and only the cells the
+    rule needs are loaded.
+    """
+    if not deps:
+        return [
+            _cell_from_row(row)
+            for row in conn.execute(
+                f"SELECT {_COLUMNS} FROM cells c WHERE c.run_id = ?"
+                " AND c.status = 'pending' AND c.column_id = ?"
+                " ORDER BY c.row_idx, c.id",
+                (run_id, column_id),
+            ).fetchall()
+        ]
+    params: list[object] = [run_id, column_id, *sorted(deps)]
+    return [
+        _cell_from_row(row)
+        for row in conn.execute(
+            f"SELECT {_COLUMNS} FROM cells c"
+            " WHERE c.run_id = ? AND c.status = 'pending' AND c.column_id = ?"
+            " AND NOT EXISTS ("
+            " SELECT 1 FROM cells d"
+            " WHERE d.run_id = c.run_id AND d.row_idx = c.row_idx"
+            f" AND d.column_id IN ({_dependency_marks(deps)})"
+            f" AND NOT {_DEPENDENCY_SATISFIED}"
+            " )"
+            " ORDER BY c.row_idx, c.id",
+            params,
+        ).fetchall()
+    ]
 
 
-def _blocked_cell_ids(conn: sqlite3.Connection, run_id: str, row_idxs: set[int]) -> set[int]:
-    """Ids of the pending cells that are §6-blocked: one dependency failed
-    without an edit review."""
-    if not row_idxs:
+def _blocked_ids_of_column(
+    conn: sqlite3.Connection,
+    run_id: str,
+    column_id: str,
+    deps: set[str],
+    row_from: int | None = None,
+    row_to: int | None = None,
+) -> set[int]:
+    """Ids of the §6-blocked pending cells of one output column (optionally a
+    row range): a dependency cell is ``failed`` without an ``edit`` review."""
+    if not deps:
         return set()
-    deps_by_column, _ = _run_dependency_context(conn, run_id)
-    cells = _cells_of_run(conn, run_id, row_idxs)
-    reviews = _latest_review_actions(conn, {cell.id for cell in cells})
-    blocked: set[int] = set()
-    by_row: dict[int, list[Cell]] = {}
-    for cell in cells:
-        by_row.setdefault(cell.row_idx, []).append(cell)
-    for row_cells in by_row.values():
-        by_column = {cell.column_id: cell for cell in row_cells}
-        for cell in row_cells:
-            if cell.status != "pending":
-                continue
-            for dep_id in deps_by_column.get(cell.column_id, ()):
-                dep = by_column.get(dep_id)
-                if dep is None or dep.status != "failed":
-                    continue
-                review = reviews.get(dep.id)
-                if review is None or review.action != "edit":
-                    blocked.add(cell.id)
-                    break
-    return blocked
-
-
-def _latest_review_actions(conn: sqlite3.Connection, cell_ids: set[int]) -> dict[int, CellReview]:
-    if not cell_ids:
-        return {}
-    marks = ",".join("?" * len(cell_ids))
-    rows = conn.execute(
-        "SELECT cell_id, action, value FROM reviews WHERE cell_id IN ("
-        f"{marks}) AND id IN (SELECT MAX(id) FROM reviews WHERE cell_id IN ({marks})"
-        " GROUP BY cell_id)",
-        tuple(cell_ids) * 2,
-    ).fetchall()
-    return {
-        int(row[0]): CellReview(
-            action=str(row[1]), value=str(row[2]) if row[2] is not None else None
-        )
-        for row in rows
-    }
+    sql = (
+        "SELECT c.id FROM cells c"
+        " WHERE c.run_id = ? AND c.status = 'pending' AND c.column_id = ?"
+    )
+    params: list[object] = [run_id, column_id]
+    if row_from is not None:
+        sql += " AND c.row_idx >= ?"
+        params.append(row_from)
+    if row_to is not None:
+        sql += " AND c.row_idx <= ?"
+        params.append(row_to)
+    params.extend(sorted(deps))
+    sql += (
+        " AND EXISTS ("
+        " SELECT 1 FROM cells d"
+        " WHERE d.run_id = c.run_id AND d.row_idx = c.row_idx"
+        f" AND d.column_id IN ({_dependency_marks(deps)})"
+        " AND d.status = 'failed'"
+        f" AND NOT {_LATEST_REVIEW_IS_EDIT}"
+        " )"
+    )
+    return {int(row[0]) for row in conn.execute(sql, params).fetchall()}
 
 
 def blocked_pending_cell_ids(conn: sqlite3.Connection, run_id: str) -> set[int]:
     """Ids of the §6-blocked pending cells of a run: one dependency failed
     without an edit review. Blocked is computed, never stored."""
-    rows = conn.execute("SELECT DISTINCT row_idx FROM cells WHERE run_id = ?", (run_id,)).fetchall()
-    return _blocked_cell_ids(conn, run_id, {int(row[0]) for row in rows})
+    deps_by_column, _ = _run_dependency_context(conn, run_id)
+    blocked: set[int] = set()
+    for column_id, deps in deps_by_column.items():
+        blocked.update(_blocked_ids_of_column(conn, run_id, column_id, deps))
+    return blocked
 
 
 def ready_pending_cells(
@@ -635,38 +679,10 @@ def ready_pending_cells(
     """Pending cells whose §6 dependencies are all satisfied (ready), ordered
     by row then id. Blocked and in-progress dependencies exclude a cell."""
     deps_by_column, _ = _run_dependency_context(conn, run_id)
-    cells = _cells_of_run(conn, run_id)
-    reviews = _latest_review_actions(conn, {cell.id for cell in cells})
-    by_row: dict[int, list[Cell]] = {}
-    for cell in cells:
-        by_row.setdefault(cell.row_idx, []).append(cell)
     ready: list[Cell] = []
-    for row_cells in by_row.values():
-        by_column = {cell.column_id: cell for cell in row_cells}
-        for cell in row_cells:
-            if cell.status != "pending":
-                continue
-            if all(
-                _dependency_satisfied(dep_id, by_column, reviews, deps_by_column)
-                for dep_id in deps_by_column.get(cell.column_id, ())
-            ):
-                ready.append(cell)
+    for column_id in sorted(deps_by_column):
+        ready.extend(_ready_cells_of_column(conn, run_id, column_id, deps_by_column[column_id]))
     ready.sort(key=lambda cell: (cell.row_idx, cell.id))
     if limit is not None:
         return ready[:limit]
     return ready
-
-
-def _dependency_satisfied(
-    dep_id: str,
-    by_column: dict[str, Cell],
-    reviews: dict[int, CellReview],
-    deps_by_column: dict[str, set[str]],
-) -> bool:
-    dep = by_column.get(dep_id)
-    if dep is None:
-        return True  # the dependency names no cell in this run: nothing to wait for
-    if dep.status in ("done", "skipped"):
-        return True
-    review = reviews.get(dep.id)
-    return review is not None and review.action == "edit"

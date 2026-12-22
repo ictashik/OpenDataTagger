@@ -12,13 +12,13 @@ from odt.db.migrate import migration_files
 
 def test_migration_files_finds_0001_init():
     names = [path.name for path in migration_files()]
-    assert names == ["0001_init.sql"]
+    assert names == ["0001_init.sql", "0002_reviews_cell_id.sql"]
 
 
 def test_migrate_applies_and_records_once(conn: sqlite3.Connection):
     # The conn fixture already migrated; a second call applies nothing.
-    assert applied_versions(conn) == ["0001_init"]
-    assert applied_versions(conn) == ["0001_init"]
+    assert applied_versions(conn) == ["0001_init", "0002_reviews_cell_id"]
+    assert applied_versions(conn) == ["0001_init", "0002_reviews_cell_id"]
     tables = {
         str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
@@ -42,7 +42,7 @@ def test_migrate_applies_and_records_once(conn: sqlite3.Connection):
 def test_open_db_on_a_new_file_migrates(db_path):
     connection = open_db(db_path)
     try:
-        assert applied_versions(connection) == ["0001_init"]
+        assert applied_versions(connection) == ["0001_init", "0002_reviews_cell_id"]
         # The whole schema of 0001_init.sql is there, indexes included.
         indexes = {
             str(row[0])
