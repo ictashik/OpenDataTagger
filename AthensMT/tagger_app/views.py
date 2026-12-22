@@ -1068,6 +1068,26 @@ def retry_failed_view(request):
         return JsonResponse({'success': False, 'error': 'No tag config saved for this project.'},
                             status=400)
 
+    # Review finding 3: refuse while ANY live run belongs to this project —
+    # matched by project_id across PROGRESS_STATUS, not by this browser's
+    # session key (a run started from another session/tab must block too;
+    # the reviewer saw a retry pressed mid-run double the model calls).
+    # "Live" = not finished, not cancelled, and not an 'error:' status.
+    project_id = request.session.get('project_id')
+    live_run = next(
+        (ps for ps in PROGRESS_STATUS.values()
+         if ps.get('project_id') == project_id
+         and str(ps.get('status', '')) not in ('finished', 'cancelled')
+         and not str(ps.get('status', '')).startswith('error')),
+        None,
+    )
+    if live_run is not None:
+        return JsonResponse({
+            'success': False,
+            'error': ('A run is already in progress for this project — wait for it '
+                      'to finish (or stop it) before retrying failed cells.'),
+        }, status=409)
+
     session_key = request.session.get('tagging_session_key') or str(uuid.uuid4())
     request.session['tagging_session_key'] = session_key
 

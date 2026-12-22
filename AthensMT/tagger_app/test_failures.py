@@ -605,5 +605,76 @@ class RetryPromptMatchesFirstRunTests(FailureTestBase):
                          "repairs would have sent")
 
 
+# ─── Review finding 3: no second run while one is live for the project ───────
+
+class RetryWhileLiveRefusedTests(FailureTestBase):
+    """Review finding 3: nothing checked for a run already in progress, and
+    the results page offers Retry during one (reviewer: 5 rows, Retry
+    pressed mid-run → 8 model calls). A retry must be refused while ANY
+    live run belongs to this project — matched by project_id across
+    PROGRESS_STATUS, not by this browser's session key."""
+
+    def _setup_project(self):
+        csv_path = self.write_source_csv(n_rows=3)
+        with open(csv_path, "rb") as f:
+            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
+        self.client.post(reverse("define_columns"), {
+            "input_columns": ["name"],
+            "output_column": ["verdict"],
+            "prompt_template": ["classify {name}"],
+        })
+        return self.client.session["project_id"]
+
+    def _live_entry(self, project_id, status="running"):
+        return {"done": 0, "total": 3, "status": status, "tagged_file": "",
+                "start_time": time.time(), "last_update": time.time(),
+                "live_logs": [], "column_stats": {}, "project_id": project_id,
+                "prompt_tokens": 0, "completion_tokens": 0, "llm_time_sec": 0.0,
+                "failed_cells": 0}
+
+    def test_retry_refused_while_a_run_is_live_for_the_project(self):
+        pid = self._setup_project()
+        utils.PROGRESS_STATUS["live-run"] = self._live_entry(pid, "running")
+        fake = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: x"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
+            r = self.client.post(reverse("retry_failed"))
+        self.assertEqual(r.status_code, 409)
+        self.assertFalse(r.json()["success"])
+        self.assertIn("already", r.json()["error"].lower(),
+                      "the refusal must carry a clear message")
+        time.sleep(0.3)
+        self.assertEqual(len(fake.completions.calls), 0,
+                         "a refused retry must cause no model calls")
+        self.assertEqual(list(utils.PROGRESS_STATUS), ["live-run"],
+                         "a refused retry must not register a new run")
+
+    def test_retry_not_refused_by_a_live_run_of_another_project(self):
+        pid = self._setup_project()
+        utils.PROGRESS_STATUS["other-run"] = self._live_entry("some-other-project", "running")
+        fake = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: x"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
+            before = self.other_thread_idents()
+            r = self.client.post(reverse("retry_failed"))
+            self.assertEqual(r.status_code, 200)
+            self.assertTrue(r.json()["success"])
+            ps = self.wait_for_run(self.client.session["tagging_session_key"], before=before)
+        self.assertEqual(ps["status"], "finished")
+        self.assertEqual(len(fake.completions.calls), 3,
+                         "the retry runs normally when the live run belongs to another project")
+
+    def test_retry_allowed_when_the_previous_run_ended_in_error(self):
+        pid = self._setup_project()
+        utils.PROGRESS_STATUS["dead-run"] = self._live_entry(pid, "error: model server not answering: x")
+        fake = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: x"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
+            before = self.other_thread_idents()
+            r = self.client.post(reverse("retry_failed"))
+            self.assertEqual(r.status_code, 200)
+            self.assertTrue(r.json()["success"])
+            ps = self.wait_for_run(self.client.session["tagging_session_key"], before=before)
+        self.assertEqual(ps["status"], "finished")
+        self.assertEqual(len(fake.completions.calls), 3)
+
+
 if __name__ == "__main__":
     unittest.main()
