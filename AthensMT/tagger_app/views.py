@@ -125,6 +125,31 @@ def _project_mode(request):
     return request.session.get('project_mode', 'text') or 'text'
 
 
+def _resolve_input_columns(request):
+    """T01 review finding 4: the input columns for the session's current
+    project, or None when the state is unknown.
+
+    The browser session is not authoritative: project_open_view does not
+    restore it, so a stale session from another project leaks into the run
+    (reopen-A-after-B sends B's columns — an empty prompt — and an empty
+    session sends every column, excluded ones included). define_columns_view
+    saves the columns with the project; that saved value wins. The session
+    is only a fallback for projects whose registry row predates the
+    input_columns column. Callers must REFUSE the run when this returns
+    None — guessing would send the wrong context to the model."""
+    pid = request.session.get('project_id')
+    if pid:
+        proj = get_project(pid)
+        if proj:
+            saved = str(proj.get('input_columns') or '').strip()
+            if saved:
+                return [c.strip() for c in saved.split(',') if c.strip()]
+    session_cols = request.session.get('input_columns') or []
+    if session_cols:
+        return [str(c).strip() for c in session_cols if str(c).strip()]
+    return None
+
+
 # ─── LLM status (sidebar poll) ───────────────────────────────────────────────
 
 def llm_status_view(request):
@@ -368,7 +393,11 @@ def define_columns_view(request):
         # Update project with config path (+ image-mode naming/format settings)
         project_id = request.session.get('project_id')
         if project_id:
-            update_kwargs = {'config_path': config_path}
+            update_kwargs = {'config_path': config_path,
+                             # T01 review finding 4: save the input columns
+                             # WITH the project — runs resolve them from the
+                             # registry, not from this browser's session.
+                             'input_columns': ','.join(input_cols)}
             if mode == 'image':
                 update_kwargs['image_naming_column'] = image_naming_col
                 update_kwargs['image_format'] = image_format
@@ -587,7 +616,6 @@ def remove_reference_file_view(request):
 def tagging_view(request):
     csv_path       = request.session.get('csv_filepath')
     config_path    = request.session.get('config_filepath')
-    input_columns  = request.session.get('input_columns', [])
     project_id     = request.session.get('project_id')
     existing_key   = request.session.get('tagging_session_key')
 
@@ -610,6 +638,14 @@ def tagging_view(request):
         same_project = ps.get('project_id') == project_id
         if same_project and ps['status'] not in ('finished', 'cancelled') and not ps['status'].startswith('error'):
             return render(request, 'tagging.html', context)
+
+    # T01 review finding 4: the input columns come from the project registry
+    # (saved by define_columns_view), not from this browser's session. The
+    # unknown state is refused — opening Define Columns and saving the layout
+    # is what makes the project runnable.
+    input_columns = _resolve_input_columns(request)
+    if input_columns is None:
+        return redirect('define_columns')
 
     # We fell through the in-memory reattach check above, so any previous
     # run for this project is gone from PROGRESS_STATUS/PAUSE_FLAGS — either
@@ -1068,6 +1104,17 @@ def retry_failed_view(request):
         return JsonResponse({'success': False, 'error': 'No tag config saved for this project.'},
                             status=400)
 
+    # T01 review finding 4: the input columns come from the project registry
+    # (saved by define_columns_view), not from this browser's session — and
+    # the unknown state is refused rather than guessed at.
+    input_columns = _resolve_input_columns(request)
+    if input_columns is None:
+        return JsonResponse({
+            'success': False,
+            'error': ('Input columns unknown for this project — open Define '
+                      'Columns and save the column layout again.'),
+        }, status=400)
+
     # Review finding 3: refuse while ANY live run belongs to this project —
     # matched by project_id across PROGRESS_STATUS, not by this browser's
     # session key (a run started from another session/tab must block too;
@@ -1106,7 +1153,7 @@ def retry_failed_view(request):
 
     t = threading.Thread(
         target=row_by_row_tagger,
-        args=(session_key, csv_path, config_path, request.session.get('input_columns', []),
+        args=(session_key, csv_path, config_path, input_columns,
               config_data),
         kwargs={'project_id': request.session.get('project_id'), 'mode': 'text', 'start_row': 0},
         daemon=True,
