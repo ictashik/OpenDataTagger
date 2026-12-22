@@ -351,39 +351,58 @@ def rerun_cell(conn: sqlite3.Connection, cell_id: int) -> Cell | None:
 
 def release_all_leases(conn: sqlite3.Connection, run_id: str | None = None) -> int:
     """Every ``leased`` cell returns to ``pending`` (DESIGN §10 start-up, and
-    the I6 reopen path). Returns how many cells were released. The released
-    cells share one fresh ``seq``, so the change feed shows them all."""
+    the I6 reopen path). Returns how many cells were released. §10: every write
+    gets a new ``seq`` — each released cell carries its own, in id order, so a
+    client paging the change feed by ``seq`` sees every one of them (when they
+    shared one seq, 600 released cells yielded 500 pages)."""
     stamp = now()
     with write(conn):
-        seq = next_value(conn, CELL_SEQ)
-        if run_id is None:
-            cur = conn.execute(
+        sql = "SELECT id FROM cells WHERE status = 'leased'"
+        params: list[object] = []
+        if run_id is not None:
+            sql += " AND run_id = ?"
+            params.append(run_id)
+        sql += " ORDER BY id"
+        rows = conn.execute(sql, params).fetchall()
+        count = len(rows)
+        if count:
+            top = next_value(conn, CELL_SEQ, count)
+            base = top - count
+            conn.executemany(
                 "UPDATE cells SET status = 'pending', lease_expires_at = NULL,"
-                " seq = ?, updated_at = ? WHERE status = 'leased'",
-                (seq, stamp),
+                " seq = ?, updated_at = ? WHERE id = ?",
+                [
+                    (base + offset + 1, stamp, int(row[0]))
+                    for offset, row in enumerate(rows)
+                ],
             )
-        else:
-            cur = conn.execute(
-                "UPDATE cells SET status = 'pending', lease_expires_at = NULL,"
-                " seq = ?, updated_at = ? WHERE status = 'leased' AND run_id = ?",
-                (seq, stamp, run_id),
-            )
-        return cur.rowcount
+        return count
 
 
 def release_expired_leases(conn: sqlite3.Connection) -> int:
     """Released cells whose lease has run out (``lease_expires_at`` in the
-    past); a dead worker's work returns to ``pending``."""
+    past); a dead worker's work returns to ``pending``. Every released cell
+    carries its own fresh ``seq`` (§10), in id order."""
     stamp = now()
     with write(conn):
-        seq = next_value(conn, CELL_SEQ)
-        cur = conn.execute(
-            "UPDATE cells SET status = 'pending', lease_expires_at = NULL,"
-            " seq = ?, updated_at = ? WHERE status = 'leased' AND lease_expires_at IS NOT NULL"
-            " AND lease_expires_at <= ?",
-            (seq, stamp, time.time()),
-        )
-        return cur.rowcount
+        rows = conn.execute(
+            "SELECT id FROM cells WHERE status = 'leased' AND lease_expires_at IS NOT NULL"
+            " AND lease_expires_at <= ? ORDER BY id",
+            (time.time(),),
+        ).fetchall()
+        count = len(rows)
+        if count:
+            top = next_value(conn, CELL_SEQ, count)
+            base = top - count
+            conn.executemany(
+                "UPDATE cells SET status = 'pending', lease_expires_at = NULL,"
+                " seq = ?, updated_at = ? WHERE id = ?",
+                [
+                    (base + offset + 1, stamp, int(row[0]))
+                    for offset, row in enumerate(rows)
+                ],
+            )
+        return count
 
 
 # --- reads --------------------------------------------------------------------
