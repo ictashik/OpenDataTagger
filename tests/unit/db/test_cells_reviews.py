@@ -159,6 +159,62 @@ def test_complete_fail_skip_cancel_rerun_transitions(conn: sqlite3.Connection, r
     assert reviews.list_for_cell(conn, cell_ids[0]) == []
 
 
+def test_every_released_cell_gets_its_own_seq(conn: sqlite3.Connection, run_id: str):
+    """Review finding: released cells shared one seq, so a client paging by seq
+    received 500 of 600 and the rest were invisible. §10: every write gets a
+    new one."""
+    n = 600
+    cells.materialise(
+        conn,
+        run_id,
+        [(idx, f"col-{idx}", f"ver-{idx}") for idx in range(3, 3 + n)],
+    )
+    cell_ids = _ids(conn, run_id)
+    assert len(cell_ids) == n + 3
+    for cell_id in cell_ids:
+        assert (
+            cells.lease(
+                conn,
+                run_id,
+                cell_id,
+                machine_id="machine-1",
+                machine_name="synthetic-1",
+                lease_seconds=60.0,
+            )
+            is not None
+        )
+    assert cells.release_all_leases(conn, run_id) == n + 3
+
+    # Every released cell carries its own seq.
+    seqs = [cells.get_cell(conn, cell_id).seq for cell_id in cell_ids]
+    assert len(set(seqs)) == len(seqs)
+
+    # A client paging the feed by seq (§11: at most 500 per message) sees every
+    # cell, none twice: page 1 has 500, page 2 the rest.
+    page1 = cells.changes_since(conn, run_id, 0, limit=500)
+    page2 = cells.changes_since(conn, run_id, max(cell.seq for cell in page1), limit=500)
+    assert len(page1) == 500
+    assert len(page2) == len(seqs) - 500
+    seen = [cell.seq for cell in page1] + [cell.seq for cell in page2]
+    assert len(set(seen)) == len(seen)
+
+    # The expired-lease path tiles the counter the same way.
+    cells.materialise(conn, run_id, [(idx, f"col-x-{idx}", f"ver-x-{idx}") for idx in range(1000, 1100)])
+    more_ids = _ids(conn, run_id)[len(cell_ids) :]
+    for cell_id in more_ids:
+        cells.lease(
+            conn,
+            run_id,
+            cell_id,
+            machine_id="machine-1",
+            machine_name="synthetic-1",
+            lease_seconds=-1.0,  # already expired
+        )
+    assert cells.release_expired_leases(conn) == len(more_ids)
+    expired_seqs = [cells.get_cell(conn, cell_id).seq for cell_id in more_ids]
+    assert len(set(expired_seqs)) == len(expired_seqs)
+
+
 def test_changes_since_reports_only_newer_writes(conn: sqlite3.Connection, run_id: str):
     cell_ids = _ids(conn, run_id)
     feed = cells.changes_since(conn, run_id, 0)
