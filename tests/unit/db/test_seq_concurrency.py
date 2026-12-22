@@ -63,17 +63,29 @@ def _setup(db_path: Path) -> tuple[str, list[int]]:
         connection.close()
 
 
-def _writer(db_path: str, cell_ids: list[int], out: multiprocessing.Queue) -> None:
+def _writer(db_path: str, run_id: str, cell_ids: list[int], out: multiprocessing.Queue) -> None:
     """One writer process: complete ``cell_ids`` and send every new ``seq`` back.
 
     Module-level and picklable by reference: the spawn child imports this module
     by name (the parent's ``sys.path`` is inherited, so the test module is
-    importable there).
+    importable there). §6: done comes from leased, so the writer leases each
+    cell before it completes it.
     """
     connection: sqlite3.Connection = open_db(db_path)
     try:
         seqs: list[int] = []
         for cell_id in cell_ids:
+            leased = cells.lease(
+                connection,
+                run_id,
+                cell_id,
+                machine_id="machine-1",
+                machine_name="synthetic-1",
+                lease_seconds=60.0,
+            )
+            if leased is None:  # pragma: no cover — every cell is pending once
+                raise RuntimeError(f"cell {cell_id} could not be leased")
+            seqs.append(leased.seq)
             done = cells.complete_cell(
                 connection,
                 cell_id,
@@ -85,6 +97,8 @@ def _writer(db_path: str, cell_ids: list[int], out: multiprocessing.Queue) -> No
                 completion_tokens=2,
                 elapsed_ms=5,
             )
+            if done is None:  # pragma: no cover — the cell is leased above
+                raise RuntimeError(f"cell {cell_id} could not be completed")
             seqs.append(done.seq)
         out.put(seqs)
     except BaseException as exc:  # pragma: no cover — surfaced in the parent
@@ -103,7 +117,8 @@ def test_two_processes_writing_concurrently_never_share_a_seq(tmp_path: Path) ->
     ctx = multiprocessing.get_context("spawn")  # never fork: CI and macOS alike
     queue: multiprocessing.Queue = ctx.Queue()
     processes = [
-        ctx.Process(target=_writer, args=(str(db_path), batch, queue)) for batch in batches
+        ctx.Process(target=_writer, args=(str(db_path), run_id, batch, queue))
+        for batch in batches
     ]
     for process in processes:
         process.start()
@@ -120,7 +135,9 @@ def test_two_processes_writing_concurrently_never_share_a_seq(tmp_path: Path) ->
             raise item
         collected.extend(item)
 
-    assert len(collected) == N_PER_WRITER * 2
+    # Every cell write — each lease and each completion — carries its own seq:
+    # two processes never share one, and together they tile the counter.
+    assert len(collected) == N_PER_WRITER * 2 * 2  # lease + complete per cell
     assert len(set(collected)) == len(collected), "two writes shared one seq"
     assert min(collected) >= 1
     assert sorted(collected) == list(range(min(collected), min(collected) + len(collected)))

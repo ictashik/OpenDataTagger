@@ -70,10 +70,21 @@ def test_i1_value_on_a_non_answered_status_is_rejected(
     assert cells.status_counts(conn, bare_run) == {}
 
 
-def test_i1_fail_cell_clears_a_stored_value(conn: sqlite3.Connection, run_id: str):
-    """The repository path also upholds I1: failing a done cell leaves no value."""
+def test_i1_fail_cell_is_refused_on_a_cell_that_is_not_leased(
+    conn: sqlite3.Connection, run_id: str
+):
+    """§6: failed comes from ``leased`` only. A done cell keeps its answer —
+    failing it is refused (and a failed cell never stores a value)."""
     rows = conn.execute("SELECT id FROM cells WHERE run_id = ?", (run_id,)).fetchall()
     cell_id = int(rows[0][0])
+    cells.lease(
+        conn,
+        run_id,
+        cell_id,
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        lease_seconds=60.0,
+    )
     cells.complete_cell(
         conn,
         cell_id,
@@ -85,9 +96,10 @@ def test_i1_fail_cell_clears_a_stored_value(conn: sqlite3.Connection, run_id: st
         completion_tokens=2,
         elapsed_ms=5,
     )
-    failed = cells.fail_cell(conn, cell_id, error="timeout")
-    assert failed.status == "failed"
-    assert failed.value is None
+    assert cells.fail_cell(conn, cell_id, error="timeout") is None
+    done = cells.get_cell(conn, cell_id)
+    assert done.status == "done"
+    assert done.value == "alpha"
 
 
 def test_i1_bad_status_is_rejected(conn: sqlite3.Connection, bare_run: str):
@@ -139,6 +151,14 @@ def test_i3_done_with_full_provenance_round_trips(conn: sqlite3.Connection, bare
 def test_i3_complete_cell_records_every_provenance_field(conn: sqlite3.Connection, run_id: str):
     rows = conn.execute("SELECT id FROM cells WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
     cell_id = int(rows[0][0])
+    cells.lease(
+        conn,
+        run_id,
+        cell_id,
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        lease_seconds=60.0,
+    )
     done = cells.complete_cell(
         conn,
         cell_id,

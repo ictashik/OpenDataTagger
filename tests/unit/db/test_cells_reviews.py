@@ -102,6 +102,14 @@ def test_release_expired_leases(conn: sqlite3.Connection, run_id: str):
 
 def test_complete_fail_skip_cancel_rerun_transitions(conn: sqlite3.Connection, run_id: str):
     cell_ids = _ids(conn, run_id)
+    cells.lease(
+        conn,
+        run_id,
+        cell_ids[0],
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        lease_seconds=60.0,
+    )
     cells.complete_cell(
         conn,
         cell_ids[0],
@@ -112,6 +120,14 @@ def test_complete_fail_skip_cancel_rerun_transitions(conn: sqlite3.Connection, r
         prompt_tokens=10,
         completion_tokens=2,
         elapsed_ms=5,
+    )
+    cells.lease(
+        conn,
+        run_id,
+        cell_ids[1],
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        lease_seconds=60.0,
     )
     cells.fail_cell(conn, cell_ids[1], error="timeout")
     cells.mark_skipped(conn, cell_ids[2], value="N/A")
@@ -129,12 +145,14 @@ def test_complete_fail_skip_cancel_rerun_transitions(conn: sqlite3.Connection, r
     # Stop: pending/leased -> cancelled (value cleared, I1).
     cells.materialise(conn, run_id, [(3, "col-3", "ver-3")])
     cancelled = cells.cancel_cell(conn, _ids(conn, run_id)[-1])
+    assert cancelled is not None
     assert cancelled.status == "cancelled"
     assert cancelled.value is None
 
-    # Manual re-run: done -> pending, value cleared, reviews deleted, tries kept.
+    # Manual re-run: done -> pending, value cleared, reviews deleted, tries reset.
     reviews.add_review(conn, cell_ids[0], "accept")
     rerun = cells.rerun_cell(conn, cell_ids[0])
+    assert rerun is not None
     assert rerun.status == "pending"
     assert rerun.value is None
     assert rerun.error is None
@@ -147,6 +165,14 @@ def test_changes_since_reports_only_newer_writes(conn: sqlite3.Connection, run_i
     assert len(feed) == 3
     assert [cell.seq for cell in feed] == sorted(cell.seq for cell in feed)
 
+    cells.lease(
+        conn,
+        run_id,
+        cell_ids[0],
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        lease_seconds=60.0,
+    )
     cells.complete_cell(
         conn,
         cell_ids[0],
@@ -172,6 +198,14 @@ def test_cells_by_row_range_carries_effective_value_and_review(
     conn: sqlite3.Connection, run_id: str
 ):
     cell_ids = _ids(conn, run_id)
+    cells.lease(
+        conn,
+        run_id,
+        cell_ids[0],
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        lease_seconds=60.0,
+    )
     cells.complete_cell(
         conn,
         cell_ids[0],
@@ -203,6 +237,14 @@ def test_effective_value_rule(conn: sqlite3.Connection, run_id: str):
     """§5: edit → the edited value; reject → empty; accept or none → cells.value."""
     cell_ids = _ids(conn, run_id)
     for cell_id in cell_ids:
+        cells.lease(
+            conn,
+            run_id,
+            cell_id,
+            machine_id="machine-1",
+            machine_name="synthetic-1",
+            lease_seconds=60.0,
+        )
         cells.complete_cell(
             conn,
             cell_id,
@@ -260,3 +302,155 @@ def test_bad_review_action_raises_and_rolls_back(conn: sqlite3.Connection, run_i
     # The failed review did not bump the cell's seq: the transaction rolled back.
     assert counters.current_value(conn, counters.CELL_SEQ) == seq_before
     assert cells.get_cell(conn, cell_ids[0]).seq == cell_seq_before
+
+
+def test_complete_and_fail_are_refused_on_cells_that_are_not_leased(
+    conn: sqlite3.Connection, run_id: str
+):
+    """§6: done and failed come from ``leased`` only. A late reply after a stop
+    must not turn a cancelled cell into done — like ``lease``, these return
+    None when the cell is not leased."""
+    cell_ids = _ids(conn, run_id)
+    # Pending cells: refusing to complete or fail them changes nothing.
+    assert (
+        cells.complete_cell(
+            conn,
+            cell_ids[0],
+            value="alpha",
+            machine_id="machine-1",
+            machine_name="synthetic-1",
+            served_model="synthetic",
+            prompt_tokens=10,
+            completion_tokens=2,
+            elapsed_ms=5,
+        )
+        is None
+    )
+    assert cells.fail_cell(conn, cell_ids[1], error="timeout") is None
+    assert cells.status_counts(conn, run_id) == {"pending": 3}
+
+    # Stop: the open cells are cancelled; a late reply is ignored (§6).
+    cells.lease(
+        conn,
+        run_id,
+        cell_ids[2],
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        lease_seconds=60.0,
+    )
+    cells.cancel_cell(conn, cell_ids[2])
+    assert cells.get_cell(conn, cell_ids[2]).status == "cancelled"
+    assert (
+        cells.complete_cell(
+            conn,
+            cell_ids[2],
+            value="late reply",
+            machine_id="machine-1",
+            machine_name="synthetic-1",
+            served_model="synthetic",
+            prompt_tokens=10,
+            completion_tokens=2,
+            elapsed_ms=5,
+        )
+        is None
+    )
+    assert cells.fail_cell(conn, cell_ids[2], error="late reply") is None
+    assert cells.get_cell(conn, cell_ids[2]).status == "cancelled"
+
+    # A leased cell completes.
+    cells.lease(
+        conn,
+        run_id,
+        cell_ids[0],
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        lease_seconds=60.0,
+    )
+    done = cells.complete_cell(
+        conn,
+        cell_ids[0],
+        value="alpha",
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        served_model="synthetic",
+        prompt_tokens=10,
+        completion_tokens=2,
+        elapsed_ms=5,
+    )
+    assert done is not None
+    assert done.status == "done"
+
+
+def test_skip_and_cancel_are_refused_on_closed_cells(conn: sqlite3.Connection, run_id: str):
+    """§6: skipped comes from ``pending``; cancelled from ``pending`` or
+    ``leased``. A closed cell takes neither."""
+    cell_ids = _ids(conn, run_id)
+    cells.lease(
+        conn,
+        run_id,
+        cell_ids[0],
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        lease_seconds=60.0,
+    )
+    cells.complete_cell(
+        conn,
+        cell_ids[0],
+        value="alpha",
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        served_model="synthetic",
+        prompt_tokens=10,
+        completion_tokens=2,
+        elapsed_ms=5,
+    )
+    # Done: skip and cancel are refused, the answer stands.
+    assert cells.mark_skipped(conn, cell_ids[0], value="N/A") is None
+    assert cells.cancel_cell(conn, cell_ids[0]) is None
+    assert cells.get_cell(conn, cell_ids[0]).status == "done"
+    assert cells.get_cell(conn, cell_ids[0]).value == "alpha"
+    # A pending cell still takes both: skipped first, and cancel is refused
+    # only once the cell is closed.
+    assert cells.mark_skipped(conn, cell_ids[1], value="N/A") is not None
+    assert cells.get_cell(conn, cell_ids[1]).status == "skipped"
+    assert cells.cancel_cell(conn, cell_ids[1]) is None
+
+
+def test_rerun_resets_tries_and_only_accepts_answered_cells(
+    conn: sqlite3.Connection, run_id: str
+):
+    """§6 manual re-run: done, failed and skipped go back to pending with
+    ``tries`` reset to 0 (the attempts table keeps the history); pending,
+    leased and cancelled cells are refused."""
+    cell_ids = _ids(conn, run_id)
+    # A cell that failed at 3 tries gets its tries reset.
+    cells.lease(
+        conn,
+        run_id,
+        cell_ids[0],
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        lease_seconds=60.0,
+    )
+    cells.fail_cell(conn, cell_ids[0], error="timeout", tries=3)
+    assert cells.get_cell(conn, cell_ids[0]).tries == 3
+    rerun = cells.rerun_cell(conn, cell_ids[0])
+    assert rerun is not None
+    assert rerun.status == "pending"
+    assert rerun.tries == 0
+    # The attempts table keeps the history of the failed tries.
+    assert cells.get_cell(conn, cell_ids[0]).tries == 0
+
+    # Refused on cells that are not answered yet.
+    assert cells.rerun_cell(conn, cell_ids[1]) is None  # pending
+    cells.lease(
+        conn,
+        run_id,
+        cell_ids[2],
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        lease_seconds=60.0,
+    )
+    assert cells.rerun_cell(conn, cell_ids[2]) is None  # leased
+    cells.cancel_cell(conn, cell_ids[2])
+    assert cells.rerun_cell(conn, cell_ids[2]) is None  # cancelled

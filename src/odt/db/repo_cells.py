@@ -203,8 +203,13 @@ def complete_cell(
     elapsed_ms: int,
     explanation: str | None = None,
     tries: int | None = None,
-) -> Cell:
-    """Move a cell to ``done`` with full provenance (I3).
+) -> Cell | None:
+    """Move a ``leased`` cell to ``done`` with full provenance (I3).
+
+    Only a ``leased`` cell is accepted (§6: done comes from leased): a late
+    reply after a stop must not turn a cancelled cell into done. Like
+    ``lease``, this returns None when the cell is not leased, and the
+    conditional UPDATE is the arbiter between processes.
 
     The CHECK constraint of 0001_init.sql rejects the write when any provenance
     field is missing, so a failure can never be stored as a value (I1): the
@@ -214,12 +219,12 @@ def complete_cell(
     with write(conn):
         seq = next_value(conn, CELL_SEQ)
         if tries is None:
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE cells SET status = 'done', value = ?, explanation = ?,"
                 " machine_id = ?, machine_name = ?, served_model = ?,"
                 " prompt_tokens = ?, completion_tokens = ?, elapsed_ms = ?,"
                 " error = NULL, lease_expires_at = NULL, seq = ?, updated_at = ?"
-                " WHERE id = ?",
+                " WHERE id = ? AND status = 'leased'",
                 (
                     value,
                     explanation,
@@ -235,12 +240,12 @@ def complete_cell(
                 ),
             )
         else:
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE cells SET status = 'done', value = ?, explanation = ?,"
                 " machine_id = ?, machine_name = ?, served_model = ?,"
                 " prompt_tokens = ?, completion_tokens = ?, elapsed_ms = ?, tries = ?,"
                 " error = NULL, lease_expires_at = NULL, seq = ?, updated_at = ?"
-                " WHERE id = ?",
+                " WHERE id = ? AND status = 'leased'",
                 (
                     value,
                     explanation,
@@ -256,71 +261,91 @@ def complete_cell(
                     cell_id,
                 ),
             )
+        if cur.rowcount == 0:
+            return None
     return get_cell(conn, cell_id)
 
 
 def fail_cell(
     conn: sqlite3.Connection, cell_id: int, *, error: str, tries: int | None = None
-) -> Cell:
-    """Move a cell to ``failed``: the error is kept, the value cleared (I1)."""
+) -> Cell | None:
+    """Move a ``leased`` cell to ``failed``: the error is kept, the value
+    cleared (I1). Only a leased cell is accepted (§6: failed comes from
+    leased); otherwise None, as ``lease`` does."""
     stamp = now()
     with write(conn):
         seq = next_value(conn, CELL_SEQ)
         if tries is None:
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE cells SET status = 'failed', value = NULL, error = ?,"
-                " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
+                " lease_expires_at = NULL, seq = ?, updated_at = ?"
+                " WHERE id = ? AND status = 'leased'",
                 (error, seq, stamp, cell_id),
             )
         else:
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE cells SET status = 'failed', value = NULL, error = ?, tries = ?,"
-                " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
+                " lease_expires_at = NULL, seq = ?, updated_at = ?"
+                " WHERE id = ? AND status = 'leased'",
                 (error, tries, seq, stamp, cell_id),
             )
+        if cur.rowcount == 0:
+            return None
     return get_cell(conn, cell_id)
 
 
-def mark_skipped(conn: sqlite3.Connection, cell_id: int, *, value: str) -> Cell:
-    """Move a cell to ``skipped`` (condition false): value is the column's
-    default ("N/A" if unset — the caller decides, §6)."""
+def mark_skipped(conn: sqlite3.Connection, cell_id: int, *, value: str) -> Cell | None:
+    """Move a ``pending`` cell to ``skipped`` (condition false): value is the
+    column's default ("N/A" if unset — the caller decides, §6). Only a pending
+    cell is accepted (§6: skipped comes from pending); otherwise None."""
     stamp = now()
     with write(conn):
         seq = next_value(conn, CELL_SEQ)
-        conn.execute(
+        cur = conn.execute(
             "UPDATE cells SET status = 'skipped', value = ?, error = NULL,"
-            " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
+            " lease_expires_at = NULL, seq = ?, updated_at = ?"
+            " WHERE id = ? AND status = 'pending'",
             (value, seq, stamp, cell_id),
         )
+        if cur.rowcount == 0:
+            return None
     return get_cell(conn, cell_id)
 
 
-def cancel_cell(conn: sqlite3.Connection, cell_id: int) -> Cell:
-    """Move a cell to ``cancelled`` (run stop): value cleared, I1."""
+def cancel_cell(conn: sqlite3.Connection, cell_id: int) -> Cell | None:
+    """Move a cell to ``cancelled`` (run stop): value cleared, I1. Only a
+    ``pending`` or ``leased`` cell is accepted (§6: stop cancels open work);
+    otherwise None."""
     stamp = now()
     with write(conn):
         seq = next_value(conn, CELL_SEQ)
-        conn.execute(
+        cur = conn.execute(
             "UPDATE cells SET status = 'cancelled', value = NULL, lease_expires_at = NULL,"
-            " seq = ?, updated_at = ? WHERE id = ?",
+            " seq = ?, updated_at = ? WHERE id = ? AND status IN ('pending', 'leased')",
             (seq, stamp, cell_id),
         )
+        if cur.rowcount == 0:
+            return None
     return get_cell(conn, cell_id)
 
 
-def rerun_cell(conn: sqlite3.Connection, cell_id: int) -> Cell:
+def rerun_cell(conn: sqlite3.Connection, cell_id: int) -> Cell | None:
     """Manual re-run (§6): done/failed/skipped → pending, value cleared,
-    attempts kept, the cell's reviews deleted (§5)."""
+    ``tries`` reset to 0 (the attempts table keeps the history), the cell's
+    reviews deleted (§5). A cell that is not done, failed or skipped is
+    refused: None, as ``lease`` does."""
     stamp = now()
     with write(conn):
         seq = next_value(conn, CELL_SEQ)
-        conn.execute("DELETE FROM reviews WHERE cell_id = ?", (cell_id,))
-        conn.execute(
+        cur = conn.execute(
             "UPDATE cells SET status = 'pending', value = NULL, explanation = NULL,"
-            " error = NULL, lease_expires_at = NULL, seq = ?, updated_at = ?"
-            " WHERE id = ?",
+            " error = NULL, tries = 0, lease_expires_at = NULL, seq = ?, updated_at = ?"
+            " WHERE id = ? AND status IN ('done', 'failed', 'skipped')",
             (seq, stamp, cell_id),
         )
+        if cur.rowcount == 0:
+            return None
+        conn.execute("DELETE FROM reviews WHERE cell_id = ?", (cell_id,))
     return get_cell(conn, cell_id)
 
 

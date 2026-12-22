@@ -28,6 +28,7 @@ class Setup:
     ROWS = 2
 
     def __init__(self, conn: sqlite3.Connection, specs: list[ColumnSpec]) -> None:
+        self.conn = conn
         project = projects.create(conn, "synthetic")
         dataset = datasets.create_dataset(
             conn, project.id, "synthetic.csv", ["notes"], self.ROWS, "0" * 64
@@ -66,6 +67,18 @@ class Setup:
     def cell(self, row_idx: int, position: int) -> int:
         return self.cells_by_row[row_idx][position]
 
+    def lease(self, row_idx: int, position: int) -> None:
+        """§6: done and failed come from leased only, so complete/fail tests
+        lease the cell first."""
+        cells.lease(
+            self.conn,
+            self.run_id,
+            self.cell(row_idx, position),
+            machine_id="machine-1",
+            machine_name="synthetic-1",
+            lease_seconds=60.0,
+        )
+
 
 def ready_positions(setup: Setup, conn: sqlite3.Connection) -> dict[int, list[int]]:
     """{row_idx: [positions of the ready pending cells]} per row."""
@@ -90,6 +103,7 @@ def test_null_context_depends_on_every_earlier_column(conn: sqlite3.Connection):
     # Both pending: only the first column's cells are ready.
     assert ready_positions(setup, conn) == {0: [0], 1: [0]}
     # Done dependency satisfies.
+    setup.lease(0, 0)
     cells.complete_cell(
         conn,
         setup.cell(0, 0),
@@ -107,6 +121,7 @@ def test_null_context_depends_on_every_earlier_column(conn: sqlite3.Connection):
 
 def test_failed_dependency_blocks_until_edited(conn: sqlite3.Connection):
     setup = Setup(conn, [spec("a"), spec("b")])
+    setup.lease(0, 0)
     cells.fail_cell(conn, setup.cell(0, 0), error="timeout")
     assert ready_positions(setup, conn) == {0: [], 1: [0]}
     assert cells.blocked_pending_cell_ids(conn, setup.run_id) == {setup.cell(0, 1)}
@@ -130,6 +145,7 @@ def test_skipped_dependency_satisfies(conn: sqlite3.Connection):
 
 def test_empty_context_means_no_dependencies(conn: sqlite3.Connection):
     setup = Setup(conn, [spec("a"), spec("b", context=())])
+    setup.lease(0, 0)
     cells.fail_cell(conn, setup.cell(0, 0), error="timeout")
     # Row 0: a failed, b ignores it and is ready. Row 1: both pending and
     # dependency-free, so both are ready.
@@ -160,6 +176,7 @@ def test_condition_field_names_an_earlier_column(conn: sqlite3.Connection):
         [spec("a"), spec("b", context=(), condition=Condition(field="a", op="is_empty"))],
     )
     assert ready_positions(setup, conn) == {0: [0], 1: [0]}
+    setup.lease(0, 0)
     cells.fail_cell(conn, setup.cell(0, 0), error="timeout")
     assert cells.blocked_pending_cell_ids(conn, setup.run_id) == {setup.cell(0, 1)}
 
@@ -180,6 +197,7 @@ def test_condition_field_naming_a_later_column_adds_no_dependency(conn: sqlite3.
 def test_three_columns_chain_dependencies_by_position(conn: sqlite3.Connection):
     setup = Setup(conn, [spec("a"), spec("b"), spec("c")])
     assert ready_positions(setup, conn) == {0: [0], 1: [0]}
+    setup.lease(0, 0)
     cells.complete_cell(
         conn,
         setup.cell(0, 0),
@@ -192,12 +210,14 @@ def test_three_columns_chain_dependencies_by_position(conn: sqlite3.Connection):
         elapsed_ms=5,
     )
     assert ready_positions(setup, conn) == {0: [1], 1: [0]}
+    setup.lease(0, 1)
     cells.fail_cell(conn, setup.cell(0, 1), error="timeout")
     assert cells.blocked_pending_cell_ids(conn, setup.run_id) == {setup.cell(0, 2)}
 
 
 def test_cells_by_row_range_reports_blocked_for_pending_cells(conn: sqlite3.Connection):
     setup = Setup(conn, [spec("a"), spec("b")])
+    setup.lease(0, 0)
     cells.fail_cell(conn, setup.cell(0, 0), error="timeout")
     views = cells.cells_by_row_range(conn, setup.run_id, 0, 0)
     by_position = {view.column_id: view for view in views}
