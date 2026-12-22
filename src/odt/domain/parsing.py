@@ -59,6 +59,19 @@ def _reject_constant(name: str) -> Any:
     raise ValueError(f"non-finite JSON constant {name} is not accepted")
 
 
+def _is_storable(text: str) -> bool:
+    """Whether *text* can be written as UTF-8.
+
+    ``json.loads`` accepts half of a surrogate pair (``"\\ud800"``), which the
+    database and the exports cannot write.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _strip_fences(text: str) -> str:
     """Strip surrounding whitespace and one Markdown code fence.
 
@@ -94,7 +107,7 @@ def parse_completion(result: CompletionResult, spec: ColumnSpec) -> ParsedAnswer
         return _invalid("finish_reason is length")
     try:
         data: Any = json.loads(_strip_fences(result.text), parse_constant=_reject_constant)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         return _invalid(f"invalid JSON: {exc}")
     try:
         jsonschema.validate(instance=data, schema=build_schema(spec), registry=_NO_RETRIEVAL)
@@ -131,9 +144,11 @@ def parse_completion(result: CompletionResult, spec: ColumnSpec) -> ParsedAnswer
     elif spec.type is AnswerType.JSON:
         try:
             value = json.dumps(answer, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             return _invalid(f"answer is not finite JSON: {exc}")
     else:
         # bool, category and text answers are strings the schema has checked.
         value = str(answer)
+    if not (_is_storable(value) and _is_storable(explanation or "")):
+        return _invalid("answer contains an unpaired surrogate")
     return ParsedAnswer(outcome=Outcome.OK, value=value, explanation=explanation, error="")

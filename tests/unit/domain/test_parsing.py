@@ -385,6 +385,42 @@ def test_a_file_ref_is_never_read(tmp_path: Path) -> None:
     assert parsed.value is None
 
 
+# --- replies that cannot be stored -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("spec", "text"),
+    [
+        pytest.param(_spec(), '{"answer": "ab\\ud800"}', id="text-answer"),
+        pytest.param(
+            _spec(explain=True),
+            '{"answer": "ab", "explanation": "\\udc00"}',
+            id="explanation",
+        ),
+        pytest.param(JSON_SPEC, '{"answer": {"\\ud800": 1}}', id="json-key"),
+    ],
+)
+def test_i1_an_unpaired_surrogate_is_not_stored(spec: ColumnSpec, text: str) -> None:
+    # json.loads accepts half a surrogate pair; SQLite and CSV cannot write it.
+    parsed = parse_completion(_result(text), spec)
+    assert parsed.outcome is Outcome.INVALID
+    assert parsed.value is None
+    assert parsed.explanation is None
+    parsed.error.encode("utf-8")
+
+
+def test_a_surrogate_pair_is_one_ordinary_character() -> None:
+    parsed = parse_completion(_result('{"answer": "\\ud83d\\ude00"}'), _spec())
+    assert (parsed.outcome, parsed.value) == (Outcome.OK, "\U0001f600")
+
+
+def test_i1_a_deeply_nested_reply_is_invalid_not_an_exception() -> None:
+    text = '{"answer": ' + "[" * 100_000 + "]" * 100_000 + "}"
+    parsed = parse_completion(_result(text), JSON_SPEC)
+    assert parsed.outcome is Outcome.INVALID
+    assert parsed.value is None
+
+
 # --- invariant I1 ----------------------------------------------------------
 
 
