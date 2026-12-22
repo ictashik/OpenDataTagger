@@ -128,18 +128,18 @@ def insert_rows(
 def get_rows(
     conn: sqlite3.Connection, dataset_id: str, offset: int = 0, limit: int | None = None
 ) -> list[tuple[int, dict[str, str]]]:
-    """Rows as ``(idx, {column: value})`` pairs in ``idx`` order."""
-    sql = "SELECT idx, data FROM rows WHERE dataset_id = ? ORDER BY idx"
-    params: list[object] = [dataset_id]
-    if limit is not None:
-        sql += " LIMIT ? OFFSET ?"
-        params.extend([limit, offset])
-    elif offset:
-        sql += " LIMIT -1 OFFSET ?"
-        params.append(offset)
+    """Rows as ``(idx, {column: value})`` pairs in ``idx`` order, starting at row
+    ``offset``.
+
+    ``idx`` is 0..n-1 (:func:`insert_rows`), so the offset is a primary-key seek,
+    not a walk over the skipped rows: the engine reads one row per cell.
+    """
+    rows = conn.execute(
+        "SELECT idx, data FROM rows WHERE dataset_id = ? AND idx >= ? ORDER BY idx LIMIT ?",
+        (dataset_id, offset, -1 if limit is None else limit),
+    )
     return [
-        (int(row[0]), {str(k): str(v) for k, v in json.loads(row[1]).items()})
-        for row in conn.execute(sql, params)
+        (int(row[0]), {str(k): str(v) for k, v in json.loads(row[1]).items()}) for row in rows
     ]
 
 

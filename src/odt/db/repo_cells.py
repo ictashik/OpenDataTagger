@@ -21,6 +21,7 @@ import sqlite3
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 from odt.contracts import ColumnSpec
 from odt.db._common import now
@@ -29,6 +30,22 @@ from odt.db.repo_counters import CELL_SEQ, next_value
 
 #: Cell statuses, in the §6 state machine's order.
 STATUSES = ("pending", "leased", "done", "skipped", "failed", "cancelled")
+
+#: The row filters of ``GET /api/runs/{id}/rows`` (§11).
+ROW_FILTERS = ("all", "failed", "blocked", "flagged")
+
+#: The UNIQUE (run_id, row_idx, column_id) index of 0001_init.sql. Lookups of
+#: one row's cells name it: without statistics SQLite may prefer an index on
+#: (run_id, status, ...) and read the whole run for every row.
+_ROW_INDEX = "sqlite_autoindex_cells_1"
+
+#: What a cell that goes back to an open state forgets: the answer and its
+#: provenance. The attempts table keeps the history.
+_CLEAR_ANSWER = (
+    "value = NULL, explanation = NULL, machine_id = NULL, machine_name = NULL,"
+    " served_model = NULL, prompt_tokens = NULL, completion_tokens = NULL,"
+    " elapsed_ms = NULL, flag = NULL, lease_expires_at = NULL"
+)
 
 
 @dataclass(frozen=True)
@@ -85,6 +102,19 @@ class CellView:
     seq: int
     flag: str | None
     review: CellReview | None
+
+
+@dataclass(frozen=True)
+class MachineActivity:
+    """What one machine is doing in a run (§11 RunSummary.machines).
+
+    ``machine_id`` is None for cells leased without a known machine (a router
+    host names the machine only in its reply).
+    """
+
+    machine_id: str | None
+    in_flight: int
+    done_in_window: int
 
 
 _COLUMNS = (
@@ -167,19 +197,19 @@ def lease(
     run_id: str,
     cell_id: int,
     *,
-    machine_id: str,
-    machine_name: str,
     lease_seconds: float,
+    machine_id: str | None = None,
+    machine_name: str | None = None,
 ) -> Cell | None:
     """Atomically move one ``pending`` cell to ``leased``.
 
-    The cell records the machine that holds it (``machine_id``,
-    ``machine_name``): the fields exist for in-flight visibility, and a release
-    or re-run clears them again when the cell goes back to an open state.
+    The cell records the machine that holds it, for in-flight visibility. Leave
+    both out for a router host, which names the machine only in its reply.
 
     Returns None when the cell is not pending in this run (another worker took
-    it, or it was cancelled) — the conditional UPDATE is the arbiter, so two
-    processes can never lease the same cell.
+    it, or it was cancelled) or the run no longer takes work (paused, stopped or
+    finished, possibly by another process since the caller last looked: §6
+    "nothing new is leased"). The conditional UPDATE is the arbiter.
     """
     expires_at = time.time() + lease_seconds
     with write(conn):
@@ -187,12 +217,41 @@ def lease(
         cur = conn.execute(
             "UPDATE cells SET status = 'leased', machine_id = ?, machine_name = ?,"
             " lease_expires_at = ?, seq = ?, updated_at = ?"
-            " WHERE id = ? AND run_id = ? AND status = 'pending'",
-            (machine_id, machine_name, expires_at, seq, now(), cell_id, run_id),
+            " WHERE id = ? AND run_id = ? AND status = 'pending'"
+            " AND NOT EXISTS (SELECT 1 FROM runs WHERE id = ?"
+            " AND status IN ('paused', 'stopped', 'finished', 'finished_with_errors'))",
+            (machine_id, machine_name, expires_at, seq, now(), cell_id, run_id, run_id),
         )
         if cur.rowcount == 0:
             return None
-    return get_cell(conn, cell_id)
+        return get_cell(conn, cell_id)
+
+
+def requeue_cell(
+    conn: sqlite3.Connection,
+    cell_id: int,
+    *,
+    tries: int | None = None,
+    error: str | None = None,
+) -> Cell | None:
+    """Return one ``leased`` cell to ``pending`` after an outcome that allows a
+    retry (§10: invalid, timeout, server_error below max_tries; unreachable,
+    no_capacity, no_eligible_machine). ``tries`` stays as it is unless given;
+    ``error`` is what a person sees while the cell waits. Only a leased cell is
+    accepted, so a late reply after a stop changes nothing: None."""
+    stamp = now()
+    with write(conn):
+        seq = next_value(conn, CELL_SEQ)
+        cur = conn.execute(
+            "UPDATE cells SET status = 'pending', tries = COALESCE(?, tries), error = ?,"
+            " machine_id = NULL, machine_name = NULL, served_model = NULL,"
+            " lease_expires_at = NULL, seq = ?, updated_at = ?"
+            " WHERE id = ? AND status = 'leased'",
+            (tries, error, seq, stamp, cell_id),
+        )
+        if cur.rowcount == 0:
+            return None
+        return get_cell(conn, cell_id)
 
 
 def complete_cell(
@@ -268,7 +327,7 @@ def complete_cell(
             )
         if cur.rowcount == 0:
             return None
-    return get_cell(conn, cell_id)
+        return get_cell(conn, cell_id)
 
 
 def fail_cell(
@@ -296,7 +355,8 @@ def fail_cell(
             )
         if cur.rowcount == 0:
             return None
-    return get_cell(conn, cell_id)
+        touch_pending_in_row(conn, cell_id)
+        return get_cell(conn, cell_id)
 
 
 def mark_skipped(conn: sqlite3.Connection, cell_id: int, *, value: str) -> Cell | None:
@@ -314,7 +374,7 @@ def mark_skipped(conn: sqlite3.Connection, cell_id: int, *, value: str) -> Cell 
         )
         if cur.rowcount == 0:
             return None
-    return get_cell(conn, cell_id)
+        return get_cell(conn, cell_id)
 
 
 def cancel_cell(conn: sqlite3.Connection, cell_id: int) -> Cell | None:
@@ -326,36 +386,69 @@ def cancel_cell(conn: sqlite3.Connection, cell_id: int) -> Cell | None:
     with write(conn):
         seq = next_value(conn, CELL_SEQ)
         cur = conn.execute(
-            "UPDATE cells SET status = 'cancelled', value = NULL,"
-            " machine_id = NULL, machine_name = NULL, served_model = NULL,"
-            " lease_expires_at = NULL, seq = ?, updated_at = ?"
+            f"UPDATE cells SET status = 'cancelled', {_CLEAR_ANSWER}, seq = ?, updated_at = ?"
             " WHERE id = ? AND status IN ('pending', 'leased')",
             (seq, stamp, cell_id),
         )
         if cur.rowcount == 0:
             return None
-    return get_cell(conn, cell_id)
+        return get_cell(conn, cell_id)
 
 
 def rerun_cell(conn: sqlite3.Connection, cell_id: int) -> Cell | None:
     """Manual re-run (§6): done/failed/skipped → pending, value cleared, the
     answer provenance cleared, ``tries`` reset to 0 (the attempts table keeps
-    the history), the cell's reviews deleted (§5). A cell that is not done,
+    the history), the cell's reviews deleted (§5). A finished run goes back to
+    ``running``, or the cell would wait forever. A cell that is not done,
     failed or skipped is refused: None, as ``lease`` does."""
     stamp = now()
     with write(conn):
         seq = next_value(conn, CELL_SEQ)
         cur = conn.execute(
-            "UPDATE cells SET status = 'pending', value = NULL, explanation = NULL,"
-            " error = NULL, tries = 0, machine_id = NULL, machine_name = NULL,"
-            " served_model = NULL, lease_expires_at = NULL, seq = ?, updated_at = ?"
+            f"UPDATE cells SET status = 'pending', {_CLEAR_ANSWER}, error = NULL, tries = 0,"
+            " seq = ?, updated_at = ?"
             " WHERE id = ? AND status IN ('done', 'failed', 'skipped')",
             (seq, stamp, cell_id),
         )
         if cur.rowcount == 0:
             return None
         conn.execute("DELETE FROM reviews WHERE cell_id = ?", (cell_id,))
-    return get_cell(conn, cell_id)
+        conn.execute(
+            "UPDATE runs SET status = 'running', wait_reason = NULL, finished_at = NULL"
+            " WHERE id = (SELECT run_id FROM cells WHERE id = ?)"
+            " AND status IN ('finished', 'finished_with_errors')",
+            (cell_id,),
+        )
+        touch_pending_in_row(conn, cell_id)
+        return get_cell(conn, cell_id)
+
+
+def touch_pending_in_row(conn: sqlite3.Connection, cell_id: int) -> None:
+    """Give the other pending cells of a cell's row a new ``seq``.
+
+    ``blocked`` is computed, not stored (§6): when a cell fails, is edited or is
+    run again, the cells that depend on it change what the grid shows without
+    being written. This puts them in the change feed.
+    """
+    rows = conn.execute(
+        f"SELECT p.id FROM cells c CROSS JOIN cells p INDEXED BY {_ROW_INDEX}"
+        " ON p.run_id = c.run_id AND p.row_idx = c.row_idx AND p.id != c.id"
+        " WHERE c.id = ? AND p.status = 'pending' ORDER BY p.id",
+        (cell_id,),
+    ).fetchall()
+    _bump(conn, [int(row[0]) for row in rows], now())
+
+
+def _bump(conn: sqlite3.Connection, cell_ids: Sequence[int], stamp: str) -> None:
+    """Give each cell its own fresh ``seq``, in the order given. Must run
+    inside a write transaction."""
+    if not cell_ids:
+        return
+    base = next_value(conn, CELL_SEQ, len(cell_ids)) - len(cell_ids)
+    conn.executemany(
+        "UPDATE cells SET seq = ?, updated_at = ? WHERE id = ?",
+        [(base + offset + 1, stamp, cell_id) for offset, cell_id in enumerate(cell_ids)],
+    )
 
 
 def cancel_open_cells(conn: sqlite3.Connection, run_id: str) -> int:
@@ -376,9 +469,8 @@ def cancel_open_cells(conn: sqlite3.Connection, run_id: str) -> int:
             top = next_value(conn, CELL_SEQ, count)
             base = top - count
             conn.executemany(
-                "UPDATE cells SET status = 'cancelled', value = NULL,"
-                " machine_id = NULL, machine_name = NULL, served_model = NULL,"
-                " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
+                f"UPDATE cells SET status = 'cancelled', {_CLEAR_ANSWER},"
+                " seq = ?, updated_at = ? WHERE id = ?",
                 [
                     (base + offset + 1, stamp, int(row[0]))
                     for offset, row in enumerate(rows)
@@ -403,9 +495,8 @@ def resume_cancelled_cells(conn: sqlite3.Connection, run_id: str) -> int:
             top = next_value(conn, CELL_SEQ, count)
             base = top - count
             conn.executemany(
-                "UPDATE cells SET status = 'pending', value = NULL, error = NULL,"
-                " machine_id = NULL, machine_name = NULL, served_model = NULL,"
-                " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
+                f"UPDATE cells SET status = 'pending', {_CLEAR_ANSWER}, error = NULL,"
+                " seq = ?, updated_at = ? WHERE id = ?",
                 [
                     (base + offset + 1, stamp, int(row[0]))
                     for offset, row in enumerate(rows)
@@ -418,36 +509,46 @@ def retry_failed_cells(conn: sqlite3.Connection, run_id: str) -> int:
     """Whole-run retry-failed, cell side (§6: failed ──manual retry──▶
     pending): every ``failed`` cell of the run returns to ``pending`` with
     value and error cleared, ``tries`` reset to 0 and the cell's reviews
-    deleted (§5) — the attempts table keeps the history. One transaction for
-    the whole run, not one per cell; every cell gets its own fresh ``seq``
-    (§10), in id order. Returns how many cells were requeued."""
+    deleted (§5) — the attempts table keeps the history.
+
+    A failed cell whose latest review is an ``edit`` is left alone: a person
+    answered it, and a bulk retry must not throw that answer away. Re-running
+    that one cell (``rerun_cell``) still does.
+
+    One transaction for the whole run; every cell written gets its own fresh
+    ``seq`` (§10), including the pending cells of the same rows, which are no
+    longer blocked. Returns how many cells were requeued."""
     stamp = now()
     with write(conn):
-        rows = conn.execute(
-            "SELECT id FROM cells WHERE run_id = ? AND status = 'failed' ORDER BY id",
+        failed = conn.execute(
+            "SELECT d.id, d.row_idx FROM cells d WHERE d.run_id = ? AND d.status = 'failed'"
+            f" AND NOT {_LATEST_REVIEW_IS_EDIT} ORDER BY d.id",
             (run_id,),
         ).fetchall()
-        count = len(rows)
-        if count:
-            # The reviews go first, while the cells still read as failed.
-            conn.execute(
-                "DELETE FROM reviews WHERE cell_id IN"
-                " (SELECT id FROM cells WHERE run_id = ? AND status = 'failed')",
-                (run_id,),
-            )
-            top = next_value(conn, CELL_SEQ, count)
-            base = top - count
-            conn.executemany(
-                "UPDATE cells SET status = 'pending', value = NULL, error = NULL,"
-                " explanation = NULL, tries = 0, machine_id = NULL,"
-                " machine_name = NULL, served_model = NULL,"
-                " lease_expires_at = NULL, seq = ?, updated_at = ? WHERE id = ?",
-                [
-                    (base + offset + 1, stamp, int(row[0]))
-                    for offset, row in enumerate(rows)
-                ],
-            )
-        return count
+        if not failed:
+            return 0
+        ids = [(int(row[0]),) for row in failed]
+        conn.executemany("DELETE FROM reviews WHERE cell_id = ?", ids)
+        conn.executemany(
+            f"UPDATE cells SET status = 'pending', {_CLEAR_ANSWER}, error = NULL, tries = 0"
+            " WHERE id = ?",
+            ids,
+        )
+        row_idxs = {int(row[1]) for row in failed}
+        _bump(
+            conn,
+            [
+                int(row[0])
+                for row in conn.execute(
+                    "SELECT id, row_idx FROM cells WHERE run_id = ? AND status = 'pending'"
+                    " ORDER BY id",
+                    (run_id,),
+                )
+                if int(row[1]) in row_idxs
+            ],
+            stamp,
+        )
+        return len(failed)
 
 
 def release_all_leases(conn: sqlite3.Connection, run_id: str | None = None) -> int:
@@ -536,14 +637,23 @@ def changes_since(
     if not rows:
         return []
     cells = [_cell_from_row(row) for row in rows]
-    # blocked is computed for the feed's pending cells from their dependencies'
-    # state anywhere in the run (§6), never stored.
+    # blocked is computed for the feed's pending cells from their row (§6).
     blocked: set[int] = set()
-    deps_by_column, _ = _run_dependency_context(conn, run_id)
-    for column_id in sorted({cell.column_id for cell in cells}):
-        deps = deps_by_column.get(column_id)
-        if deps:
-            blocked.update(_blocked_ids_of_column(conn, run_id, column_id, deps))
+    pending_rows = [cell.row_idx for cell in cells if cell.status == "pending"]
+    if pending_rows:
+        deps_by_column, _ = _run_dependency_context(conn, run_id)
+        for column_id in sorted({cell.column_id for cell in cells}):
+            blocked.update(
+                cell_id
+                for cell_id, _row in _blocked_of_column(
+                    conn,
+                    run_id,
+                    column_id,
+                    deps_by_column.get(column_id, set()),
+                    min(pending_rows),
+                    max(pending_rows),
+                )
+            )
     return [_cell_view(row, cell, blocked) for row, cell in zip(rows, cells, strict=True)]
 
 
@@ -575,7 +685,10 @@ def cells_by_row_range(
         deps_by_column, _ = _run_dependency_context(conn, run_id)
         for column_id, deps in deps_by_column.items():
             blocked.update(
-                _blocked_ids_of_column(conn, run_id, column_id, deps, row_from, row_to)
+                cell_id
+                for cell_id, _row in _blocked_of_column(
+                    conn, run_id, column_id, deps, row_from, row_to
+                )
             )
     return [_cell_view(row, cell, blocked) for row, cell in zip(rows, cells, strict=True)]
 
@@ -714,9 +827,9 @@ def _run_dependency_context(
     return _dependency_column_ids(snapshot_columns, input_names), input_names
 
 
-#: SQL: the latest review of dependency cell ``d`` is an ``edit`` — a human
-#: answered a cell whose machine output failed or is still open. Migration
-#: 0002 indexes ``reviews(cell_id)`` so this lookup stays O(log n) per cell.
+#: SQL: the latest review of cell ``d`` is an ``edit`` — a human answered a
+#: cell whose machine output failed or is still open. Migration 0002 indexes
+#: ``reviews(cell_id)`` so this lookup stays O(log n) per cell.
 _LATEST_REVIEW_IS_EDIT = (
     "EXISTS (SELECT 1 FROM reviews r WHERE r.cell_id = d.id AND r.action = 'edit'"
     " AND r.id = (SELECT MAX(id) FROM reviews r2 WHERE r2.cell_id = d.id))"
@@ -738,99 +851,215 @@ def _dependency_marks(deps: set[str]) -> str:
 
 
 def _ready_cells_of_column(
-    conn: sqlite3.Connection, run_id: str, column_id: str, deps: set[str]
+    conn: sqlite3.Connection,
+    run_id: str,
+    column_id: str,
+    deps: set[str],
+    limit: int | None,
+    last_row: int | None,
 ) -> list[Cell]:
-    """The §6-ready pending cells of one output column, by row then id.
+    """The §6-ready pending cells of one output column, by row: at most
+    ``limit`` of them, none after row ``last_row``.
 
     A pending cell is ready when every dependency cell of its column in the
     same row satisfies §6. The dependency check is a ``NOT EXISTS`` join over
     the row's own cells: no per-cell bound variables, and only the cells the
     rule needs are loaded.
     """
-    if not deps:
-        return [
-            _cell_from_row(row)
-            for row in conn.execute(
-                f"SELECT {_COLUMNS} FROM cells c WHERE c.run_id = ?"
-                " AND c.status = 'pending' AND c.column_id = ?"
-                " ORDER BY c.row_idx, c.id",
-                (run_id, column_id),
-            ).fetchall()
-        ]
-    params: list[object] = [run_id, column_id, *sorted(deps)]
-    return [
-        _cell_from_row(row)
-        for row in conn.execute(
-            f"SELECT {_COLUMNS} FROM cells c"
-            " WHERE c.run_id = ? AND c.status = 'pending' AND c.column_id = ?"
+    sql = (
+        f"SELECT {_COLUMNS} FROM cells c"
+        " WHERE c.run_id = ? AND c.status = 'pending' AND c.column_id = ?"
+    )
+    params: list[object] = [run_id, column_id]
+    if last_row is not None:
+        sql += " AND c.row_idx <= ?"
+        params.append(last_row)
+    if deps:
+        sql += (
             " AND NOT EXISTS ("
-            " SELECT 1 FROM cells d"
+            f" SELECT 1 FROM cells d INDEXED BY {_ROW_INDEX}"
             " WHERE d.run_id = c.run_id AND d.row_idx = c.row_idx"
             f" AND d.column_id IN ({_dependency_marks(deps)})"
             f" AND NOT {_DEPENDENCY_SATISFIED}"
             " )"
-            " ORDER BY c.row_idx, c.id",
-            params,
-        ).fetchall()
-    ]
+        )
+        params.extend(sorted(deps))
+    sql += " ORDER BY c.row_idx, c.id"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    return [_cell_from_row(row) for row in conn.execute(sql, params).fetchall()]
 
 
-def _blocked_ids_of_column(
+def _blocked_of_column(
     conn: sqlite3.Connection,
     run_id: str,
     column_id: str,
     deps: set[str],
     row_from: int | None = None,
     row_to: int | None = None,
-) -> set[int]:
-    """Ids of the §6-blocked pending cells of one output column (optionally a
-    row range): a dependency cell is ``failed`` without an ``edit`` review."""
+) -> list[tuple[int, int]]:
+    """``(cell_id, row_idx)`` of the §6-blocked pending cells of one output
+    column (optionally a row range): a dependency cell is ``failed`` without an
+    ``edit`` review. A cell with two failed dependencies appears twice.
+
+    Driven by the failed cells, which are few, not by the pending ones, which
+    can be hundreds of thousands (``CROSS JOIN`` fixes that order).
+    """
     if not deps:
-        return set()
+        return []
     sql = (
-        "SELECT c.id FROM cells c"
-        " WHERE c.run_id = ? AND c.status = 'pending' AND c.column_id = ?"
+        f"SELECT c.id, c.row_idx FROM cells d CROSS JOIN cells c INDEXED BY {_ROW_INDEX}"
+        " ON c.run_id = d.run_id AND c.row_idx = d.row_idx"
+        " AND c.column_id = ? AND c.status = 'pending'"
+        " WHERE d.run_id = ? AND d.status = 'failed'"
+        f" AND d.column_id IN ({_dependency_marks(deps)})"
+        f" AND NOT {_LATEST_REVIEW_IS_EDIT}"
     )
-    params: list[object] = [run_id, column_id]
+    params: list[object] = [column_id, run_id, *sorted(deps)]
     if row_from is not None:
-        sql += " AND c.row_idx >= ?"
+        sql += " AND d.row_idx >= ?"
         params.append(row_from)
     if row_to is not None:
-        sql += " AND c.row_idx <= ?"
+        sql += " AND d.row_idx <= ?"
         params.append(row_to)
-    params.extend(sorted(deps))
-    sql += (
-        " AND EXISTS ("
-        " SELECT 1 FROM cells d"
-        " WHERE d.run_id = c.run_id AND d.row_idx = c.row_idx"
-        f" AND d.column_id IN ({_dependency_marks(deps)})"
-        " AND d.status = 'failed'"
-        f" AND NOT {_LATEST_REVIEW_IS_EDIT}"
-        " )"
-    )
-    return {int(row[0]) for row in conn.execute(sql, params).fetchall()}
+    return [(int(row[0]), int(row[1])) for row in conn.execute(sql, params).fetchall()]
 
 
 def blocked_pending_cell_ids(conn: sqlite3.Connection, run_id: str) -> set[int]:
     """Ids of the §6-blocked pending cells of a run: one dependency failed
     without an edit review. Blocked is computed, never stored."""
     deps_by_column, _ = _run_dependency_context(conn, run_id)
-    blocked: set[int] = set()
-    for column_id, deps in deps_by_column.items():
-        blocked.update(_blocked_ids_of_column(conn, run_id, column_id, deps))
-    return blocked
+    return {
+        cell_id
+        for column_id, deps in deps_by_column.items()
+        for cell_id, _row in _blocked_of_column(conn, run_id, column_id, deps)
+    }
 
 
 def ready_pending_cells(
     conn: sqlite3.Connection, run_id: str, limit: int | None = None
 ) -> list[Cell]:
     """Pending cells whose §6 dependencies are all satisfied (ready), ordered
-    by row then id. Blocked and in-progress dependencies exclude a cell."""
+    by row then column position (§10 rule 1). Blocked and in-progress
+    dependencies exclude a cell.
+
+    Pass ``limit`` (the free slots) on every tick: only about that many cells
+    are then read, however large the run is.
+    """
     deps_by_column, _ = _run_dependency_context(conn, run_id)
-    ready: list[Cell] = []
-    for column_id in sorted(deps_by_column):
-        ready.extend(_ready_cells_of_column(conn, run_id, column_id, deps_by_column[column_id]))
-    ready.sort(key=lambda cell: (cell.row_idx, cell.id))
-    if limit is not None:
-        return ready[:limit]
-    return ready
+    if limit is not None and limit <= 0:
+        return []
+    found: list[tuple[int, int, Cell]] = []  # (row, position, cell)
+    last_row: int | None = None
+    for position, (column_id, deps) in enumerate(deps_by_column.items()):
+        for cell in _ready_cells_of_column(conn, run_id, column_id, deps, limit, last_row):
+            found.append((cell.row_idx, position, cell))
+        found.sort(key=lambda item: (item[0], item[1]))
+        if limit is not None and len(found) >= limit:
+            del found[limit:]
+            last_row = found[-1][0]  # a later column can only matter up to here
+    return [cell for _row, _position, cell in found]
+
+
+# --- reads for the API (§11) ----------------------------------------------------
+
+
+def get_cell_view(conn: sqlite3.Connection, cell_id: int) -> CellView | None:
+    """One cell as a §11 CellView (``GET /api/cells/{id}``); None when unknown."""
+    row = conn.execute(
+        f"SELECT {_COLUMNS}, r.action AS review_action, r.value AS review_value"
+        " FROM cells c LEFT JOIN reviews r ON r.id = ("
+        " SELECT MAX(id) FROM reviews WHERE cell_id = c.id)"
+        " WHERE c.id = ?",
+        (cell_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    cell = _cell_from_row(row)
+    blocked: set[int] = set()
+    if cell.status == "pending":
+        deps_by_column, _ = _run_dependency_context(conn, cell.run_id)
+        blocked = {
+            found
+            for found, _row in _blocked_of_column(
+                conn,
+                cell.run_id,
+                cell.column_id,
+                deps_by_column.get(cell.column_id, set()),
+                cell.row_idx,
+                cell.row_idx,
+            )
+        }
+    return _cell_view(row, cell, blocked)
+
+
+def row_indices(
+    conn: sqlite3.Connection,
+    run_id: str,
+    row_filter: str = "all",
+    offset: int = 0,
+    limit: int | None = None,
+) -> tuple[int, list[int]]:
+    """``(total, row_idx[])`` of the run's rows that match ``row_filter`` (one of
+    :data:`ROW_FILTERS`), in row order, one page of them (§11 ``/rows``)."""
+    if row_filter not in ROW_FILTERS:
+        raise ValueError(f"unknown row filter {row_filter!r}")
+    page_size = -1 if limit is None else limit
+    if row_filter == "blocked":
+        deps_by_column, _ = _run_dependency_context(conn, run_id)
+        rows = sorted(
+            {
+                row_idx
+                for column_id, deps in deps_by_column.items()
+                for _cell, row_idx in _blocked_of_column(conn, run_id, column_id, deps)
+            }
+        )
+        return len(rows), rows[offset:] if limit is None else rows[offset : offset + limit]
+    where = {"all": "", "failed": " AND status = 'failed'", "flagged": " AND flag IS NOT NULL"}
+    sql = f"SELECT DISTINCT row_idx FROM cells WHERE run_id = ?{where[row_filter]}"
+    total = conn.execute(f"SELECT COUNT(*) FROM ({sql})", (run_id,)).fetchone()[0]
+    page = conn.execute(f"{sql} ORDER BY row_idx LIMIT ? OFFSET ?", (run_id, page_size, offset))
+    return int(total), [int(row[0]) for row in page]
+
+
+def count_needs_review(conn: sqlite3.Connection, run_id: str) -> int:
+    """``RunSummary.needs_review``: cells with a ``flag`` and no review (§11)."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM cells c WHERE c.run_id = ? AND c.flag IS NOT NULL"
+        " AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.cell_id = c.id)",
+        (run_id,),
+    ).fetchone()
+    return int(row[0])
+
+
+def machine_activity(
+    conn: sqlite3.Connection, run_id: str, window_s: float = 60.0
+) -> list[MachineActivity]:
+    """Per machine: cells leased now, and cells finished in the last
+    ``window_s`` seconds (for ``rate_per_min``, §11). A cell reviewed within the
+    window is left out, so reviewing does not look like progress."""
+    since = (datetime.now(timezone.utc) - timedelta(seconds=window_s)).isoformat()
+    in_flight = {
+        row[0]: int(row[1])
+        for row in conn.execute(
+            "SELECT machine_id, COUNT(*) FROM cells WHERE run_id = ? AND status = 'leased'"
+            " GROUP BY machine_id",
+            (run_id,),
+        )
+    }
+    done = {
+        row[0]: int(row[1])
+        for row in conn.execute(
+            "SELECT c.machine_id, COUNT(*) FROM cells c"
+            " WHERE c.run_id = ? AND c.status = 'done' AND c.updated_at >= ?"
+            " AND NOT EXISTS (SELECT 1 FROM reviews r"
+            " WHERE r.cell_id = c.id AND r.created_at >= ?)"
+            " GROUP BY c.machine_id",
+            (run_id, since, since),
+        )
+    }
+    return [
+        MachineActivity(machine_id, in_flight.get(machine_id, 0), done.get(machine_id, 0))
+        for machine_id in sorted(in_flight.keys() | done.keys(), key=lambda key: key or "")
+    ]

@@ -142,6 +142,6 @@ def test_i6_reopen_with_open_db_is_idempotent(tmp_path: Path) -> None:
     second = open_db(db_path)  # must not re-apply or fail
     try:
         row = second.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()
-        assert int(row[0]) == 2  # 0001_init and 0002_reviews_cell_id, each once
+        assert int(row[0]) == 3  # 0001, 0002 and 0003, each once
     finally:
         second.close()
