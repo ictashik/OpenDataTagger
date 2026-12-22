@@ -7,9 +7,12 @@ import sqlite3
 
 import pytest
 
+from odt.contracts import RunSnapshot
 from odt.db import repo_cells as cells
+from odt.db import repo_columns as columns
 from odt.db import repo_counters as counters
 from odt.db import repo_reviews as reviews
+from odt.db import repo_runs as runs
 
 
 def _ids(conn: sqlite3.Connection, run_id: str) -> list[int]:
@@ -213,6 +216,71 @@ def test_every_released_cell_gets_its_own_seq(conn: sqlite3.Connection, run_id: 
     assert cells.release_expired_leases(conn) == len(more_ids)
     expired_seqs = [cells.get_cell(conn, cell_id).seq for cell_id in more_ids]
     assert len(set(expired_seqs)) == len(expired_seqs)
+
+
+def test_changes_since_sends_cell_views_for_the_event_stream(
+    conn: sqlite3.Connection, project_id: str, dataset_id: str, column_ids: dict[str, str]
+):
+    """Review finding: changes_since returned Cell, but the event stream sends
+    §11 CellView, and T20 cannot write SQL."""
+    version_a = columns.latest_version(conn, column_ids["a"])
+    version_b = columns.latest_version(conn, column_ids["b"])
+    assert version_a is not None and version_b is not None
+    snapshot = RunSnapshot(
+        columns=(
+            (version_a.column_id, version_a.id, version_a.spec),
+            (version_b.column_id, version_b.id, version_b.spec),
+        ),
+        context_columns=None,
+        models=("synthetic",),
+        machine_ids=("machine-1",),
+    )
+    run = runs.create_run(conn, project_id, dataset_id, 1, snapshot)
+    cells.materialise(
+        conn,
+        run.id,
+        [(row_idx, version_a.column_id, version_a.id) for row_idx in range(3)]
+        + [(row_idx, version_b.column_id, version_b.id) for row_idx in range(3)],
+    )
+    rows = conn.execute(
+        "SELECT id, row_idx, column_id FROM cells WHERE run_id = ? ORDER BY id", (run.id,)
+    ).fetchall()
+    cell_id_by = {(int(row[1]), str(row[2])): int(row[0]) for row in rows}
+
+    feed = cells.changes_since(conn, run.id, 0)
+    assert len(feed) == 6
+    assert all(isinstance(view, cells.CellView) for view in feed)
+
+    # A failed dependency blocks the dependent cell: the view carries blocked.
+    a_row0 = cell_id_by[(0, version_a.column_id)]
+    cells.lease(
+        conn,
+        run.id,
+        a_row0,
+        machine_id="machine-1",
+        machine_name="synthetic-1",
+        lease_seconds=60.0,
+    )
+    cells.fail_cell(conn, a_row0, error="timeout")
+    feed = cells.changes_since(conn, run.id, 0)
+    views = {view.id: view for view in feed}
+    assert views[a_row0].blocked is False  # blocked is for pending cells
+    assert views[cell_id_by[(0, version_b.column_id)]].blocked is True
+
+    # The latest review rides along: action, value (None for accept/reject) and
+    # the §5 effective value.
+    reviews.add_review(conn, a_row0, "accept")
+    changed = cells.changes_since(conn, run.id, max(view.seq for view in feed))
+    assert len(changed) == 1
+    view = changed[0]
+    assert view.id == a_row0
+    assert view.review is not None
+    assert view.review.action == "accept"
+    assert view.review.value is None  # NULL stays None, not "None"
+    assert view.effective_value is None  # accept of a failed cell: no value
+
+    # Nothing changed: an empty feed, not an error.
+    assert cells.changes_since(conn, run.id, view.seq) == []
 
 
 def test_changes_since_reports_only_newer_writes(conn: sqlite3.Connection, run_id: str):

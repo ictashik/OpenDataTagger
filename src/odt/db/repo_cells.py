@@ -417,15 +417,31 @@ def get_cell(conn: sqlite3.Connection, cell_id: int) -> Cell:
 
 def changes_since(
     conn: sqlite3.Connection, run_id: str, since_seq: int, limit: int = 500
-) -> list[Cell]:
+) -> list[CellView]:
     """Cells whose ``seq`` is greater than ``since_seq``, oldest first (§11
-    change feed; at most ``limit`` per message)."""
+    change feed; at most ``limit`` per message). Returns §11 ``CellView``s —
+    the event stream sends those, and T20 cannot write SQL — each with the
+    latest review, the §5 effective value and the §6 ``blocked`` flag."""
     rows = conn.execute(
-        f"SELECT {_COLUMNS} FROM cells c WHERE c.run_id = ? AND c.seq > ?"
+        f"SELECT {_COLUMNS}, r.action AS review_action, r.value AS review_value"
+        " FROM cells c LEFT JOIN reviews r ON r.id = ("
+        " SELECT MAX(id) FROM reviews WHERE cell_id = c.id)"
+        " WHERE c.run_id = ? AND c.seq > ?"
         " ORDER BY c.seq, c.id LIMIT ?",
         (run_id, since_seq, limit),
     ).fetchall()
-    return [_cell_from_row(row) for row in rows]
+    if not rows:
+        return []
+    cells = [_cell_from_row(row) for row in rows]
+    # blocked is computed for the feed's pending cells from their dependencies'
+    # state anywhere in the run (§6), never stored.
+    blocked: set[int] = set()
+    deps_by_column, _ = _run_dependency_context(conn, run_id)
+    for column_id in sorted({cell.column_id for cell in cells}):
+        deps = deps_by_column.get(column_id)
+        if deps:
+            blocked.update(_blocked_ids_of_column(conn, run_id, column_id, deps))
+    return [_cell_view(row, cell, blocked) for row, cell in zip(rows, cells, strict=True)]
 
 
 def status_counts(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
@@ -458,41 +474,42 @@ def cells_by_row_range(
             blocked.update(
                 _blocked_ids_of_column(conn, run_id, column_id, deps, row_from, row_to)
             )
-    views: list[CellView] = []
-    for row, cell in zip(rows, cells, strict=True):
-        review = (
-            CellReview(
-                action=str(row["review_action"]),
-                # A NULL review value (accept, reject) stays None: str(None)
-                # would turn it into the text "None" (review finding).
-                value=str(row["review_value"]) if row["review_value"] is not None else None,
-            )
-            if row["review_action"] is not None
-            else None
+    return [_cell_view(row, cell, blocked) for row, cell in zip(rows, cells, strict=True)]
+
+
+def _cell_view(row: sqlite3.Row, cell: Cell, blocked: set[int]) -> CellView:
+    """One joined row (a cell plus its latest review, or nothing) as the §11
+    CellView the API and the event stream send."""
+    review = (
+        CellReview(
+            action=str(row["review_action"]),
+            # A NULL review value (accept, reject) stays None: str(None)
+            # would turn it into the text "None" (review finding).
+            value=str(row["review_value"]) if row["review_value"] is not None else None,
         )
-        views.append(
-            CellView(
-                id=cell.id,
-                row_idx=cell.row_idx,
-                column_id=cell.column_id,
-                status=cell.status,
-                blocked=cell.id in blocked,
-                value=cell.value,
-                effective_value=_effective_value(cell.value, review),
-                explanation=cell.explanation,
-                machine=cell.machine_name,
-                model=cell.served_model,
-                prompt_tokens=cell.prompt_tokens,
-                completion_tokens=cell.completion_tokens,
-                elapsed_ms=cell.elapsed_ms,
-                tries=cell.tries,
-                error=cell.error,
-                seq=cell.seq,
-                flag=cell.flag,
-                review=review,
-            )
-        )
-    return views
+        if row["review_action"] is not None
+        else None
+    )
+    return CellView(
+        id=cell.id,
+        row_idx=cell.row_idx,
+        column_id=cell.column_id,
+        status=cell.status,
+        blocked=cell.id in blocked,
+        value=cell.value,
+        effective_value=_effective_value(cell.value, review),
+        explanation=cell.explanation,
+        machine=cell.machine_name,
+        model=cell.served_model,
+        prompt_tokens=cell.prompt_tokens,
+        completion_tokens=cell.completion_tokens,
+        elapsed_ms=cell.elapsed_ms,
+        tries=cell.tries,
+        error=cell.error,
+        seq=cell.seq,
+        flag=cell.flag,
+        review=review,
+    )
 
 
 def effective_value(conn: sqlite3.Connection, cell_id: int) -> str | None:
