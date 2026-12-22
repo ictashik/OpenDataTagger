@@ -19,8 +19,17 @@ request, or mutate between requests):
 - ``malformed_body``: answer completions with 200 and an invalid JSON body.
 - ``finish_reason``, ``reply_content``, ``thinking_text``, ``thinking_field``,
   ``prompt_tokens``, ``completion_tokens``: the completion payload.
+- ``honour_schema``: answer completions with a minimal JSON instance of the
+  request's ``response_format`` schema (T15 and T18 validate answers against
+  what they asked for).
 - Router mode only: ``omit_backend_header`` / ``omit_model_header`` drop a
   provenance header; ``force_backend`` / ``force_model`` override it.
+  ``force_backend`` also bypasses the restriction check — it is the switch
+  that produces a disallowed reply on purpose (the I4 tests).
+- Restriction headers: the fake router honours ``X-Fleet-Allow`` and
+  ``X-Fleet-Models`` — only an eligible backend answers, and when nothing is
+  eligible it answers 503 ``no_eligible_backend`` (DESIGN §9). An empty
+  header value counts as missing.
 - Discovery data: ``version``, ``model_tags``, ``context_length`` (ollama);
   ``backends`` (router — several machines, different models and contexts).
 - ``requests``: the request log (method, path, headers, body) to assert on.
@@ -96,6 +105,7 @@ class FakeServer:
         self.fail_code: str | None = None
         self.failure_message: str = "fake failure"
         self.malformed_body: bool = False
+        self.honour_schema: bool = False
         self.finish_reason: str = "stop"
         self.reply_content: str = '{"ok": true}'
         self.thinking_text: str | None = None
@@ -125,7 +135,7 @@ class FakeServer:
         self.requests.append(LoggedRequest(method=method, path=path, headers=headers, body=body))
         if self.delay_s > 0:
             await asyncio.sleep(self.delay_s)
-        status, response_headers, response_body = self._respond(method, path, body)
+        status, response_headers, response_body = self._respond(method, path, body, headers)
         await send(
             {
                 "type": "http.response.start",
@@ -141,16 +151,16 @@ class FakeServer:
     # -- routing -----------------------------------------------------------
 
     def _respond(
-        self, method: str, path: str, body: bytes
+        self, method: str, path: str, body: bytes, headers: dict[str, str]
     ) -> tuple[int, list[tuple[str, str]], bytes]:
         if self._should_fail():
             return _json_response(self.fail_status, self._failure_body())
         if self.mode == "ollama":
-            return self._respond_ollama(method, path, body)
-        return self._respond_router(method, path, body)
+            return self._respond_ollama(method, path, body, headers)
+        return self._respond_router(method, path, body, headers)
 
     def _respond_ollama(
-        self, method: str, path: str, body: bytes
+        self, method: str, path: str, body: bytes, headers: dict[str, str]
     ) -> tuple[int, list[tuple[str, str]], bytes]:
         if method == "GET" and path == "/api/version":
             return _json_response(200, {"version": self.version})
@@ -161,16 +171,16 @@ class FakeServer:
         if method == "POST" and path == "/api/show":
             return _json_response(200, self._ollama_show(body))
         if method == "POST" and path == "/v1/chat/completions":
-            return self._completion_response(body)
+            return self._completion_response(body, headers)
         return _not_found(method, path)
 
     def _respond_router(
-        self, method: str, path: str, body: bytes
+        self, method: str, path: str, body: bytes, headers: dict[str, str]
     ) -> tuple[int, list[tuple[str, str]], bytes]:
         if method == "GET" and path == "/router/status":
             return _json_response(200, self._router_status())
         if method == "POST" and path == "/batch/v1/chat/completions":
-            return self._completion_response(body)
+            return self._completion_response(body, headers)
         return _not_found(method, path)
 
     # -- payloads ----------------------------------------------------------
@@ -210,7 +220,9 @@ class FakeServer:
             }
         }
 
-    def _completion_response(self, body: bytes) -> tuple[int, list[tuple[str, str]], bytes]:
+    def _completion_response(
+        self, body: bytes, request_headers: dict[str, str]
+    ) -> tuple[int, list[tuple[str, str]], bytes]:
         if self.malformed_body:
             return 200, [("content-type", "application/json")], b"{not-json"
         try:
@@ -220,12 +232,24 @@ class FakeServer:
         requested_model = request.get("model") if isinstance(request, dict) else None
         headers: list[tuple[str, str]] = [("content-type", "application/json")]
         if self.mode == "router":
-            backend_name, model_tag = self._provenance()
+            provenance = self._provenance(request_headers)
+            if provenance is None:
+                # §9: nothing is eligible — the run goes to waiting.
+                return _json_response(
+                    503,
+                    {
+                        "error": {
+                            "code": "no_eligible_backend",
+                            "message": "no backend matches the X-Fleet-Allow / X-Fleet-Models restriction",
+                        }
+                    },
+                )
+            backend_name, model_tag = provenance
             if not self.omit_backend_header:
                 headers.append(("x-router-backend", backend_name))
             if not self.omit_model_header:
                 headers.append(("x-router-model", model_tag))
-        message: dict[str, Any] = {"role": "assistant", "content": self.reply_content}
+        message: dict[str, Any] = {"role": "assistant", "content": self._reply_content(request)}
         if self.thinking_text is not None:
             message[self.thinking_field] = self.thinking_text
         payload = {
@@ -240,13 +264,31 @@ class FakeServer:
         }
         return 200, headers, json.dumps(payload).encode()
 
-    def _provenance(self) -> tuple[str, str]:
-        """The (X-Router-Backend, X-Router-Model) pair for a router reply."""
-        backend_name = self.force_backend
-        if backend_name is None:
-            up = [backend for backend in self.backends if backend.up]
-            pool = up or self.backends
-            backend_name = pool[0].name if pool else "unknown"
+    def _reply_content(self, request: Any) -> str:
+        """The answer content: ``reply_content``, or a minimal instance of the
+        requested schema when ``honour_schema`` is set."""
+        if self.honour_schema:
+            schema = _requested_schema(request)
+            if schema is not None:
+                return _content_for_schema(schema)
+        return self.reply_content
+
+    def _provenance(self, request_headers: dict[str, str]) -> tuple[str, str] | None:
+        """The (X-Router-Backend, X-Router-Model) pair for a router reply.
+
+        Honours the §9 restriction headers: when ``X-Fleet-Allow`` /
+        ``X-Fleet-Models`` are present, only an eligible backend answers;
+        None means nothing is eligible and the caller answers 503
+        ``no_eligible_backend``. ``force_backend`` bypasses the check: it is
+        the switch that produces a disallowed reply on purpose (I4 tests).
+        """
+        if self.force_backend is not None:
+            backend_name = self.force_backend
+        else:
+            eligible = self._eligible_backend(request_headers)
+            if eligible is None:
+                return None
+            backend_name = eligible
         model_tag = self.force_model
         if model_tag is None:
             source = next(
@@ -259,6 +301,30 @@ class FakeServer:
             model_tag = source.model if source is not None else ""
         return backend_name, model_tag
 
+    def _eligible_backend(self, request_headers: dict[str, str]) -> str | None:
+        """The backend name a request may be answered from, or None.
+
+        ``X-Fleet-Allow`` / ``X-Fleet-Models`` (when present) restrict which
+        backends are eligible; None means nothing matches — the request is
+        impossible (§9: no_eligible_backend). An empty header value counts as
+        missing. Without either header every up backend is eligible (and with
+        no backends at all the name is "unknown", as before).
+        """
+        allow = _header_list(request_headers.get("x-fleet-allow"))
+        models = _header_list(request_headers.get("x-fleet-models"))
+        if allow is None and models is None:
+            up = [backend for backend in self.backends if backend.up]
+            pool = up or self.backends
+            return pool[0].name if pool else "unknown"
+        for backend in self.backends:
+            if (
+                backend.up
+                and (allow is None or backend.name in allow)
+                and (models is None or backend.model in models)
+            ):
+                return backend.name
+        return None
+
 
 # -- helpers -----------------------------------------------------------------
 
@@ -269,6 +335,68 @@ def _default_backends() -> list[FakeBackend]:
         FakeBackend(name="alpha", model="fake-model-a", context=4096, batch_slots=2),
         FakeBackend(name="beta", model="fake-model-b", context=8192, batch_slots=1),
     ]
+
+
+def _header_list(value: str | None) -> list[str] | None:
+    """A comma-separated header value as a list; None when absent or empty.
+
+    Empty counts as missing (review round 2, finding 3's rule): an empty
+    X-Fleet-Allow restricts nothing.
+    """
+    if value is None:
+        return None
+    items = [item.strip() for item in value.split(",") if item.strip()]
+    return items or None
+
+
+def _requested_schema(request: Any) -> Any | None:
+    """The JSON schema a completion request asks for (None when absent)."""
+    if not isinstance(request, dict):
+        return None
+    response_format = request.get("response_format")
+    if not isinstance(response_format, dict):
+        return None
+    json_schema = response_format.get("json_schema")
+    if not isinstance(json_schema, dict):
+        return None
+    schema = json_schema.get("schema")
+    return schema if isinstance(schema, dict) else None
+
+
+def _content_for_schema(schema: dict[str, Any]) -> str:
+    """A minimal synthetic JSON instance of a requested schema (honour_schema).
+
+    Enough for the shapes ODT builds (§7: objects with string/number/boolean
+    properties, enums, nested objects, arrays) so tests that validate answers
+    get a reply that parses and validates. Anything exotic yields "".
+    """
+    return json.dumps(_instance_for(schema))
+
+
+def _instance_for(schema: Any) -> Any:
+    """One value instance of a JSON schema fragment: the smallest synthetic
+    value that validates (first enum entry, minimum number, empty string)."""
+    if not isinstance(schema, dict):
+        return ""
+    enum = schema.get("enum")
+    if isinstance(enum, list) and enum:
+        return enum[0]
+    schema_type = schema.get("type")
+    properties = schema.get("properties")
+    if schema_type == "object" or isinstance(properties, dict):
+        if isinstance(properties, dict):
+            return {name: _instance_for(sub) for name, sub in properties.items()}
+        return {}
+    if schema_type == "array" or "items" in schema:
+        return []
+    if schema_type == "boolean":
+        return True
+    if schema_type in ("number", "integer"):
+        minimum = schema.get("minimum")
+        if isinstance(minimum, (int, float)) and not isinstance(minimum, bool):
+            return minimum
+        return 0
+    return ""
 
 
 async def _read_body(receive: ASGIReceive) -> bytes:
