@@ -1098,7 +1098,7 @@ def list_image_candidates(tagged_path, row_index, out_col):
 
 def select_image_candidate(tagged_path, row_index, out_col, rel_path):
     """Point a tagged-CSV image cell at a different already-generated candidate."""
-    df = pd.read_csv(tagged_path)
+    df = read_csv_safe(tagged_path, keep_default_na=False)
     if row_index < 0 or row_index >= len(df) or out_col not in df.columns:
         raise ValueError("Invalid row index or column.")
     df.at[row_index, out_col] = rel_path
@@ -1235,7 +1235,7 @@ def bulk_retry_errors(job_key, tagged_path, config_data, images_dir, images_rel,
     """Find every image cell currently holding an 'ERROR: ...' value and
     retry it (fresh seed, same settings)."""
     image_cols = {d['OutputColumn'] for d in config_data if (d.get('ImageParams') or '').strip()}
-    df = pd.read_csv(tagged_path)
+    df = read_csv_safe(tagged_path, keep_default_na=False)
     targets = [
         (int(row_index), col)
         for row_index, row in df.iterrows()
@@ -1286,7 +1286,7 @@ def build_gallery_items(project):
         return [], tagged_path, None, ''
 
     images_dir, images_rel = images_dir_for_tagged_path(tagged_path)
-    df = read_csv_safe(tagged_path)
+    df = read_csv_safe(tagged_path, keep_default_na=False)
     review_state = load_review_state(tagged_path)
     naming_column = project.get('image_naming_column', '') or ''
     image_exts = ('.png', '.jpg', '.jpeg', '.webp')
@@ -1450,7 +1450,7 @@ def regenerate_image_cell(tagged_path, config_data, row_index, out_col, images_d
     if not definition:
         raise ValueError(f"No such output column: {out_col}")
 
-    df = pd.read_csv(tagged_path)
+    df = read_csv_safe(tagged_path, keep_default_na=False)
     if row_index < 0 or row_index >= len(df):
         raise ValueError(f"Row {row_index} out of range.")
     row_context = {c: df.loc[row_index, c] for c in df.columns}  # already holds final generated state
@@ -2417,7 +2417,12 @@ def infer_resume_row(csv_path, output_definitions):
     if not os.path.exists(tagged_path):
         return 0
     try:
-        df = read_csv_safe(tagged_path)
+        # T01 review: keep_default_na=False — the tagged file must be read with
+        # pandas' default missing-value strings turned OFF, so 'N/A' (the v1
+        # condition-false default), 'None', 'NA', 'null' and 'nan' answers read
+        # back as values, not blanks (a blank-looking cell would be re-called by
+        # a retry and miscounted as failed).
+        df = read_csv_safe(tagged_path, keep_default_na=False)
     except Exception:
         return 0
     missing_cols = [c for c in out_cols if c not in df.columns]
@@ -2475,7 +2480,10 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
         # and retry flow are a separate concern.
         tagged_df = None
         if os.path.exists(tagged_path) and (start_row > 0 or mode != 'image'):
-            tagged_df = read_csv_safe(tagged_path)
+            # T01 review: keep_default_na=False — 'N/A', 'None', 'NA', 'null',
+            # 'nan' cells from an earlier run are answers, not blanks; reading
+            # them as NaN would make the gap-fill below re-call finished cells.
+            tagged_df = read_csv_safe(tagged_path, keep_default_na=False)
             if mode != 'image' and output_definitions and not all(
                     d['OutputColumn'] in tagged_df.columns for d in output_definitions):
                 # The tag config changed since this file was written — fall
