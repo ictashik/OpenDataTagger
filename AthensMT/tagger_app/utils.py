@@ -1574,7 +1574,11 @@ def load_projects():
     if not os.path.exists(path):
         return []
     try:
-        df = pd.read_csv(path)
+        # T01 review round 2: the input_columns registry column is read as a
+        # string — with pandas' default inference a saved name like '2020'
+        # became the float 2020.0 ('2020.0' as a string) whenever another
+        # project's row was empty, matching no column.
+        df = pd.read_csv(path, dtype={'input_columns': str})
         if not {'project_id', 'name', 'status'}.issubset(df.columns):
             return []
         for col in ('total_rows', 'done_rows'):

@@ -136,17 +136,30 @@ def _resolve_input_columns(request):
     saves the columns with the project; that saved value wins. The session
     is only a fallback for projects whose registry row predates the
     input_columns column. Callers must REFUSE the run when this returns
-    None — guessing would send the wrong context to the model."""
+    None — guessing would send the wrong context to the model.
+
+    Review round 2: the saved value is a JSON list, never comma-joined —
+    column names may contain commas ('Age, years') or leading spaces (' note'
+    from a header 'id, note'), and a numeric-looking name ('2020') was
+    mangled to '2020.0' by the registry's type inference. Names are used
+    exactly as saved — never stripped. '' means never saved (fall back to
+    the session); '[]' means saved with none selected: an empty list is
+    returned and the run uses ALL columns, like main."""
     pid = request.session.get('project_id')
     if pid:
         proj = get_project(pid)
         if proj:
-            saved = str(proj.get('input_columns') or '').strip()
-            if saved:
-                return [c.strip() for c in saved.split(',') if c.strip()]
+            saved = str(proj.get('input_columns') or '')
+            if saved.strip():
+                try:
+                    cols = json.loads(saved)
+                except ValueError:
+                    cols = None
+                if isinstance(cols, list):
+                    return [str(c) for c in cols]
     session_cols = request.session.get('input_columns') or []
     if session_cols:
-        return [str(c).strip() for c in session_cols if str(c).strip()]
+        return [str(c) for c in session_cols if str(c).strip()]
     return None
 
 
@@ -397,7 +410,11 @@ def define_columns_view(request):
                              # T01 review finding 4: save the input columns
                              # WITH the project — runs resolve them from the
                              # registry, not from this browser's session.
-                             'input_columns': ','.join(input_cols)}
+                             # Round 2: a JSON list, not comma-joined —
+                             # names may contain commas ('Age, years') or
+                             # leading spaces (' note'), and stripping them
+                             # would silently drop the columns from the run.
+                             'input_columns': json.dumps(input_cols)}
             if mode == 'image':
                 update_kwargs['image_naming_column'] = image_naming_col
                 update_kwargs['image_format'] = image_format
