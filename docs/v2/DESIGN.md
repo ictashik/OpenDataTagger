@@ -285,7 +285,7 @@ Reply only with JSON that matches the given schema.
 
 user:
 Record:
-  <column>: <value>          (one line each: input columns in file order, then outputs by position)
+  <column>: <value>          (one line per column in the cell's context, see below)
 
 [Context from '<condition column>':        (only if condition.send_context and that column was generated)
   Prompt: …
@@ -294,6 +294,9 @@ Record:
 
 Task: <rendered prompt>
 ```
+
+`Record:` lists only the columns in the cell's resolved context (the Context rule above): input columns in
+file order, then outputs by position. When the context is empty, the whole `Record:` block is left out.
 
 The answer schema is `{"type":"object","properties":{…},"required":[…],"additionalProperties":false}` with
 `answer` and, if `explain` is true, `explanation` (string).
