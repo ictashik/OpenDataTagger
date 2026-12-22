@@ -236,7 +236,7 @@ OpenDataTagger/
   Uploaded CSVs and generated outputs (tagged CSV, logs, and generated images) are stored under `AthensMT/media/`.
 
 - **LLM Integration:**
-  Text tagging talks to Ollama via `tagger_app/utils.py`, using the most-recently-used entry in `connections.csv`. Manage this from the Connections & Models page — there's no env var to set.
+  Text tagging talks to Ollama via `tagger_app/utils.py`, using the most-recently-used entry in `connections.csv`. Manage this from the Connections & Models page — there's no env var to set. Until a connection is saved there, the app uses `localhost:11434`; inside Docker, save `host.docker.internal` to reach Ollama on the host.
 
 - **LLM Model Catalog:**
   The curated chat/embedding model list lives in `tagger_app/llm_catalog.json` (mirrors `sd_server/catalog.json`'s shape — id, approximate size, VRAM need). Downloads go straight through Ollama's native `/api/pull`/`/api/delete`, no extra service. VRAM/RAM capability is detected on the machine running ODT itself (no `torch` dependency — `platform`/`sysctl`/`nvidia-smi`), and free disk space is checked against `OLLAMA_MODELS` (or `~/.ollama/models`) before a download starts; both are best-effort if Ollama runs on a different host, since its API has no way to report a remote box's hardware.

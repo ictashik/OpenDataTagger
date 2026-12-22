@@ -105,8 +105,10 @@ NO_CONTEXT_COLUMNS = '__NONE__'
 _stats_lock    = threading.Lock()
 _projects_lock = threading.Lock()
 
+# Used until a connection is saved on the Connections page: Ollama on this
+# machine. Nothing site-specific belongs here (issue #1).
 _DEFAULT_CONNECTION = {
-    'host': '127.0.0.1',
+    'host': 'localhost',
     'port': '11434',
     'model': 'gemma3:27b',
     'embedding_model': '',
