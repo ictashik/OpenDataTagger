@@ -122,11 +122,26 @@ class FailureTestBase(_IsolatedRegistryMixin, TestCase):
 
     def _define(self, input_columns, output_column, prompt_template):
         """POST the Define Columns form the way the browser does."""
-        self.client.post(reverse("define_columns"), {
+        return self._save_layout({
             "input_columns": input_columns,
             "output_column": output_column,
             "prompt_template": prompt_template,
         })
+
+    def _save_layout(self, fields):
+        """Saving the layout also starts a run. Hold that one back, so each
+        test starts its run itself, under its own model client."""
+        with mock.patch.object(views.threading, "Thread"):
+            response = self.client.post(reverse("define_columns"), fields)
+        utils.PROGRESS_STATUS.clear()
+        return response
+
+    def _start(self):
+        """The Start / Resume button."""
+        response = self.client.post(reverse("start_tagging"))
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], reverse("tagging"),
+                         "the run must start, not redirect elsewhere")
 
     def write_config_csv(self, definitions):
         """definitions: list of dicts with at least OutputColumn/PromptTemplate.
@@ -347,7 +362,7 @@ class ResumeAndRetryTests(FailureTestBase):
         with open(csv_path, "rb") as f:
             r = self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
         self.assertEqual(r.status_code, 302)
-        r = self.client.post(reverse("define_columns"), {
+        r = self._save_layout({
             "input_columns": ["name"],
             "output_column": ["verdict"],
             "prompt_template": ["classify {name}"],
@@ -362,7 +377,7 @@ class ResumeAndRetryTests(FailureTestBase):
         first = _FakeClient(_fail_when("item-0"))
         with mock.patch.object(utils, "get_llm_client", return_value=(first, "test-model")):
             before = self.other_thread_idents()
-            self.client.get(reverse("tagging"))
+            self._start()
             session_key = self.client.session["tagging_session_key"]
             ps = self.wait_for_run(session_key, before=before)
         self.assertEqual(ps["status"], "finished")
@@ -379,12 +394,12 @@ class ResumeAndRetryTests(FailureTestBase):
         self.assertEqual(str(df["verdict"].iloc[2]).strip(), "YES")
 
         # Process restart: the in-memory run state is gone; the session key is
-        # stale. Re-opening the tagging page starts a fresh run.
+        # stale. Start / Resume begins a fresh run.
         utils.PROGRESS_STATUS.clear()
         second = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: ok"))
         with mock.patch.object(utils, "get_llm_client", return_value=(second, "test-model")):
             before = self.other_thread_idents()
-            self.client.get(reverse("tagging"))
+            self._start()
             session_key2 = self.client.session["tagging_session_key"]
             ps2 = self.wait_for_run(session_key2, before=before)
         self.assertEqual(ps2["status"], "finished")
@@ -403,7 +418,7 @@ class ResumeAndRetryTests(FailureTestBase):
         ])
         with open(csv_path, "rb") as f:
             self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
-        self.client.post(reverse("define_columns"), {
+        self._save_layout({
             "input_columns": ["name"],
             "output_column": ["verdict"],
             "prompt_template": ["classify {name}"],
@@ -416,7 +431,7 @@ class ResumeAndRetryTests(FailureTestBase):
         first = _FakeClient(_fail_when_n_fail_middle())
         with mock.patch.object(utils, "get_llm_client", return_value=(first, "test-model")):
             before = self.other_thread_idents()
-            self.client.get(reverse("tagging"))
+            self._start()
             ps = self.wait_for_run(self.client.session["tagging_session_key"], before=before)
         self.assertEqual(ps["status"], "finished")
         self.assertEqual(ps.get("failed_cells", 0), 2)
@@ -515,7 +530,7 @@ class TaggedFileReadBackTests(FailureTestBase):
         csv_path = self.write_source_csv(n_rows=4)
         with open(csv_path, "rb") as f:
             self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
-        self.client.post(reverse("define_columns"), {
+        self._save_layout({
             "input_columns": ["name"],
             "output_column": ["verdict", "note"],
             "prompt_template": ["TASK_VERDICT: classify {name}", "TASK_NOTE: explain"],
@@ -529,7 +544,7 @@ class TaggedFileReadBackTests(FailureTestBase):
         fake = _FakeClient(self._verdict_script())
         with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
             before = self.other_thread_idents()
-            self.client.get(reverse("tagging"))
+            self._start()
             ps = self.wait_for_run(self.client.session["tagging_session_key"], before=before)
         self.assertEqual(ps["status"], "finished")
         self.assertEqual(ps.get("failed_cells", 0), 0)
@@ -626,7 +641,7 @@ class RetryWhileLiveRefusedTests(FailureTestBase):
         csv_path = self.write_source_csv(n_rows=3)
         with open(csv_path, "rb") as f:
             self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
-        self.client.post(reverse("define_columns"), {
+        self._save_layout({
             "input_columns": ["name"],
             "output_column": ["verdict"],
             "prompt_template": ["classify {name}"],
@@ -704,7 +719,7 @@ class InputColumnsPersistenceTests(FailureTestBase):
         first = _FakeClient(_fail_when_n_fail_middle())
         with mock.patch.object(utils, "get_llm_client", return_value=(first, "test-model")):
             before = self.other_thread_idents()
-            self.client.get(reverse("tagging"))
+            self._start()
             ps = self.wait_for_run(self.client.session["tagging_session_key"], before=before)
         self.assertEqual(ps["status"], "finished")
 
@@ -772,8 +787,10 @@ class InputColumnsPersistenceTests(FailureTestBase):
         fake = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: x"))
         with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
             r = self.client.get(reverse("tagging"))
+            started = self.client.post(reverse("start_tagging"))
         self.assertEqual(r.status_code, 302)
         self.assertIn(reverse("define_columns"), r["Location"])
+        self.assertIn(reverse("define_columns"), started["Location"])
         time.sleep(0.3)
         self.assertEqual(len(fake.completions.calls), 0,
                          "the unknown state must not start a run")
@@ -888,8 +905,7 @@ class InputColumnNameFidelityTests(FailureTestBase):
         fake = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: x"))
         with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
             before = self.other_thread_idents()
-            r = self.client.get(reverse("tagging"))
-            self.assertEqual(r.status_code, 200, "the run must start, not redirect")
+            self._start()
             session_key = self.client.session["tagging_session_key"]
             ps = self.wait_for_run(session_key, before=before)
         self.assertEqual(ps["status"], "finished")
@@ -954,9 +970,7 @@ class SavedEmptyInputColumnsRunAllTests(FailureTestBase):
         fake = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: x"))
         with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
             before = self.other_thread_idents()
-            r = self.client.get(reverse("tagging"))
-            self.assertEqual(r.status_code, 200,
-                             "the run must start, not redirect back to Define Columns")
+            self._start()
             session_key = self.client.session["tagging_session_key"]
             ps = self.wait_for_run(session_key, before=before)
         self.assertEqual(ps["status"], "finished")
@@ -1097,14 +1111,17 @@ class OneLiveRunPerProjectTests(FailureTestBase):
         csv_path = self.write_source_csv(n_rows=2)
         with open(csv_path, "rb") as f:
             self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
-        self._define(["name"], ["verdict"], ["classify {name}"])
-        project_id = self.client.session["project_id"]
+        layout = {"input_columns": ["name"], "output_column": ["verdict"],
+                  "prompt_template": ["classify {name}"]}
         other = Client()
         # The thread is never started, which is also the moment between
         # starting a run and that run reporting its first progress.
         with mock.patch.object(views.threading, "Thread") as thread:
-            self.client.get(reverse("tagging"))
+            self.client.post(reverse("define_columns"), layout)
+            project_id = self.client.session["project_id"]
             other.get(reverse("project_open", args=[project_id]) + "?action=edit")
+            other.post(reverse("define_columns"), layout)
+            other.post(reverse("start_tagging"))
             response = other.get(reverse("tagging"))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(thread.call_count, 1)
@@ -1147,13 +1164,12 @@ class SavedColumnsReachEveryStartTests(FailureTestBase):
                                self._media_path("image_connections.csv")):
             with open(csv_path, "rb") as f:
                 self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "image"})
-            self.client.post(reverse("define_columns"), {
-                "output_column": ["picture"], "prompt_template": ["draw {name}"],
-                "test_run": "1",
-            })
             with mock.patch.object(views.threading, "Thread") as thread:
-                response = self.client.get(reverse("tagging"))
-        self.assertEqual(response.status_code, 200)
+                response = self.client.post(reverse("define_columns"), {
+                    "output_column": ["picture"], "prompt_template": ["draw {name}"],
+                    "test_run": "1",
+                })
+        self.assertEqual(response["Location"], reverse("tagging"))
         self.assertEqual(thread.call_count, 1)
 
 

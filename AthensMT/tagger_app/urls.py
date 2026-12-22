@@ -9,6 +9,7 @@ urlpatterns = [
     path(f'{BASE_URL}/upload/',                    views.upload_file_view,        name='upload_file'),
     path(f'{BASE_URL}/define-columns/',            views.define_columns_view,     name='define_columns'),
     path(f'{BASE_URL}/tagging/',                   views.tagging_view,            name='tagging'),
+    path(f'{BASE_URL}/tagging/start/',             views.start_tagging_view,      name='start_tagging'),
     path(f'{BASE_URL}/tagging/progress/',          views.tagging_progress_view,   name='tagging_progress'),
     path(f'{BASE_URL}/tagging/pause/',             views.pause_tagging_view,      name='pause_tagging'),
     path(f'{BASE_URL}/tagging/resume/',            views.resume_tagging_view,     name='resume_tagging'),

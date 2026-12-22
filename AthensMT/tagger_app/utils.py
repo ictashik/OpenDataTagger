@@ -67,6 +67,21 @@ def new_run_progress(project_id, done=0, total=0):
     }
 
 
+def live_run_key(project_id):
+    """Session key of the run still working on this project, or None."""
+    if not project_id:
+        return None
+    for key, ps in list(PROGRESS_STATUS.items()):
+        if ps.get('project_id') == project_id and is_live_status(ps.get('status')):
+            return key
+    return None
+
+
+def is_live_status(status):
+    status = str(status or '')
+    return status not in ('finished', 'cancelled') and not status.startswith('error')
+
+
 def claim_run(session_key, project_id):
     """Reserve the project for a run that is about to start.
 
@@ -75,13 +90,9 @@ def claim_run(session_key, project_id):
     before its thread exists, so a second request cannot slip in between,
     and returns None."""
     with _run_claim_lock:
-        if project_id:
-            for key, ps in list(PROGRESS_STATUS.items()):
-                status = str(ps.get('status', ''))
-                if (ps.get('project_id') == project_id
-                        and status not in ('finished', 'cancelled')
-                        and not status.startswith('error')):
-                    return key
+        live_key = live_run_key(project_id)
+        if live_key:
+            return live_key
         PROGRESS_STATUS[session_key] = new_run_progress(project_id)
     return None
 
@@ -2845,6 +2856,9 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
                 live_entry["image_meta"] = image_meta
                 live_entry["retrieved_sources"] = [c['source'] for c in retrieved_chunks]
                 live = PROGRESS_STATUS[session_key]["live_logs"]
+                # Numbered from 1 over the whole run: the progress endpoint's
+                # cursor must keep counting after old entries are dropped.
+                live_entry["seq"] = live[-1]["seq"] + 1 if live else 1
                 live.append(live_entry)
                 if len(live) > 100:
                     live.pop(0)

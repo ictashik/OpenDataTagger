@@ -21,6 +21,8 @@ from .utils import (
     CANCEL_FLAGS,
     row_by_row_tagger,
     claim_run,
+    live_run_key,
+    is_live_status,
     infer_resume_row,
     load_config_file,
     save_config_file,
@@ -164,6 +166,58 @@ def _resolve_input_columns(request):
     return None
 
 
+# ─── Starting a run ──────────────────────────────────────────────────────────
+
+def _start_run(request, start_row=None):
+    """Start a run for the session's project and point the session at it.
+
+    The only place a tagging thread is created. Only POST handlers call it:
+    opening a page must never start work.
+
+    Returns (outcome, session_key). 'started': a new run. 'live': a run is
+    already working on this project, so nothing was started and session_key
+    is that run's. 'no_csv' or 'no_inputs': why it cannot start."""
+    csv_path = request.session.get('csv_filepath')
+    if not csv_path or not os.path.exists(csv_path):
+        return 'no_csv', None
+    input_columns = _resolve_input_columns(request)
+    if input_columns is None:
+        return 'no_inputs', None
+    config_path = request.session.get('config_filepath')
+    config_data = load_config_file(config_path) if config_path else []
+    project_id = request.session.get('project_id')
+    mode = _project_mode(request)
+    if start_row is None:
+        # Read the resume point off the tagged file: done_rows in the registry
+        # is not updated when the process is killed mid-run.
+        start_row = infer_resume_row(csv_path, config_data) if project_id else 0
+
+    session_key = str(uuid.uuid4())
+    live_key = claim_run(session_key, project_id)
+    if live_key:
+        return 'live', live_key
+    request.session['tagging_session_key'] = session_key
+    threading.Thread(
+        target=row_by_row_tagger,
+        args=(session_key, csv_path, config_path, input_columns, config_data),
+        kwargs={'project_id': project_id, 'mode': mode, 'start_row': start_row},
+        daemon=True,
+    ).start()
+    return 'started', session_key
+
+
+def _start_and_show(request):
+    """Start (or join) the run of the session's project, then redirect to
+    the page that shows it."""
+    outcome, session_key = _start_run(request)
+    if outcome == 'no_csv':
+        return redirect('upload_file')
+    if outcome == 'no_inputs':
+        return redirect('define_columns')
+    request.session['tagging_session_key'] = session_key
+    return redirect('tagging')
+
+
 # ─── LLM status (sidebar poll) ───────────────────────────────────────────────
 
 def llm_status_view(request):
@@ -181,21 +235,38 @@ def llm_status_view(request):
 
 # ─── Home / Projects dashboard ───────────────────────────────────────────────
 
+def _run_badge(status, live):
+    """One of running, paused, finished, stopped, error, idle. `live` says the
+    status comes from a run held by this process, not from the registry."""
+    status = str(status or '')
+    if status.startswith('error'):
+        return 'error'
+    if status == 'finished':
+        return 'finished'
+    if status == 'cancelled':
+        return 'stopped'
+    if live:
+        # 'running', 'Processing row i/N', 'stopping'
+        return 'paused' if status == 'paused' else 'running'
+    if status in ('running', 'paused', 'stopping'):
+        return 'stopped'  # the process that was running it is gone
+    return 'idle'
+
+
 def home_view(request):
     projects = load_projects()
     for p in projects:
-        sk = p.get('session_key', '')
+        sk = live_run_key(p['project_id']) or p.get('session_key', '')
         ps = PROGRESS_STATUS.get(sk) if sk else None
         if ps:
             p['live_done']   = ps['done']
             p['live_total']  = ps['total']
             p['live_status'] = ps['status']
-            p['is_live']     = True
         else:
             p['live_done']   = p.get('done_rows', 0)
             p['live_total']  = p.get('total_rows', 0)
             p['live_status'] = p.get('status', 'idle')
-            p['is_live']     = False
+        p['badge'] = _run_badge(p['live_status'], live=ps is not None)
 
     return render(request, 'home.html', {
         'projects':         projects,
@@ -211,6 +282,9 @@ def project_open_view(request, project_id):
     if not project:
         return redirect('home')
 
+    if request.session.get('project_id') != project['project_id']:
+        # The other project's run must not answer for this one.
+        request.session.pop('tagging_session_key', None)
     request.session['csv_filepath']    = project['csv_path']
     request.session['config_filepath'] = project['config_path'] or None
     request.session['project_id']      = project['project_id']
@@ -230,9 +304,8 @@ def project_open_view(request, project_id):
         sk = project.get('session_key', '')
         if sk and sk in PROGRESS_STATUS:
             request.session['tagging_session_key'] = sk
-            return redirect('tagging')
-        # Session not live — fall through to auto
-        action = 'auto'
+        # Opening the tagging page starts nothing, run or no run.
+        return redirect('tagging')
 
     # auto: pick best action based on status
     status = project.get('status', 'idle')
@@ -438,9 +511,8 @@ def define_columns_view(request):
             request.session['project_id']      = test_pid
             request.session['project_mode']    = 'image'
             request.session.pop('tagging_session_key', None)
-            return redirect('tagging')
 
-        return redirect('tagging')
+        return _start_and_show(request)
 
     project_id = request.session.get('project_id')
     proj       = get_project(project_id) if project_id else None
@@ -634,68 +706,101 @@ def remove_reference_file_view(request):
 
 # ─── Tagging ─────────────────────────────────────────────────────────────────
 
-def tagging_view(request):
-    csv_path       = request.session.get('csv_filepath')
-    config_path    = request.session.get('config_filepath')
-    project_id     = request.session.get('project_id')
-    existing_key   = request.session.get('tagging_session_key')
+def _describe_run(status, done, total, failed):
+    """The one-line state the tagging page shows when no run is working."""
+    status = str(status or '')
+    if status == 'finished':
+        line = f"Finished: {total} rows"
+    elif status.startswith('error:'):
+        line = f"Stopped by an error at row {done} of {total} ({status[6:].strip()})"
+    elif status == 'error':
+        line = f"Stopped by an error at row {done} of {total}"
+    elif status == 'idle':
+        line = f"Not started: {total} rows"
+    else:
+        line = f"Stopped at row {done} of {total}"
+    if failed:
+        line += f", {failed} cell{'' if failed == 1 else 's'} failed"
+    return line
 
-    if not csv_path:
+
+def _stored_run_state(project_id, csv_path, config_path, config_data, mode):
+    """State of a project with no run in this process, read from its files."""
+    total = len(read_csv_safe(csv_path))
+    base, _ = os.path.splitext(csv_path)
+    tagged_path = base + "_tagged.csv"
+    project = get_project(project_id) if project_id else None
+    status = str((project or {}).get('status') or 'idle')
+    done, failed = 0, 0
+    if os.path.exists(tagged_path):
+        done = infer_resume_row(csv_path, config_data)
+        if mode != 'image':
+            try:
+                failed = _count_empty_output_cells(
+                    read_csv_safe(tagged_path, keep_default_na=False), config_path)
+            except ValueError:
+                failed = 0  # a damaged file: the run itself will report it
+        if total and done >= total:
+            status = 'finished'
+        elif status == 'idle':
+            status = 'stopped'
+    elif status != 'error':
+        status = 'idle'
+    return _describe_run(status, done, total, failed)
+
+
+def tagging_view(request):
+    """Shows the project's run. Never starts one: see _start_run."""
+    csv_path = request.session.get('csv_filepath')
+    if not csv_path or not os.path.exists(csv_path):
         return redirect('upload_file')
 
-    mode        = _project_mode(request)
-    config_data = load_config_file(config_path) if config_path else []
-    context     = {'mode': mode}
+    config_path  = request.session.get('config_filepath')
+    project_id   = request.session.get('project_id')
+    existing_key = request.session.get('tagging_session_key')
+    mode         = _project_mode(request)
+    config_data  = load_config_file(config_path) if config_path else []
+    base, _      = os.path.splitext(csv_path)
+    context = {
+        'mode':        mode,
+        'is_live':     False,
+        'has_run':     False,   # is there progress to poll?
+        'has_results': os.path.exists(base + "_tagged.csv"),
+        'state_label': '',
+    }
     if mode == 'image':
         context['run_info'] = summarize_image_run_settings(config_data, get_active_image_connection())
 
-    # Monitor-only mode: if there's already an active session for THIS
-    # project, just render the UI. The project_id check matters — a stale
-    # tagging_session_key left over from a different (e.g. deleted) project
-    # must never be reattached to here, or the page would show that other
-    # project's stale/broken progress instead of starting a fresh run.
-    if existing_key and existing_key in PROGRESS_STATUS:
-        ps = PROGRESS_STATUS[existing_key]
-        same_project = ps.get('project_id') == project_id
-        if same_project and ps['status'] not in ('finished', 'cancelled') and not ps['status'].startswith('error'):
-            return render(request, 'tagging.html', context)
+    # The session key may be stale (the process restarted) or belong to
+    # another project, so it only counts when its run is for this one.
+    ps = PROGRESS_STATUS.get(existing_key) if existing_key else None
+    if ps and ps.get('project_id') != project_id:
+        ps = None
+    live_key = (existing_key if ps and is_live_status(ps.get('status'))
+                else live_run_key(project_id))
 
-    # T01 review finding 4: the input columns come from the project registry
-    # (saved by define_columns_view), not from this browser's session. The
-    # unknown state is refused — opening Define Columns and saving the layout
-    # is what makes the project runnable.
-    input_columns = _resolve_input_columns(request)
-    if input_columns is None:
-        return redirect('define_columns')
-
-    # We fell through the in-memory reattach check above, so any previous
-    # run for this project is gone from PROGRESS_STATUS/PAUSE_FLAGS — either
-    # there never was one, or the process restarted while a run for this
-    # project was still going (paused or not — those dicts don't survive a
-    # restart either way). done_rows/status in the project registry aren't
-    # reliable here since they're only updated on an explicit pause or a
-    # clean finish, not on a plain kill mid-run, so infer the true resume
-    # point from what's actually been written to the tagged CSV instead of
-    # silently re-tagging the whole file from row 0.
-    start_row = infer_resume_row(csv_path, config_data) if project_id else 0
-
-    session_key = str(uuid.uuid4())
-    live_key = claim_run(session_key, project_id)
     if live_key:
-        # Started from another tab or browser: watch that run instead.
+        # Possibly started from another tab or browser.
         request.session['tagging_session_key'] = live_key
-        return render(request, 'tagging.html', context)
-    request.session['tagging_session_key'] = session_key
-
-    t = threading.Thread(
-        target=row_by_row_tagger,
-        args=(session_key, csv_path, config_path, input_columns, config_data),
-        kwargs={'project_id': project_id, 'mode': mode, 'start_row': start_row},
-        daemon=True,
-    )
-    t.start()
+        context.update(is_live=True, has_run=True)
+    elif ps:
+        context.update(has_run=True, state_label=_describe_run(
+            ps.get('status'), ps.get('done', 0), ps.get('total', 0), ps.get('failed_cells', 0)))
+    else:
+        request.session.pop('tagging_session_key', None)
+        if not config_data or _resolve_input_columns(request) is None:
+            return redirect('define_columns')
+        context['state_label'] = _stored_run_state(
+            project_id, csv_path, config_path, config_data, mode)
 
     return render(request, 'tagging.html', context)
+
+
+def start_tagging_view(request):
+    """The Start / Resume button on the tagging page."""
+    if request.method != 'POST':
+        return redirect('tagging')
+    return _start_and_show(request)
 
 
 def tagging_image_status_view(request):
@@ -795,8 +900,11 @@ def tagging_progress_view(request):
 
     progress_data = PROGRESS_STATUS[session_key]
     since         = int(request.GET.get('since', 0))
-    live_logs     = progress_data.get("live_logs", [])
-    new_logs      = live_logs[since:]
+    # `since` and `log_total` count every entry of the run, not only the ones
+    # still held. Both come from one copy, so they cannot disagree.
+    live_logs     = list(progress_data.get("live_logs", []))
+    log_total     = live_logs[-1]["seq"] if live_logs else 0
+    new_logs      = [entry for entry in live_logs if entry["seq"] > since]
 
     run_connection = progress_data.get("connection") or {}
     tagged_file_path = cache.get(f"tagged_file_{session_key}")
@@ -804,8 +912,12 @@ def tagging_progress_view(request):
 
     done      = progress_data["done"]
     total     = progress_data["total"]
-    elapsed   = time.time() - progress_data.get("start_time", time.time())
-    remaining = ((elapsed / done) * (total - done)) if done > 0 and total > done else None
+    # A run that has ended took as long as it took, however late the page is
+    # opened, and has no time remaining.
+    live      = is_live_status(progress_data["status"])
+    end       = time.time() if live else progress_data.get("last_update", time.time())
+    elapsed   = end - progress_data.get("start_time", end)
+    remaining = ((elapsed / done) * (total - done)) if live and done > 0 and total > done else None
 
     return JsonResponse({
         "done":        done,
@@ -815,7 +927,7 @@ def tagging_progress_view(request):
         "model":       run_connection.get("model", ""),
         "paused":      PAUSE_FLAGS.get(session_key, False),
         "logs":        new_logs,
-        "log_total":   len(live_logs),
+        "log_total":   log_total,
         "files_saved": files_saved,
         "elapsed":     elapsed,
         "remaining":   remaining,
@@ -880,20 +992,25 @@ def resume_tagging_view(request):
 
 def results_view(request):
     session_key = request.session.get('tagging_session_key')
-    tagged_file = cache.get(f"tagged_file_{session_key}")
+    csv_path    = request.session.get('csv_filepath')
+    tagged_file = None
+    if csv_path and os.path.exists(csv_path):
+        base, _ = os.path.splitext(csv_path)
+        if os.path.exists(base + "_tagged.csv"):
+            tagged_file = base + "_tagged.csv"
+    if not tagged_file and session_key:
+        tagged_file = cache.get(f"tagged_file_{session_key}")
 
     if not tagged_file or not os.path.exists(tagged_file):
-        csv_path = request.session.get('csv_filepath')
         if csv_path and os.path.exists(csv_path):
-            base, _ = os.path.splitext(csv_path)
-            auto_tagged = base + "_tagged.csv"
-            if os.path.exists(auto_tagged):
-                tagged_file = auto_tagged
-                cache.set(f"tagged_file_{session_key}", tagged_file, timeout=86400)
-            else:
-                return redirect('tagging')
-        else:
-            return redirect('upload_file')
+            return redirect('tagging')
+        return redirect('upload_file')
+
+    # The actions on this page find the file through the session key.
+    if not session_key:
+        session_key = str(uuid.uuid4())
+        request.session['tagging_session_key'] = session_key
+    cache.set(f"tagged_file_{session_key}", tagged_file, timeout=86400)
 
     # T01 review: keep_default_na=False — pandas' default missing-value
     # strings ('N/A', 'None', 'NA', 'null', 'nan') are answers in the tagged
@@ -1115,7 +1232,7 @@ def retry_failed_view(request):
     with start_row=0 loads the existing tagged output and skips every
     (row, column) that already has a value, so finished cells are never
     re-called. The user watches progress through the existing tagging
-    progress endpoint (the session key is reused/created here)."""
+    progress endpoint."""
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'POST required.'}, status=400)
 
@@ -1136,34 +1253,21 @@ def retry_failed_view(request):
     # T01 review finding 4: the input columns come from the project registry
     # (saved by define_columns_view), not from this browser's session — and
     # the unknown state is refused rather than guessed at.
-    input_columns = _resolve_input_columns(request)
-    if input_columns is None:
+    if _resolve_input_columns(request) is None:
         return JsonResponse({
             'success': False,
             'error': ('Input columns unknown for this project — open Define '
                       'Columns and save the column layout again.'),
         }, status=400)
 
-    # Refuse while ANY live run belongs to this project, whichever browser
-    # started it. claim_run also registers the new run before its thread
-    # exists, so polling never sees the status of the run being retried.
-    session_key = str(uuid.uuid4())
-    if claim_run(session_key, request.session.get('project_id')):
+    # start_row=0: the gaps can be anywhere, and finished cells are skipped.
+    outcome, session_key = _start_run(request, start_row=0)
+    if outcome == 'live':
         return JsonResponse({
             'success': False,
             'error': ('A run is already in progress for this project — wait for it '
                       'to finish (or stop it) before retrying failed cells.'),
         }, status=409)
-    request.session['tagging_session_key'] = session_key
-
-    t = threading.Thread(
-        target=row_by_row_tagger,
-        args=(session_key, csv_path, config_path, input_columns,
-              config_data),
-        kwargs={'project_id': request.session.get('project_id'), 'mode': 'text', 'start_row': 0},
-        daemon=True,
-    )
-    t.start()
     return JsonResponse({'success': True, 'session_key': session_key})
 
 
