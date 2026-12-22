@@ -1766,7 +1766,7 @@ def create_image_test_run_project(csv_path, config_path, base_name,
 
     Returns (project_id, csv_path, config_path) for the new project.
     """
-    df = read_csv_safe(csv_path)
+    df = read_csv_safe(csv_path, keep_default_na=False, dtype=str)
     n = min(sample_size, len(df))
     sample_df = df.sample(n=n).reset_index(drop=True) if n > 0 else df
 
