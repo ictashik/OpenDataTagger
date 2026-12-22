@@ -985,6 +985,109 @@ class SavedEmptyInputColumnsRunAllTests(FailureTestBase):
             self.assertIn("qty:", prompt, "every column must reach the model")
 
 
+# ─── Second review: the retried run must see what the first run saw ──────────
+
+def _config(*columns):
+    """(output, prompt) pairs, or dicts, as tag definitions."""
+    return [c if isinstance(c, dict) else {"OutputColumn": c[0], "PromptTemplate": c[1]}
+            for c in columns]
+
+
+class RetryFidelityTests(FailureTestBase):
+    """Brief item 7: a retried cell gets the same prompt it would have had in
+    the first run. The gap-fill read the whole tagged file back and used it as
+    the prompt input, so a retried cell saw the failure notes and the answers
+    of later columns, empty source cells changed from 'nan' to '', and
+    finished answers such as '007' were rewritten as 7."""
+
+    def _fail_then_retry(self, source, definitions, fail_task, input_columns,
+                         answer="Best Answer: YES\nExplanation: because"):
+        csv_path = self._media_path("source.csv")
+        with open(csv_path, "w") as f:
+            f.write(source)
+        config_path, outputs = self.write_config_csv(_config(*definitions))
+
+        def first_script(n, kwargs):
+            if f"Task: {fail_task}\n" in kwargs["messages"][1]["content"]:
+                raise RuntimeError("Connection refused")
+            return _resp(answer)
+
+        first = _FakeClient(first_script)
+        with mock.patch.object(utils, "get_llm_client", return_value=(first, "m")):
+            self.run_tagger(csv_path, config_path, outputs, input_columns=input_columns)
+        retry = _FakeClient(_ok_answer(answer))
+        with mock.patch.object(utils, "get_llm_client", return_value=(retry, "m")):
+            self.run_tagger(csv_path, config_path, outputs, session_key="s-retry",
+                            input_columns=input_columns)
+        first_prompt = next(p for p in first.prompts if f"Task: {fail_task}\n" in p)
+        self.assertEqual(len(retry.prompts), 1)
+        tagged = pd.read_csv(self.tagged_path_for(csv_path), dtype=str, keep_default_na=False)
+        return first_prompt, retry.prompts[0], tagged
+
+    def test_retry_with_all_columns_does_not_see_later_answers_or_failure_notes(self):
+        first, retry, _ = self._fail_then_retry(
+            "name,qty\nalpha,1\n",
+            [("a", "A?"), {"OutputColumn": "b", "PromptTemplate": "B?", "InputColumns": "name"}],
+            "A?", input_columns=[])
+        self.assertEqual(retry, first)
+
+    def test_retry_sees_an_empty_source_cell_as_the_first_run_did(self):
+        first, retry, _ = self._fail_then_retry(
+            "name,qty\nalpha,\n", [("a", "A?")], "A?", input_columns=["name", "qty"])
+        self.assertEqual(retry, first)
+
+    def test_retry_leaves_finished_answers_as_written(self):
+        first, retry, tagged = self._fail_then_retry(
+            "name\nalpha\n", [("a", "A?"), ("b", "B?")], "B?", input_columns=["name"],
+            answer="Best Answer: 007\nExplanation: because")
+        self.assertEqual(tagged.at[0, "a"], "007")
+        self.assertIn("a: 007", retry)
+
+    def test_source_column_named_like_an_output_is_still_tagged(self):
+        # A first run must not mistake the uploaded values for its own
+        # finished answers: no call made, old values reported as results.
+        csv_path = self._media_path("source.csv")
+        pd.DataFrame({"name": ["x", "y"], "a": ["OLD", "OLD"]}).to_csv(csv_path, index=False)
+        config_path, outputs = self.write_config_csv(_config(("a", "A?")))
+        fake = _FakeClient(_ok_answer())
+        with mock.patch.object(utils, "get_llm_client", return_value=(fake, "m")):
+            self.run_tagger(csv_path, config_path, outputs, input_columns=["name"])
+        tagged = pd.read_csv(self.tagged_path_for(csv_path), dtype=str, keep_default_na=False)
+        self.assertEqual(len(fake.completions.calls), 2)
+        self.assertEqual(list(tagged["a"]), ["YES", "YES"])
+
+    def test_stopped_run_leaves_no_uploaded_values_in_rows_it_never_reached(self):
+        csv_path = self._media_path("source.csv")
+        pd.DataFrame({"name": [f"n{i}" for i in range(7)], "a": ["OLD"] * 7}
+                     ).to_csv(csv_path, index=False)
+        config_path, outputs = self.write_config_csv(_config(("a", "A?")))
+        with mock.patch.object(utils, "get_llm_client",
+                               return_value=(_FakeClient(_fail()), "m")):
+            self.run_tagger(csv_path, config_path, outputs, input_columns=["name"])
+        tagged = pd.read_csv(self.tagged_path_for(csv_path), dtype=str, keep_default_na=False)
+        self.assertEqual(list(tagged["a"]), [""] * 7)
+        self.assertEqual(utils.infer_resume_row(csv_path, outputs), 0)
+
+
+class UnreadableTaggedFileTests(FailureTestBase):
+
+    def test_an_unreadable_tagged_file_is_left_as_it_is(self):
+        # A run that dies before it has taken over the earlier answers must
+        # not write the source rows over them.
+        csv_path = self.write_source_csv(n_rows=2)
+        config_path, outputs = self.write_config_csv(_config(("a", "A?")))
+        damaged = 'name,qty,a,a_exp\nitem-0,0,YES,kept\nitem-1,1,"unterminated\n'
+        with open(self.tagged_path_for(csv_path), "w") as f:
+            f.write(damaged)
+        utils.PROGRESS_STATUS["s-test"] = utils.new_run_progress(None)
+        with mock.patch.object(utils, "get_llm_client",
+                               return_value=(_FakeClient(_ok_answer()), "m")):
+            status = self.run_tagger(csv_path, config_path, outputs, input_columns=["name"])
+        self.assertTrue(status["status"].startswith("error"), status["status"])
+        with open(self.tagged_path_for(csv_path)) as f:
+            self.assertEqual(f.read(), damaged)
+
+
 class OneLiveRunPerProjectTests(FailureTestBase):
     """Brief item 7: no second run starts while one is live for the project.
     Only the Retry endpoint checked; the tagging page looked at this
