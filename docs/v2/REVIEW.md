@@ -42,8 +42,9 @@ For the reviewer session. Ask with "review PR #N" or "review the open PRs".
 
    A review comment is used because GitHub does not let one account approve its own PR. An approval covers
    only the commit named; new commits need a new look.
-6. After the operator merges: set the task's Status in PLAN.md (`docs: plan status` commit on `v2`), and when
-   a wave is complete run `make check` on `v2` before the next starts.
+6. After the merge (by the operator, or by you when the operator asks): set the task's Status in PLAN.md and
+   rewrite "Starting an agent session" to what is open now (`docs: plan status` commit on `v2`). When a wave is
+   complete run `make check` on `v2` before the next starts.
 
 ## Blocking, always
 
