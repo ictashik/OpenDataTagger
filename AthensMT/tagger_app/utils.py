@@ -1855,6 +1855,28 @@ def get_host_stats():
 
 # ─── LLM call ────────────────────────────────────────────────────────────────
 
+# Thinking models write hundreds of hidden tokens before a one-word answer.
+# Tagging calls ask for none; the variable changes the value, and an empty
+# value sends nothing at all.
+REASONING_EFFORT_ENV = 'ODT_LLM_REASONING_EFFORT'
+
+
+def _create_tagging_completion(client, conn, **request):
+    """chat.completions.create with reasoning_effort, for a server that takes
+    it. One that answers 400 about reasoning or thinking is asked again
+    without it, and `conn` remembers that for the rest of its run."""
+    effort = os.environ.get(REASONING_EFFORT_ENV, 'none').strip()
+    if effort and not conn.get('rejects_reasoning_effort'):
+        try:
+            return client.chat.completions.create(
+                **request, extra_body={'reasoning_effort': effort})
+        except openai.BadRequestError as e:
+            message = str(e).lower()
+            if 'reasoning' not in message and 'think' not in message:
+                raise
+            conn['rejects_reasoning_effort'] = True
+    return client.chat.completions.create(**request)
+
 def _short_failure_reason(err):
     """One-line, bounded version of an exception for the FAILED: note and the
     run status — a traceback or a wall of text has no place in a CSV cell."""
@@ -1882,7 +1904,8 @@ def call_llm_tagging(system_prompt, user_prompt, conn=None):
 
         start_time = time.time()
         client, model_name = get_llm_client(conn)
-        response = client.chat.completions.create(
+        response = _create_tagging_completion(
+            client, conn,
             model=model_name,
             messages=[
                 {"role": "system", "content": system_prompt},

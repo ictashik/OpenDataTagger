@@ -224,10 +224,11 @@ OpenDataTagger/
   - `ODT_DEBUG` — set to `1` to turn Django debug mode on. Default: off.
   - `ODT_ALLOWED_HOSTS` — comma-separated host names/addresses this server answers for. Default: `localhost,127.0.0.1`. Set this before exposing the server beyond the local machine.
   - `ODT_TRUSTED_ORIGINS` — comma-separated origins trusted for CSRF checks (e.g. when a reverse proxy serves HTTPS). Default: empty.
+  - `ODT_LLM_REASONING_EFFORT` — the `reasoning_effort` sent with every text-tagging call. Default: `none`, which stops thinking models writing hidden reasoning before each answer. Set it to `low`, `medium` or `high` to let them think, or to an empty value to send nothing (the model server's own behaviour). A server that rejects the field is asked again without it.
 
   **Native runs** read an optional `.env` file at the repository root: `settings.py` parses it itself (no extra dependency), and real environment variables win over `.env` values.
 
-  **Docker runs** never see that file — only `./AthensMT` is mounted into the app container (at `/app`), so the repository root is not in it. The two compose files that run the app (`docker-compose.yml` and `docker-compose.app.yml`) pass the four `ODT_*` variables through to the container, and Docker Compose interpolates `${ODT_*}` from the root `.env` or your shell environment — so a root `.env` configures Docker runs too. The compose file defaults (`ODT_ALLOWED_HOSTS` = `localhost,127.0.0.1`) also cover an explicitly empty value: an empty `ODT_ALLOWED_HOSTS` would allow *no* host at all. (`docker-compose.server.yml` runs only the SD server, which uses none of these.)
+  **Docker runs** never see that file — only `./AthensMT` is mounted into the app container (at `/app`), so the repository root is not in it. The two compose files that run the app (`docker-compose.yml` and `docker-compose.app.yml`) pass the `ODT_*` variables above through to the container, and Docker Compose interpolates `${ODT_*}` from the root `.env` or your shell environment — so a root `.env` configures Docker runs too. The compose file defaults (`ODT_ALLOWED_HOSTS` = `localhost,127.0.0.1`) also cover an explicitly empty value: an empty `ODT_ALLOWED_HOSTS` would allow *no* host at all. (`docker-compose.server.yml` runs only the SD server, which uses none of these.)
 
   Everything else (SD server default, database, caches, …) still lives in `AthensMT/AthensMT/settings.py`.
 
