@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from odt.db._common import now
 from odt.db.connection import write
+from odt.db.repo_cells import touch_pending_in_row
 from odt.db.repo_counters import CELL_SEQ, next_value
 
 ACTIONS = ("accept", "edit", "reject")
@@ -53,6 +54,7 @@ def add_review(
     """
     stamp = now()
     with write(conn):
+        was_edited = _latest_is_edit(conn, cell_id)
         cur = conn.execute(
             "INSERT INTO reviews (cell_id, action, value, created_at) VALUES (?, ?, ?, ?)",
             (cell_id, action, value, stamp),
@@ -62,7 +64,16 @@ def add_review(
         review_id = int(cur.lastrowid)
         seq = next_value(conn, CELL_SEQ)
         conn.execute("UPDATE cells SET seq = ?, updated_at = ? WHERE id = ?", (seq, stamp, cell_id))
+        if action == "edit" or was_edited:  # dependents unblock, or block again
+            touch_pending_in_row(conn, cell_id)
     return get_review(conn, review_id)
+
+
+def _latest_is_edit(conn: sqlite3.Connection, cell_id: int) -> bool:
+    row = conn.execute(
+        "SELECT action FROM reviews WHERE cell_id = ? ORDER BY id DESC LIMIT 1", (cell_id,)
+    ).fetchone()
+    return row is not None and str(row[0]) == "edit"
 
 
 def get_review(conn: sqlite3.Connection, review_id: int) -> Review:
@@ -78,7 +89,16 @@ def list_for_cell(conn: sqlite3.Connection, cell_id: int) -> list[Review]:
 
 
 def delete_for_cell(conn: sqlite3.Connection, cell_id: int) -> int:
-    """Delete every review of a cell (the manual re-run path, §5)."""
+    """Delete every review of a cell, bumping its ``seq`` when one was there:
+    the effective value changed, so the change feed must say so."""
     with write(conn):
+        was_edited = _latest_is_edit(conn, cell_id)
         cur = conn.execute("DELETE FROM reviews WHERE cell_id = ?", (cell_id,))
+        if cur.rowcount:
+            seq = next_value(conn, CELL_SEQ)
+            conn.execute(
+                "UPDATE cells SET seq = ?, updated_at = ? WHERE id = ?", (seq, now(), cell_id)
+            )
+            if was_edited:
+                touch_pending_in_row(conn, cell_id)
         return cur.rowcount

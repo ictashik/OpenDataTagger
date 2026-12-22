@@ -2,15 +2,18 @@
 
 A run's snapshot is written once when the run is created and never updated
 (invariant I2); this module offers no path that changes ``runs.snapshot``.
-``set_status`` only moves the lifecycle fields of DESIGN §6 — which transition
-is legal at a given moment is the engine's decision (T15); the CHECK constraint
-keeps the status itself inside the documented set.
+The CLI and the server both write (§5), so a status read earlier may be stale by
+the time it is acted on. The person's actions (``pause_run``, ``stop_run``,
+``resume_run``, ``retry_failed_run``) check the §6 transition inside their own
+transaction; the engine does the same through ``set_status(expected=...)``. The
+CHECK constraint keeps the status itself inside the documented set.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -170,6 +173,19 @@ def list_runs(conn: sqlite3.Connection, project_id: str) -> list[Run]:
     return [_row_to_run(row) for row in rows]
 
 
+def list_runs_by_status(conn: sqlite3.Connection, statuses: Collection[str]) -> list[Run]:
+    """Runs of every project in one of ``statuses`` (the engine's tick, and
+    ``GET /api/status``), highest priority first, then oldest."""
+    if not statuses:
+        return []
+    marks = ",".join("?" * len(statuses))
+    rows = conn.execute(
+        f"{_SELECT} WHERE status IN ({marks}) ORDER BY priority DESC, created_at, id",
+        tuple(statuses),
+    ).fetchall()
+    return [_row_to_run(row) for row in rows]
+
+
 def next_run_number(conn: sqlite3.Connection, project_id: str) -> int:
     """One past the highest run number of the project (1 when there is none)."""
     row = conn.execute(
@@ -189,28 +205,41 @@ def set_status(
     wait_reason: str | None = None,
     started_at: str | None = None,
     finished_at: str | None = None,
+    expected: Collection[str] | None = None,
 ) -> Run | None:
     """Move the lifecycle fields; returns the new row, or None when unknown.
+
+    With ``expected``, move only from one of those statuses, else return None
+    and change nothing: the engine passes the status it based its decision on,
+    so that a pause or stop from another process is never overwritten.
 
     A status outside the CHECK list raises ``sqlite3.IntegrityError`` and the
     transaction rolls back. ``wait_reason`` is set when given and cleared when
     not, so a caller leaving ``waiting`` passes ``wait_reason=None``.
     """
     with write(conn):
-        if wait_reason is not None:
-            conn.execute(
-                "UPDATE runs SET status = ?, wait_reason = ? WHERE id = ?",
-                (status, wait_reason, run_id),
-            )
-        else:
-            conn.execute(
-                "UPDATE runs SET status = ?, wait_reason = NULL WHERE id = ?", (status, run_id)
-            )
-        if started_at is not None:
-            conn.execute("UPDATE runs SET started_at = ? WHERE id = ?", (started_at, run_id))
-        if finished_at is not None:
-            conn.execute("UPDATE runs SET finished_at = ? WHERE id = ?", (finished_at, run_id))
-    return get_run(conn, run_id)
+        if not _is_in(conn, run_id, expected):
+            return None
+        conn.execute(
+            "UPDATE runs SET status = ?, wait_reason = ?,"
+            " started_at = COALESCE(?, started_at), finished_at = COALESCE(?, finished_at)"
+            " WHERE id = ?",
+            (status, wait_reason, started_at, finished_at, run_id),
+        )
+        return get_run(conn, run_id)
+
+
+def _is_in(conn: sqlite3.Connection, run_id: str, expected: Collection[str] | None) -> bool:
+    """True when the run exists and, if ``expected`` is given, has one of them."""
+    row = conn.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
+    return row is not None and (expected is None or str(row[0]) in expected)
+
+
+def pause_run(conn: sqlite3.Connection, run_id: str) -> Run | None:
+    """§6 ``running ⇄ paused`` (a ``waiting`` run can be paused too). Cells
+    already leased finish; ``repo_cells.lease`` refuses new ones. None when the
+    run is unknown or not in a state that can pause."""
+    return set_status(conn, run_id, "paused", expected=("running", "waiting"))
 
 
 def stop_run(conn: sqlite3.Connection, run_id: str) -> Run | None:
@@ -218,51 +247,46 @@ def stop_run(conn: sqlite3.Connection, run_id: str) -> Run | None:
     and its open cells (``pending``, ``leased``) become ``cancelled`` — one
     transaction for the whole run, not one per cell. A late reply is ignored:
     ``repo_cells.complete_cell`` only accepts ``leased`` cells. Returns the
-    new run row, or None when the run is unknown. Which transitions are legal
-    at a given moment is the engine's decision (T15); this is mechanical."""
+    new run row, or None when the run is unknown or already over."""
     with write(conn):
-        if get_run(conn, run_id) is None:
+        if not _is_in(conn, run_id, ("draft", "running", "paused", "waiting")):
             return None
         cancel_open_cells(conn, run_id)
-        conn.execute(
-            "UPDATE runs SET status = 'stopped', wait_reason = NULL, finished_at = NULL"
-            " WHERE id = ?",
-            (run_id,),
-        )
-    return get_run(conn, run_id)
+        return set_status(conn, run_id, "stopped")
 
 
 def resume_run(conn: sqlite3.Connection, run_id: str) -> Run | None:
-    """Whole-run resume (§6: stopped → running; cancelled ──resume──▶ pending;
-    §12 ``odt resume RUN``): the run becomes ``running`` and its ``cancelled``
-    cells return to ``pending`` — one transaction for the whole run, not one
-    per cell. Returns the new run row, or None when the run is unknown."""
+    """Whole-run resume (§6: paused|waiting|stopped → running;
+    cancelled ──resume──▶ pending; §12 ``odt resume RUN``) — one transaction for
+    the whole run, not one per cell. Returns the new run row, or None when the
+    run is unknown or has nothing to resume."""
     with write(conn):
-        if get_run(conn, run_id) is None:
+        if not _is_in(conn, run_id, ("paused", "waiting", "stopped")):
             return None
         resume_cancelled_cells(conn, run_id)
-        conn.execute(
-            "UPDATE runs SET status = 'running', wait_reason = NULL, finished_at = NULL"
-            " WHERE id = ?",
-            (run_id,),
-        )
-    return get_run(conn, run_id)
+        return _reopen(conn, run_id)
 
 
 def retry_failed_run(conn: sqlite3.Connection, run_id: str) -> Run | None:
-    """Whole-run retry-failed (§6: finished|finished_with_errors → running;
-    failed ──manual retry──▶ pending; §12 ``odt retry-failed RUN``): the run
-    becomes ``running`` and its ``failed`` cells return to ``pending`` (tries
-    reset, reviews deleted, attempts kept) — one transaction for the whole run,
-    not one per cell. Returns the new run row, or None when the run is
-    unknown."""
+    """Whole-run retry-failed (§6; §12 ``odt retry-failed RUN``): the ``failed``
+    cells return to ``pending`` (see ``repo_cells.retry_failed_cells``) in one
+    transaction. A finished run goes back to ``running``; a running, paused,
+    waiting or stopped run keeps its status, so a stopped run still needs a
+    resume. Returns the run row, or None when the run is unknown or a draft."""
     with write(conn):
-        if get_run(conn, run_id) is None:
+        run = get_run(conn, run_id)
+        if run is None or run.status == "draft":
             return None
         retry_failed_cells(conn, run_id)
-        conn.execute(
-            "UPDATE runs SET status = 'running', wait_reason = NULL, finished_at = NULL"
-            " WHERE id = ?",
-            (run_id,),
-        )
+        if run.status in ("finished", "finished_with_errors"):
+            return _reopen(conn, run_id)
+        return run
+
+
+def _reopen(conn: sqlite3.Connection, run_id: str) -> Run | None:
+    conn.execute(
+        "UPDATE runs SET status = 'running', wait_reason = NULL, finished_at = NULL"
+        " WHERE id = ?",
+        (run_id,),
+    )
     return get_run(conn, run_id)

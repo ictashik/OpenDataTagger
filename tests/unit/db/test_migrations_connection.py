@@ -10,16 +10,18 @@ import pytest
 from odt.db import BUSY_TIMEOUT_MS, applied_versions, connect, migrate, open_db, write
 from odt.db.migrate import migration_files
 
+_VERSIONS = ["0001_init", "0002_reviews_cell_id", "0003_query_indexes"]
+
 
 def test_migration_files_finds_0001_init():
     names = [path.name for path in migration_files()]
-    assert names == ["0001_init.sql", "0002_reviews_cell_id.sql"]
+    assert names == ["0001_init.sql", "0002_reviews_cell_id.sql", "0003_query_indexes.sql"]
 
 
 def test_migrate_applies_and_records_once(conn: sqlite3.Connection):
     # The conn fixture already migrated; a second call applies nothing.
-    assert applied_versions(conn) == ["0001_init", "0002_reviews_cell_id"]
-    assert applied_versions(conn) == ["0001_init", "0002_reviews_cell_id"]
+    assert applied_versions(conn) == _VERSIONS
+    assert applied_versions(conn) == _VERSIONS
     tables = {
         str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
@@ -43,7 +45,7 @@ def test_migrate_applies_and_records_once(conn: sqlite3.Connection):
 def test_open_db_on_a_new_file_migrates(db_path):
     connection = open_db(db_path)
     try:
-        assert applied_versions(connection) == ["0001_init", "0002_reviews_cell_id"]
+        assert applied_versions(connection) == _VERSIONS
         # The whole schema of 0001_init.sql is there, indexes included.
         indexes = {
             str(row[0])
@@ -220,11 +222,11 @@ def test_twenty_processes_opening_a_new_database_at_once(tmp_path):
             raise item
         results.append(item)
     # Every opener saw the same, fully applied schema.
-    assert all(versions == ["0001_init", "0002_reviews_cell_id"] for versions, _ in results)
+    assert all(versions == _VERSIONS for versions, _ in results)
     # And every write landed: the bookkeeping table holds one row per version.
     connection = open_db(db_path)
     try:
-        assert applied_versions(connection) == ["0001_init", "0002_reviews_cell_id"]
+        assert applied_versions(connection) == _VERSIONS
         count = connection.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
         assert int(count) == n
     finally:
