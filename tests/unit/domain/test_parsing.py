@@ -32,6 +32,7 @@ def _spec(**overrides: Any) -> ColumnSpec:
 
 BOOL_SPEC = _spec(type=AnswerType.BOOL)
 NUMBER_SPEC = _spec(type=AnswerType.NUMBER, minimum=0.0, maximum=10.0)
+NUMBER_ANY_SPEC = _spec(type=AnswerType.NUMBER)  # no min/max bounds
 CATEGORY_SPEC = _spec(type=AnswerType.CATEGORY, options=("alpha", "beta"))
 JSON_SPEC = _spec(type=AnswerType.JSON, json_schema=None)
 
@@ -77,11 +78,53 @@ def test_accepts_category_option() -> None:
 
 
 def test_accepts_number_and_renders_shortest_decimal_form() -> None:
-    # An integer and the same value as a float canonicalise identically.
-    assert parse_completion(_result('{"answer": 5}'), NUMBER_SPEC).value == "5.0"
-    assert parse_completion(_result('{"answer": 5.0}'), NUMBER_SPEC).value == "5.0"
+    # Review finding 2: integers round-trip as plain integers (no ".0", no
+    # exponent); whole floats print without ".0"; fractional floats keep their
+    # shortest decimal form.
+    assert parse_completion(_result('{"answer": 5}'), NUMBER_SPEC).value == "5"
+    assert parse_completion(_result('{"answer": 5.0}'), NUMBER_SPEC).value == "5"
     assert parse_completion(_result('{"answer": 1.500}'), NUMBER_SPEC).value == "1.5"
     assert parse_completion(_result('{"answer": 1.25}'), NUMBER_SPEC).value == "1.25"
+
+
+def test_integer_answers_round_trip_as_plain_integers() -> None:
+    # Review finding 2: repr(float) stored 0 as "0.0" and 12345678901234567
+    # as "1.2345678901234568e+16"; a condition count == "0" then failed and
+    # the dependent column was skipped. Integers never go through float.
+    assert parse_completion(_result('{"answer": 0}'), NUMBER_ANY_SPEC).value == "0"
+    assert parse_completion(_result('{"answer": 3}'), NUMBER_ANY_SPEC).value == "3"
+    assert parse_completion(_result('{"answer": -7}'), NUMBER_ANY_SPEC).value == "-7"
+    assert (
+        parse_completion(_result('{"answer": 12345678901234567}'), NUMBER_ANY_SPEC).value
+        == "12345678901234567"
+    )
+
+
+def test_whole_floats_print_without_dot_zero() -> None:
+    assert parse_completion(_result('{"answer": 0.0}'), NUMBER_ANY_SPEC).value == "0"
+    assert parse_completion(_result('{"answer": 3.0}'), NUMBER_ANY_SPEC).value == "3"
+    assert parse_completion(_result('{"answer": -2.0}'), NUMBER_ANY_SPEC).value == "-2"
+
+
+def test_fractional_floats_keep_their_shortest_form() -> None:
+    assert parse_completion(_result('{"answer": 0.1}'), NUMBER_ANY_SPEC).value == "0.1"
+    assert parse_completion(_result('{"answer": 1.5}'), NUMBER_ANY_SPEC).value == "1.5"
+    assert parse_completion(_result('{"answer": -2.25}'), NUMBER_ANY_SPEC).value == "-2.25"
+
+
+def test_huge_integer_answers_are_outcomes_not_exceptions() -> None:
+    # Review finding: a 400-digit number used to raise OverflowError from
+    # float(). Outcomes are data: out of range is invalid, unbounded keeps
+    # the exact plain decimal.
+    huge = '{"answer": 1' + "0" * 399 + "}"
+    parsed = parse_completion(_result(huge), NUMBER_SPEC)  # bounded 0..10
+    assert parsed.outcome is Outcome.INVALID
+    assert parsed.value is None
+    assert parsed.explanation is None
+    assert parsed.error
+    parsed = parse_completion(_result(huge), NUMBER_ANY_SPEC)
+    assert parsed.outcome is Outcome.OK
+    assert parsed.value == "1" + "0" * 399
 
 
 def test_number_bounds_are_inclusive() -> None:
@@ -223,6 +266,7 @@ def test_finish_reason_length_is_invalid_even_with_valid_json() -> None:
         (BOOL_SPEC, '{"answer": "yes"'),
         (NUMBER_SPEC, '{"answer": -1}'),
         (NUMBER_SPEC, '{"answer": NaN}'),
+        (NUMBER_SPEC, '{"answer": 1' + "0" * 399 + "}"),
         (CATEGORY_SPEC, '{"answer": "gamma"}'),
         (JSON_SPEC, '{"answer": {"v": 1e400}}'),
     ],

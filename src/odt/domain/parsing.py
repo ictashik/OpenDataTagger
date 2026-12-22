@@ -77,8 +77,9 @@ def parse_completion(result: CompletionResult, spec: ColumnSpec) -> ParsedAnswer
 
     Accepts whitespace-padded and fenced JSON. The answer is canonicalised
     per type: ``bool``/``category``/``text`` store the string as validated;
-    ``number`` stores its shortest decimal form after the ``min``/``max``
-    check; ``json`` stores compact JSON.
+    ``number`` stores whole values as plain integers and fractional ones in
+    their shortest decimal form after the ``min``/``max`` check; ``json``
+    stores compact JSON.
     """
     if result.finish_reason == "length":
         return _invalid("finish_reason is length")
@@ -95,14 +96,24 @@ def parse_completion(result: CompletionResult, spec: ColumnSpec) -> ParsedAnswer
     explanation: str | None = data["explanation"] if spec.explain else None
 
     if spec.type is AnswerType.NUMBER:
-        number = float(answer)
-        if not math.isfinite(number):
-            return _invalid("number is not finite")
+        number: int | float
+        if isinstance(answer, int):
+            # Review finding: integers round-trip as plain integers — they
+            # never go through float, so no ".0", no exponent form and no
+            # precision loss, whatever their size.
+            number = answer
+            value = str(answer)
+        else:
+            number = float(answer)
+            if not math.isfinite(number):
+                return _invalid("number is not finite")
+            # Whole floats print without ".0"; fractional floats keep their
+            # shortest decimal form (DESIGN §7).
+            value = str(int(number)) if number.is_integer() else repr(number)
         if spec.minimum is not None and number < spec.minimum:
             return _invalid(f"number {number!r} is below the minimum {spec.minimum!r}")
         if spec.maximum is not None and number > spec.maximum:
             return _invalid(f"number {number!r} is above the maximum {spec.maximum!r}")
-        value: str = repr(number)
     elif spec.type is AnswerType.JSON:
         try:
             value = json.dumps(answer, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
