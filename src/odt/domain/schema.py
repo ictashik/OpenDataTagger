@@ -11,11 +11,47 @@ The schema is ``{"type":"object","properties":{…},"required":[…],
 ``text``       string
 ``json``       the column's own ``json_schema``
 =============  ====================================================
+
+A column's ``json_schema`` is written as a whole document but sent as the
+``answer`` property of one, so :func:`build_schema` rewrites its ``#/…``
+references to keep them pointing inside it.
 """
 
 from typing import Any
 
 from odt.contracts import AnswerType, ColumnSpec
+
+_ANSWER_POINTER = "#/properties/answer"
+# Keywords whose value is data, never a schema.
+_DATA_KEYWORDS = frozenset({"const", "enum", "default", "examples"})
+# Keywords whose value maps a name of the author's choosing to a schema.
+_SCHEMA_MAPS = frozenset(
+    {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"}
+)
+
+
+def _rebase_refs(schema: Any) -> Any:
+    """A copy of *schema* whose ``#`` and ``#/…`` references start at the answer.
+
+    A subschema with its own ``$id`` is left alone: its references already
+    resolve from there. Anchors and other references are not pointers from the
+    root, so they stay as written.
+    """
+    if isinstance(schema, list):
+        return [_rebase_refs(item) for item in schema]
+    if not isinstance(schema, dict) or "$id" in schema:
+        return schema
+    rebased: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key == "$ref" and isinstance(value, str) and (value == "#" or value.startswith("#/")):
+            rebased[key] = _ANSWER_POINTER + value[1:]
+        elif key in _DATA_KEYWORDS:
+            rebased[key] = value
+        elif key in _SCHEMA_MAPS and isinstance(value, dict):
+            rebased[key] = {name: _rebase_refs(item) for name, item in value.items()}
+        else:
+            rebased[key] = _rebase_refs(value)
+    return rebased
 
 
 def answer_schema(spec: ColumnSpec) -> dict[str, Any]:
@@ -35,7 +71,10 @@ def answer_schema(spec: ColumnSpec) -> dict[str, Any]:
 
 def build_schema(spec: ColumnSpec) -> dict[str, Any]:
     """The full response schema sent to the model for one cell (DESIGN §7)."""
-    properties: dict[str, Any] = {"answer": answer_schema(spec)}
+    answer = answer_schema(spec)
+    if spec.type is AnswerType.JSON:
+        answer = _rebase_refs(answer)
+    properties: dict[str, Any] = {"answer": answer}
     required: list[str] = ["answer"]
     if spec.explain:
         properties["explanation"] = {"type": "string"}
