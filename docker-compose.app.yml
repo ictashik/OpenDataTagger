@@ -14,6 +14,18 @@ services:
       - ./AthensMT:/app
     environment:
       - PYTHONUNBUFFERED=1
+      # Security settings (see AthensMT/AthensMT/settings.py and the readme's
+      # Configuration section). The repository-root .env is never read inside
+      # the container — only ./AthensMT is mounted, at /app — so compose passes
+      # the ODT_* variables through explicitly. Docker Compose interpolates
+      # ${VAR} from the root .env or the shell, so putting values in the root
+      # .env configures Docker runs too. The :- defaults also cover an
+      # explicitly empty value: an empty ODT_ALLOWED_HOSTS would allow no host
+      # at all, so it falls back to localhost,127.0.0.1.
+      - ODT_SECRET_KEY=${ODT_SECRET_KEY:-}
+      - ODT_DEBUG=${ODT_DEBUG:-}
+      - ODT_ALLOWED_HOSTS=${ODT_ALLOWED_HOSTS:-localhost,127.0.0.1}
+      - ODT_TRUSTED_ORIGINS=${ODT_TRUSTED_ORIGINS:-}
     # Lets the container reach an Ollama/SD server running on the host itself
     # (e.g. host set to "host.docker.internal" in the UI). Docker Desktop
     # (Mac/Windows) maps this automatically; this entry adds the same mapping
