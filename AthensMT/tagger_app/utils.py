@@ -63,6 +63,12 @@ _DEFAULT_IMAGE_CONNECTION = {
 # Image generation can take a while (large models / many steps).
 SD_TIMEOUT = 600
 
+# T01: a text-mode run stops with an 'error: model server not answering: …'
+# status once this many LLM calls fail consecutively — five in a row against a
+# dead server is a stopped server, not bad luck, and burning the whole file
+# one timeout at a time helps nobody.
+MAX_CONSECUTIVE_LLM_FAILURES = 5
+
 # Auto-retry budget for a single tag's image generation during a tagging run.
 # One extra attempt or two is cheap insurance against transient failures (a
 # dropped connection, the SD server momentarily busy, or the known
@@ -1776,10 +1782,22 @@ def get_host_stats():
 
 # ─── LLM call ────────────────────────────────────────────────────────────────
 
+def _short_failure_reason(err):
+    """One-line, bounded version of an exception for the FAILED: note and the
+    run status — a traceback or a wall of text has no place in a CSV cell."""
+    reason = ' '.join(str(err).split())
+    return reason[:200] + ('…' if len(reason) > 200 else '')
+
+
 def call_llm_tagging(system_prompt, user_prompt):
     """
     Returns (best_answer, explanation, usage_dict).
     usage_dict keys: prompt_tokens, completion_tokens, elapsed_sec, host, port, model.
+
+    A failed call returns best_answer=None with the short failure reason in
+    `explanation` — a failure is never a value. An empty reply from the model
+    counts as a failure too. Callers must leave the cell empty on failure and
+    must not record failed calls in the stats.
     """
     conn = get_active_connection()
     try:
@@ -1800,7 +1818,7 @@ def call_llm_tagging(system_prompt, user_prompt):
         total_time = cache.get(LLM_CACHE_KEYS["total_time"], 0.0) + elapsed_time
         cache.set(LLM_CACHE_KEYS["total_time"], total_time, None)
 
-        message = response.choices[0].message.content.strip()
+        message = (response.choices[0].message.content or '').strip()
         if "Best Answer:" in message and "Explanation:" in message:
             parts = message.split("Explanation:")
             best_answer = parts[0].replace("Best Answer:", "").strip()
@@ -1810,7 +1828,7 @@ def call_llm_tagging(system_prompt, user_prompt):
             explanation = "No explanation provided."
 
         usage = getattr(response, 'usage', None)
-        return best_answer, explanation, {
+        usage_dict = {
             'prompt_tokens':     getattr(usage, 'prompt_tokens',     0) if usage else 0,
             'completion_tokens': getattr(usage, 'completion_tokens', 0) if usage else 0,
             'elapsed_sec':       elapsed_time,
@@ -1818,10 +1836,15 @@ def call_llm_tagging(system_prompt, user_prompt):
             'port':              conn['port'],
             'model':             conn['model'],
         }
+        if not best_answer:
+            # An empty reply is not an answer — signal failure so the cell
+            # stays empty and a later retry can fill it.
+            return None, "empty reply from model", usage_dict
+        return best_answer, explanation, usage_dict
 
     except Exception as e:
         print(f"LLM API error: {e}")
-        return "ERROR", "LLM call failed.", {
+        return None, _short_failure_reason(e), {
             'prompt_tokens': 0, 'completion_tokens': 0, 'elapsed_sec': 0,
             'host': conn['host'], 'port': conn['port'], 'model': conn['model'],
         }
@@ -2320,6 +2343,28 @@ def retrieve_reference_chunks(project_id, query_text, top_k=3):
 
 # ─── Condition evaluation ─────────────────────────────────────────────────────
 
+def _failed_dependency(definition, failed_cols):
+    """T01: name of the failed cell this definition depends on ('' when none).
+
+    A later column in a row depends on an earlier failed one in exactly two
+    ways: as its condition field, or as explicitly selected input context
+    (InputColumns). A dependent cell must stay empty — it must never receive
+    the condition's default value, which would present a fabricated answer as
+    real data."""
+    if not failed_cols:
+        return ''
+    cond_field = (definition.get('ConditionField') or '').strip()
+    if cond_field in failed_cols:
+        return cond_field
+    tag_input_str = (definition.get('InputColumns') or '').strip()
+    if tag_input_str and tag_input_str != NO_CONTEXT_COLUMNS:
+        wanted = {c.strip() for c in tag_input_str.split(',') if c.strip()}
+        hit = failed_cols & wanted
+        if hit:
+            return sorted(hit)[0]
+    return ''
+
+
 def evaluate_condition(definition, full_context):
     field = definition.get('ConditionField', '').strip()
     if not field:
@@ -2389,6 +2434,24 @@ def infer_resume_row(csv_path, output_definitions):
     return int(incomplete.index[0]) if len(incomplete) else len(df)
 
 
+def _cell_has_value(df, i, col):
+    """T01 gap-filling: True when the cell already holds a value — a finished
+    (row, column) from an earlier run that a restart must skip instead of
+    re-calling. Empty/NaN cells are not "have value"."""
+    try:
+        val = df.at[i, col]
+    except KeyError:
+        return False
+    if val is None:
+        return False
+    try:
+        if pd.isna(val):
+            return False
+    except (TypeError, ValueError):
+        pass
+    return str(val).strip() != ''
+
+
 def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
                       output_definitions, project_id=None, mode='text', start_row=0):
     try:
@@ -2402,8 +2465,24 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
         # real, previously-generated answers for every row before start_row,
         # so read from there instead of the original csv_path — reading
         # csv_path here would re-tag the whole file from row 0.
-        if start_row > 0 and os.path.exists(tagged_path):
-            df = read_csv_safe(tagged_path)
+        # T01: a text-mode run reads the tagged output whenever it exists and
+        # already has every output column — even at start_row == 0 — because a
+        # failed cell now stays empty, and infer_resume_row would hand us
+        # start_row=0 after a failure in row 0. Reading the original csv there
+        # would re-tag (and overwrite) every finished row; reading the tagged
+        # file lets the loop below skip every cell that already has a value.
+        # Image mode keeps its old start_row > 0 behaviour — its ERROR: cells
+        # and retry flow are a separate concern.
+        tagged_df = None
+        if os.path.exists(tagged_path) and (start_row > 0 or mode != 'image'):
+            tagged_df = read_csv_safe(tagged_path)
+            if mode != 'image' and output_definitions and not all(
+                    d['OutputColumn'] in tagged_df.columns for d in output_definitions):
+                # The tag config changed since this file was written — fall
+                # back to the source rather than guess at missing columns.
+                tagged_df = None
+        if tagged_df is not None:
+            df = tagged_df
             # Empty output cells round-tripped through CSV come back as NaN
             # rather than the "" a fresh run would have — fill them so a
             # same-row cross-column reference to a not-yet-generated output
@@ -2429,6 +2508,10 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
             "prompt_tokens":     0,
             "completion_tokens": 0,
             "llm_time_sec":      0.0,
+            # T01: cells left empty because their LLM call failed (or because
+            # they depend on a failed cell) — surfaced by the progress
+            # endpoint and the tagging page's "Done, N cells failed".
+            "failed_cells": 0,
         }
 
         # For image mode, generated images go in a sibling folder under media/;
@@ -2493,6 +2576,14 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
         if project_id:
             update_project(project_id, status='running', total_rows=total_rows, session_key=session_key)
 
+        # T01: circuit breaker for text mode — consecutive_failures counts LLM
+        # calls that failed one after another (a success resets it); five in a
+        # row means the model server is not answering and the run stops with
+        # an 'error: …' status instead of burning every remaining row.
+        consecutive_failures = 0
+        fail_reason = ''
+        run_stopped = False
+
         for i in range(start_row, total_rows):
             if CANCEL_FLAGS.get(session_key, False):
                 break
@@ -2501,9 +2592,19 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
             all_row_context = {c: row[c] for c in df.columns}  # every CSV column
             generated       = {}
             generated_detail = {}
+            # Output columns of THIS row whose LLM call failed — later columns
+            # in the row that consume one of these stay empty (see below).
+            failed_cols = set()
 
             for definition in output_definitions:
                 out_col = definition['OutputColumn']
+
+                # T01 gap-filling: a (row, column) that already holds a value
+                # (loaded from an earlier run's tagged output) is finished —
+                # skip it instead of re-calling the model. Text mode only;
+                # image mode has its own ERROR: retry flow.
+                if mode != 'image' and _cell_has_value(df, i, out_col):
+                    continue
 
                 # full_context: globally selected cols + AI-generated cols (for conditions + default prompt)
                 full_context = {**row_context, **generated}
@@ -2554,7 +2655,18 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
                 image_url = ''
                 image_urls = []
                 image_meta = None
-                if evaluate_condition(definition, all_context):
+                # T01: a cell that failed earlier in this row poisons every
+                # later column consuming it (as condition field or as explicitly
+                # selected input context). Such a cell stays EMPTY — it must
+                # never receive the condition's default value, which would pass
+                # a fabricated answer off as real data. Text mode only.
+                dep_of = '' if mode == 'image' else _failed_dependency(definition, failed_cols)
+                if dep_of:
+                    best_answer = ''
+                    explanation = f"FAILED: skipped — depends on '{dep_of}', which failed"
+                    failed_cols.add(out_col)
+                    PROGRESS_STATUS[session_key]["failed_cells"] += 1
+                elif evaluate_condition(definition, all_context):
                     if mode == 'image':
                         best_answer, explanation, image_url, all_paths, image_meta = _generate_image_for_tag(
                             definition, rendered_prompt, images_dir, images_rel,
@@ -2564,15 +2676,29 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
                         image_urls = [settings.MEDIA_URL + p for p in all_paths]
                     else:
                         best_answer, explanation, usage = call_llm_tagging(system_prompt, user_prompt)
-                        record_stat(
-                            usage['host'], usage['port'], usage['model'],
-                            session_key, project_id,
-                            usage['prompt_tokens'], usage['completion_tokens'], usage['elapsed_sec'],
-                        )
-                        ps = PROGRESS_STATUS[session_key]
-                        ps['prompt_tokens']     += usage['prompt_tokens']
-                        ps['completion_tokens'] += usage['completion_tokens']
-                        ps['llm_time_sec']      += usage['elapsed_sec']
+                        if best_answer is None:
+                            # A failed call is not an answer: the cell stays
+                            # empty, the failure is never recorded in the stats
+                            # and never tallied in the live analytics.
+                            failed_cols.add(out_col)
+                            consecutive_failures += 1
+                            fail_reason = explanation
+                            explanation = f"FAILED: {explanation}"
+                            best_answer = ''
+                            PROGRESS_STATUS[session_key]["failed_cells"] += 1
+                            if consecutive_failures >= MAX_CONSECUTIVE_LLM_FAILURES:
+                                run_stopped = True
+                        else:
+                            consecutive_failures = 0
+                            record_stat(
+                                usage['host'], usage['port'], usage['model'],
+                                session_key, project_id,
+                                usage['prompt_tokens'], usage['completion_tokens'], usage['elapsed_sec'],
+                            )
+                            ps = PROGRESS_STATUS[session_key]
+                            ps['prompt_tokens']     += usage['prompt_tokens']
+                            ps['completion_tokens'] += usage['completion_tokens']
+                            ps['llm_time_sec']      += usage['elapsed_sec']
                 else:
                     best_answer = definition.get('DefaultValue', '').strip() or 'N/A'
                     explanation = (
@@ -2629,6 +2755,11 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
                 if len(live) > 100:
                     live.pop(0)
 
+                # T01: five consecutive failed LLM calls — stop the run before
+                # spending any more time on it (status set after the loops).
+                if run_stopped:
+                    break
+
                 # Pause check (after each tag, not just each row). Also bails
                 # out immediately if the project was deleted out from under
                 # this (possibly paused) thread — CANCEL_FLAGS is what wakes
@@ -2657,6 +2788,11 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
             PROGRESS_STATUS[session_key]["status"]      = f"Processing row {i + 1}/{total_rows}"
             PROGRESS_STATUS[session_key]["last_update"] = time.time()
 
+            # T01: after the row counter above, so a stopped run reports the
+            # rows it actually went through (five failed calls = five rows).
+            if run_stopped:
+                break
+
         if CANCEL_FLAGS.pop(session_key, False):
             # Either the project was deleted (its files are gone — don't
             # touch disk again) or the user hit Stop (project still exists,
@@ -2668,6 +2804,19 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
             PROGRESS_STATUS[session_key]["last_update"] = time.time()
             if project_id:
                 update_project(project_id, status='cancelled', done_rows=PROGRESS_STATUS[session_key]["done"])
+            return
+
+        if run_stopped:
+            # T01: MAX_CONSECUTIVE_LLM_FAILURES failed calls in a row — the
+            # model server is not answering. Record the reason, keep the empty
+            # cells empty (a failure is never stored as a value) and stop.
+            df.to_csv(tagged_path, index=False)
+            PROGRESS_STATUS[session_key]["status"]      = f"error: model server not answering: {fail_reason}"
+            PROGRESS_STATUS[session_key]["last_update"] = time.time()
+            if project_id:
+                update_project(project_id, status='error', done_rows=PROGRESS_STATUS[session_key]["done"])
+            print(f"Tagging stopped after {MAX_CONSECUTIVE_LLM_FAILURES} consecutive "
+                  f"failed LLM calls: {fail_reason}")
             return
 
         df.to_csv(tagged_path, index=False)
