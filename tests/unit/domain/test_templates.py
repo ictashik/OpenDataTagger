@@ -77,6 +77,24 @@ RENDER_CASES = [
         "{b}!",
         id="value-is-not-further-substituted-by-its-own-name",
     ),
+    pytest.param(
+        "{a}",
+        {"a": "{b}", "b": "2"},
+        "{b}",
+        id="value-containing-another-placeholder-is-not-filled-with-that-column",
+    ),
+    pytest.param(
+        "{a} {b}",
+        {"a": "{b}", "b": "2"},
+        "{b} 2",
+        id="substitution-happens-in-one-pass",
+    ),
+    pytest.param(
+        "{a}",
+        {"a": "{b}", "b": "{a}"},
+        "{b}",
+        id="mutually-referencing-values-substitute-once",
+    ),
 ]
 
 
