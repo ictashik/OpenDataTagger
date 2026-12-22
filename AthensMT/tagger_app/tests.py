@@ -7,48 +7,58 @@ import os
 from django.conf import settings
 import pandas as pd
 
-class APITests(TestCase):
+from . import utils
+from .test_retrieval import _IsolatedRegistryMixin
+
+
+class APITests(_IsolatedRegistryMixin, TestCase):
+    """View/API tests for the main flows.
+
+    _IsolatedRegistryMixin (from test_retrieval) points utils' CSV/JSON
+    registry paths and Django's MEDIA_ROOT at a throwaway temp directory
+    for each test, so these tests never write into the real app's
+    projects.csv / connections.csv / stats.csv / media (issues #4, #5).
+    """
+
     def setUp(self):
+        super().setUp()
         self.client = Client()
         # Create test CSV file
         self.csv_content = b"col1,col2\nvalue1,value2\n"
         self.csv_file = SimpleUploadedFile("test.csv", self.csv_content, content_type="text/csv")
-        
+
         # Create test config file
         self.config_content = b"OutputColumn,PromptTemplate\noutput1,template1\n"
         self.config_file = SimpleUploadedFile("test_config.csv", self.config_content, content_type="text/csv")
-
-    def tearDown(self):
-        # Clean up test files
-        test_files = ['test.csv', 'test_config.csv', 'test_tagged.csv', 'test_logs.csv']
-        for file in test_files:
-            file_path = os.path.join(settings.MEDIA_ROOT, file)
-            if os.path.exists(file_path):
-                os.remove(file_path)
 
     def test_llm_status_view(self):
         response = self.client.get(reverse('llm_status'))
         self.assertEqual(response.status_code, 200)
         data = json.loads(response.content)
-        self.assertIn('models', data)
+        # The endpoint reports stats for the *active connection* — there is
+        # no 'models' list here (model selection lives on the Connections &
+        # Models page; see test_set_selected_model below).
+        self.assertEqual(set(data), {'status', 'model', 'requests', 'total_time', 'avg_speed'})
+        self.assertEqual(data['model'], utils.get_active_connection()['model'])
 
     def test_set_selected_model(self):
-        # Test valid model selection
-        data = {'selected_model': 'test-model'}
-        response = self.client.post(
-            reverse('set_selected_model'),
-            data=json.dumps(data),
-            content_type='application/json'
-        )
+        # Selecting a model is a POST to the connection editor, which saves
+        # the connection and makes it the active one. (The old version of
+        # this test posted to a 'set_selected_model' URL that never
+        # existed — issue #4.)
+        response = self.client.post(reverse('connection_editor'), {
+            'host': 'localhost', 'port': '11434', 'model': 'test-model',
+        })
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(self.client.session['LLM_MODEL_NAME'], 'test-model')
+        self.assertTrue(json.loads(response.content)['success'])
+        self.assertEqual(utils.get_active_connection()['model'], 'test-model')
 
-        # Test invalid request
-        response = self.client.post(
-            reverse('set_selected_model'),
-            data='invalid json',
-            content_type='application/json'
-        )
+        # The sidebar's llm_status endpoint reflects the new active model.
+        data = json.loads(self.client.get(reverse('llm_status')).content)
+        self.assertEqual(data['model'], 'test-model')
+
+        # Incomplete connections are rejected.
+        response = self.client.post(reverse('connection_editor'), {'host': 'localhost'})
         self.assertEqual(response.status_code, 400)
 
     def test_upload_file_view(self):
@@ -58,13 +68,20 @@ class APITests(TestCase):
             'config_file': self.config_file
         })
         self.assertEqual(response.status_code, 302)  # Redirect status
-        self.assertTrue(os.path.exists(os.path.join(settings.MEDIA_ROOT, 'test.csv')))
-        self.assertTrue(os.path.exists(os.path.join(settings.MEDIA_ROOT, 'test_config.csv')))
+        # Uploads land in a per-project folder (media/<project_id>/…),
+        # never at the MEDIA_ROOT root.
+        project_id = self.client.session['project_id']
+        project_dir = os.path.join(settings.MEDIA_ROOT, project_id)
+        self.assertTrue(os.path.exists(os.path.join(project_dir, 'test.csv')))
+        self.assertTrue(os.path.exists(os.path.join(project_dir, 'test_config.csv')))
 
-        # Test upload without config file
+        # Test upload without config file: a second, separate project.
         csv_only = SimpleUploadedFile("test2.csv", self.csv_content, content_type="text/csv")
         response = self.client.post(reverse('upload_file'), {'csv_file': csv_only})
         self.assertEqual(response.status_code, 302)
+        second_project_id = self.client.session['project_id']
+        self.assertNotEqual(second_project_id, project_id)
+        self.assertTrue(os.path.exists(os.path.join(settings.MEDIA_ROOT, second_project_id, 'test2.csv')))
 
     def test_define_columns_view(self):
         # Setup: Upload file first
