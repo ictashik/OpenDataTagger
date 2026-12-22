@@ -181,6 +181,20 @@ def test_condition_field_names_an_earlier_column(conn: sqlite3.Connection):
     assert cells.blocked_pending_cell_ids(conn, setup.run_id) == {setup.cell(0, 1)}
 
 
+def test_condition_field_is_trimmed_before_matching_a_column(conn: sqlite3.Connection):
+    """Review finding: a CSV-authored condition can carry whitespace around
+    ``field``; ``" a "`` still names column a. (The canonical trim lives in
+    odt.domain, which waits for PR #29.)"""
+    setup = Setup(
+        conn,
+        [spec("a"), spec("b", context=(), condition=Condition(field=" a ", op="is_empty"))],
+    )
+    assert ready_positions(setup, conn) == {0: [0], 1: [0]}
+    setup.lease(0, 0)
+    cells.fail_cell(conn, setup.cell(0, 0), error="timeout")
+    assert cells.blocked_pending_cell_ids(conn, setup.run_id) == {setup.cell(0, 1)}
+
+
 def test_condition_field_naming_a_later_column_adds_no_dependency(conn: sqlite3.Connection):
     setup = Setup(
         conn,
