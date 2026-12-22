@@ -136,3 +136,29 @@ class APITests(_IsolatedRegistryMixin, TestCase):
         response = self.client.get(reverse('results'))
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, 'results.html')
+
+
+class SettingsHardeningTests(_IsolatedRegistryMixin, TestCase):
+    """Issue #3: settings.py used to hardcode DEBUG=True and a committed
+    SECRET_KEY, plus a host list (issue #1) with a production domain and
+    internal addresses. Configuration now comes from the environment with
+    safe defaults, and media downloads work with DEBUG off."""
+
+    def test_defaults_are_safe(self):
+        # DEBUG defaults to off unless the operator sets ODT_DEBUG=1.
+        if 'ODT_DEBUG' not in os.environ:
+            self.assertFalse(settings.DEBUG)
+        # The old committed key was a 'django-insecure-…' literal (issue
+        # #3); the key must come from ODT_SECRET_KEY or the generated
+        # AthensMT/.secret_key file, never be that insecure placeholder.
+        self.assertGreaterEqual(len(settings.SECRET_KEY), 32)
+        self.assertFalse(settings.SECRET_KEY.startswith('django-insecure-'))
+        # Default host list: local only, no real host names in the repo.
+        # (Django's test environment appends 'testserver' to ALLOWED_HOSTS.)
+        if 'ODT_ALLOWED_HOSTS' not in os.environ:
+            self.assertEqual(
+                [h for h in settings.ALLOWED_HOSTS if h != 'testserver'],
+                ['localhost', '127.0.0.1'],
+            )
+        if 'ODT_TRUSTED_ORIGINS' not in os.environ:
+            self.assertEqual(settings.CSRF_TRUSTED_ORIGINS, [])

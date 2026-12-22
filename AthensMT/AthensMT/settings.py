@@ -10,13 +10,39 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.0/ref/settings/
 """
 
-from pathlib import Path
 import os
+import secrets
+from pathlib import Path
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
-import os
 
-# BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+def _load_env_file(path):
+    """Read KEY=VALUE lines of an optional .env file into os.environ,
+    without adding a dependency. Real environment variables win over
+    .env values, so the environment can always override the file."""
+    try:
+        with open(path, encoding='utf-8') as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                key, _, value = line.partition('=')
+                key = key.strip()
+                if key.startswith('export '):
+                    key = key[len('export '):].strip()
+                value = value.strip()
+                if len(value) > 1 and value[0] == value[-1] and value[0] in ('"', "'"):
+                    value = value[1:-1]
+                if key and key not in os.environ:
+                    os.environ[key] = value
+    except FileNotFoundError:
+        pass
+
+
+# Optional configuration file at the repository root (already gitignored).
+_load_env_file(BASE_DIR.parent / '.env')
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
@@ -26,27 +52,43 @@ MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 SD_SERVER_DEFAULT = {'host': 'localhost', 'port': '7860'}
 
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/5.0/howto/deployment/checklist/
+def _secret_key():
+    """SECRET_KEY from ODT_SECRET_KEY, else generated once into
+    AthensMT/.secret_key (gitignored, mode 0600). A key committed to a
+    public repository is public (issue #3)."""
+    key = os.environ.get('ODT_SECRET_KEY', '').strip()
+    if key:
+        return key
+    key_file = BASE_DIR / '.secret_key'
+    try:
+        fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        pass  # another process created it first; use that key
+    else:
+        with os.fdopen(fd, 'w') as fh:
+            fh.write(secrets.token_hex(32))
+        os.chmod(key_file, 0o600)
+    try:
+        with open(key_file, encoding='ascii') as fh:
+            key = fh.read().strip()
+    except FileNotFoundError:
+        key = ''
+    return key or secrets.token_hex(32)
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-l4j5m755uogq)6t#!ck05wv6k4(-e9@cbe(9zllq)5f19@a=n#'
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+SECRET_KEY = _secret_key()
+
+# ODT_DEBUG=1 turns debug on; default off (issue #3).
+DEBUG = os.environ.get('ODT_DEBUG', '') == '1'
 
 BASE_URL = "/ODT/"  # You can change this later if needed
-ALLOWED_HOSTS = [
-    "datatools.sjri.res.in",
-    "localhost",
-    "127.0.0.1",
-    '10.10.60.150',
-    '10.60.23.101',
-]
-CSRF_TRUSTED_ORIGINS = [
-    "https://datatools.sjri.res.in", 
-    "http://datatools.sjri.res.in"  # Add both HTTP & HTTPS
-]
+
+# Hosts this server answers for. Set ODT_ALLOWED_HOSTS (comma-separated)
+# to the host name/address this machine is reached by; the old hardcoded
+# list kept a production domain and internal addresses in a public
+# repository (issue #1). CSRF origins: ODT_TRUSTED_ORIGINS, default none.
+ALLOWED_HOSTS = [h.strip() for h in os.environ.get('ODT_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if h.strip()]
+CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get('ODT_TRUSTED_ORIGINS', '').split(',') if o.strip()]
 
 # Application definition
 

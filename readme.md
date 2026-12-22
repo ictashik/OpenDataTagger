@@ -217,8 +217,14 @@ OpenDataTagger/
 
 ## Configuration
 
-- **Django Settings:**
-  All configuration lives in `AthensMT/AthensMT/settings.py`. Update `ALLOWED_HOSTS`, `DEBUG`, `SD_SERVER_DEFAULT`, and other settings as necessary for your deployment environment.
+- **Server settings (environment):**
+  Security-relevant settings are read from the environment, with an optional `.env` file at the repository root (parsed by `settings.py` itself, no extra dependency; real environment variables win over `.env` values):
+  - `ODT_SECRET_KEY` — Django's secret key. If unset, a random key is generated once into `AthensMT/.secret_key` (gitignored, mode 0600). Never commit either.
+  - `ODT_DEBUG` — set to `1` to turn Django debug mode on. Default: off.
+  - `ODT_ALLOWED_HOSTS` — comma-separated host names/addresses this server answers for. Default: `localhost,127.0.0.1`. Set this before exposing the server beyond the local machine.
+  - `ODT_TRUSTED_ORIGINS` — comma-separated origins trusted for CSRF checks (e.g. when a reverse proxy serves HTTPS). Default: empty.
+
+  Everything else (SD server default, database, caches, …) still lives in `AthensMT/AthensMT/settings.py`.
 
 - **Media Files:**
   Uploaded CSVs and generated outputs (tagged CSV, logs, and generated images) are stored under `AthensMT/media/`.
