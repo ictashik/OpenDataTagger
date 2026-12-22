@@ -23,7 +23,7 @@ Tasks in the same **wave** can run at the same time. A task starts only when eve
 
 | ID | Task | Brief | Wave | Depends on | Status |
 |---|---|---|---|---|---|
-| T00 | Make the v1 test suite pass | [M0](plan/M0.md) | 0a | | todo |
+| T00 | Make the v1 test suite pass | [M0](plan/M0.md) | 0a | | merged |
 | T01 | A failed call is not an answer | [M0](plan/M0.md) | 0b | T00 | todo |
 | T02 | One run, one server and model | [M0](plan/M0.md) | 0c | T01 | todo |
 | T03 | Opening a page starts nothing; live log; badge | [M0](plan/M0.md) | 0d | T02 | todo |
