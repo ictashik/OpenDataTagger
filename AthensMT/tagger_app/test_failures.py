@@ -559,5 +559,51 @@ class TaggedFileReadBackTests(FailureTestBase):
         self.assertEqual(views._count_empty_output_cells(df, config_path), 1)
 
 
+# ─── Review finding 2: a retried cell gets the prompt of the run it repairs ───
+
+class RetryPromptMatchesFirstRunTests(FailureTestBase):
+    """Review finding 2: the gap-fill `continue` for a finished cell also
+    skipped filling generated/generated_detail, so a retried cell got a
+    different prompt from the run it repairs (the reviewer saw first-run
+    prompt `note: x`, `a: A1` vs retry `note: x` only), and the
+    send-context block for a condition column was lost the same way."""
+
+    def test_retry_prompt_matches_the_first_run_prompt(self):
+        csv_path = self.write_source_csv(n_rows=1)
+        config_path, defs = self.write_config_csv([
+            {"OutputColumn": "a", "PromptTemplate": "TASK_A: classify {name}",
+             "ConditionField": "", "ConditionOp": "==", "ConditionValue": "",
+             "DefaultValue": "", "InputColumns": "", "SendContext": ""},
+            {"OutputColumn": "b", "PromptTemplate": "TASK_B: judge {a} for {name}",
+             "ConditionField": "a", "ConditionOp": "==", "ConditionValue": "yes",
+             "DefaultValue": "N/A", "InputColumns": "", "SendContext": "1"},
+        ])
+
+        # Run 1: 'a' answers; 'b's call fails (b consumes 'a' as its
+        # condition field and asks for its context via SendContext).
+        first = _FakeClient(_fail_when("TASK_B"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(first, "test-model")):
+            ps = self.run_tagger(csv_path, config_path, defs, session_key="s-first",
+                                 input_columns=["name"])
+        self.assertEqual(ps["status"], "finished")
+        self.assertEqual(len(first.completions.calls), 2)
+        first_b_prompt = first.prompts[1]
+
+        # Run 2 (the "Retry failed" path): 'a' is finished (gap-fill skip),
+        # 'b' is re-called. The reviewer's requirement, in their words:
+        # compare the retry prompt with the first-run prompt — they must
+        # match.
+        second = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: ok"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(second, "test-model")):
+            ps2 = self.run_tagger(csv_path, config_path, defs, session_key="s-second",
+                                  input_columns=["name"], start_row=0)
+        self.assertEqual(ps2["status"], "finished")
+        self.assertEqual(len(second.completions.calls), 1,
+                         "retry must call the model once, for the failed column")
+        self.assertEqual(second.prompts[0], first_b_prompt,
+                         "a retried cell must get the same prompt the run it "
+                         "repairs would have sent")
+
+
 if __name__ == "__main__":
     unittest.main()
