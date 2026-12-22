@@ -90,6 +90,26 @@ BASE_URL = "/ODT/"  # You can change this later if needed
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get('ODT_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if h.strip()]
 CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get('ODT_TRUSTED_ORIGINS', '').split(',') if o.strip()]
 
+# With DEBUG off, Django configures no logging handlers of its own, so a
+# 500 leaves no traceback anywhere — and the runserver-based deployments
+# here (scripts/setup_mac.sh, the Dockerfile) capture stderr into a log
+# file (.run/app.log). Route django.request errors to the console so 500s
+# leave their traceback there (review finding 2).
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'handlers': {
+        'console': {'class': 'logging.StreamHandler'},
+    },
+    'loggers': {
+        'django.request': {
+            'handlers': ['console'],
+            'level': 'ERROR',
+            'propagate': False,
+        },
+    },
+}
+
 # Application definition
 
 INSTALLED_APPS = [
