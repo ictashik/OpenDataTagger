@@ -79,7 +79,8 @@ def parse_completion(result: CompletionResult, spec: ColumnSpec) -> ParsedAnswer
     per type: ``bool``/``category``/``text`` store the string as validated;
     ``number`` stores whole values as plain integers and fractional ones in
     their shortest decimal form after the ``min``/``max`` check; ``json``
-    stores compact JSON.
+    stores compact JSON. Every failure — including an invalid user
+    ``json_schema`` — is outcome INVALID, never an escaping exception.
     """
     if result.finish_reason == "length":
         return _invalid("finish_reason is length")
@@ -91,6 +92,11 @@ def parse_completion(result: CompletionResult, spec: ColumnSpec) -> ParsedAnswer
         jsonschema.validate(instance=data, schema=build_schema(spec))
     except jsonschema.ValidationError as exc:
         return _invalid(f"schema mismatch: {exc.message}")
+    except Exception as exc:
+        # An invalid user json_schema raises SchemaError, or a reference
+        # error when a $ref points nowhere; DESIGN §7 makes any failure
+        # outcome invalid, so an outcome is returned, never an exception.
+        return _invalid(f"invalid schema: {type(exc).__name__}: {exc}")
 
     answer: Any = data["answer"]
     explanation: str | None = data["explanation"] if spec.explain else None
