@@ -134,6 +134,30 @@ def test_i7_flags_key_patterns(tmp_path: Path) -> None:
     assert "src/innocent.py" not in proc.stdout
 
 
+def test_i7_flags_secret_keyword_inside_longer_name(tmp_path: Path) -> None:
+    """A secret keyword inside a longer name fails too (T29 finding 1).
+
+    SECRET_KEY, OPENAI_API_KEY, DB_PASSWORD and AUTH_TOKEN are built from
+    parts, so no literal secret-looking assignment appears in this file.
+    """
+    root = tmp_path / "repo"
+    make_repo(root)
+
+    long_value = "0123456789abcDEF" * 2  # 32 characters
+    parts = [("SECRET", "_KEY"), ("OPENAI", "_API_KEY"), ("DB", "_PASSWORD"), ("AUTH", "_TOKEN")]
+    lines = [f"{first + second} = '{long_value}'" for first, second in parts]
+    write(root, "src/settings.py", "\n".join(lines) + "\n")
+    # A longer name whose value is short is innocent.
+    write(root, "src/innocent.py", "TOKEN_COUNT = 'tiny'\n")
+
+    commit(root, "src/settings.py", "src/innocent.py")
+    proc = run_checker(root)
+    assert proc.returncode == 1
+    for lineno in range(1, 5):
+        assert f"src/settings.py:{lineno}: secret-looking assignment" in proc.stdout
+    assert "src/innocent.py" not in proc.stdout
+
+
 def test_i7_flags_disallowed_extensions(tmp_path: Path) -> None:
     """Tracked .csv/.sqlite3/.env fail at line 0 outside tests/fixtures/."""
     root = tmp_path / "repo"
@@ -166,6 +190,46 @@ def test_i7_flags_disallowed_extensions(tmp_path: Path) -> None:
     proc = run_checker(root)
     assert proc.returncode == 1
     assert "tests/fixtures/bad.csv:2: private-network IPv4 address" in proc.stdout
+
+
+def test_i7_flags_env_variants(tmp_path: Path) -> None:
+    """T29 finding 3a: any name ending in ``.env`` (``prod.env``) or starting
+    with ``.env.`` (``.env.local``) counts as an ``.env`` file."""
+    root = tmp_path / "repo"
+    make_repo(root)
+
+    write(root, "src/.env.local", "")
+    write(root, "docs/.env.production", "")
+    write(root, "src/prod.env", "")
+    write(root, "src/.envrc", "")  # direnv: not an .env file, stays allowed
+    commit(root, "src/.env.local", "docs/.env.production", "src/prod.env", "src/.envrc")
+
+    proc = run_checker(root)
+    assert proc.returncode == 1
+    assert "src/.env.local:0: disallowed file type (.env)" in proc.stdout
+    assert "docs/.env.production:0: disallowed file type (.env)" in proc.stdout
+    assert "src/prod.env:0: disallowed file type (.env)" in proc.stdout
+    assert "src/.envrc" not in proc.stdout
+
+
+def test_i7_scans_non_utf8_and_skips_binary(tmp_path: Path) -> None:
+    """T29 finding 3b: invalid UTF-8 is scanned leniently; binary is skipped."""
+    root = tmp_path / "repo"
+    make_repo(root)
+
+    bad_ip = ".".join(("10", "4", "5", "6"))
+    (root / "src").mkdir(parents=True, exist_ok=True)
+    # Valid latin-1, invalid UTF-8: must still be scanned.
+    latin_text = "HOST = '" + bad_ip + "'\n"
+    (root / "src" / "latin.py").write_bytes(latin_text.encode("latin-1") + b"\xff\xfe")
+    # Binary (a NUL byte): skipped, even with a private address inside.
+    (root / "src" / "blob.bin").write_bytes(b"\x00" + bad_ip.encode("ascii") + b"\xff\xfe")
+
+    commit(root, "src/latin.py", "src/blob.bin")
+    proc = run_checker(root)
+    assert proc.returncode == 1
+    assert "src/latin.py:1: private-network IPv4 address" in proc.stdout
+    assert "src/blob.bin" not in proc.stdout
 
 
 def test_i7_ignores_v1_trees(tmp_path: Path) -> None:
@@ -220,3 +284,13 @@ def test_i7_errors_on_non_repository(tmp_path: Path) -> None:
     proc = run_checker(plain)
     assert proc.returncode == 2
     assert "check_repo" in proc.stderr
+
+
+def test_makefile_runs_uv_locked() -> None:
+    """T29 finding 2: every uv invocation in the Makefile passes --locked, so a
+    stale uv.lock fails the targets instead of being silently rewritten."""
+    text = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+    recipe = [line for line in text.splitlines() if line.startswith("\t") and "uv " in line]
+    assert recipe, "expected uv invocations in the Makefile"
+    for line in recipe:
+        assert "--locked" in line, f"missing --locked: {line!r}"
