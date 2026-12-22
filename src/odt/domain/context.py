@@ -1,0 +1,99 @@
+"""Context resolution and column dependencies (DESIGN §6–§7).
+
+The context of a cell decides which ``{Column}`` placeholders in its prompt
+are filled. Rules (DESIGN §7):
+
+* ``None`` — the project's context columns plus all earlier outputs (with
+  ``context_columns`` unset, every input column: the v1 behaviour);
+* ``()`` — none: the v1 ``__NONE__`` sentinel;
+* a non-empty list — exactly those columns (any input or earlier output); if
+  nothing in the list is available, fall back to the ``None`` rule.
+
+A column depends on earlier output columns only (by position): those in its
+resolved context, plus ``condition.field`` when that names an earlier output
+(DESIGN §6). Input columns are always present, so they are never dependencies.
+"""
+
+from collections.abc import Sequence
+
+
+def _available(input_columns: Sequence[str], earlier_outputs: Sequence[str]) -> list[str]:
+    """Every column a cell can see, in order: inputs in file order, then
+    earlier outputs by position. Duplicates collapse to the first occurrence."""
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for name in (*input_columns, *earlier_outputs):
+        if name not in seen:
+            seen.add(name)
+            ordered.append(name)
+    return ordered
+
+
+def _null_rule(
+    project_context: Sequence[str] | None,
+    input_columns: Sequence[str],
+    earlier_outputs: Sequence[str],
+) -> tuple[str, ...]:
+    """The ``None`` rule: the project's context columns (all input columns
+    when the project leaves it unset) plus every earlier output, in available
+    order."""
+    wanted = set(project_context) if project_context is not None else set(input_columns)
+    earlier = set(earlier_outputs)
+    return tuple(
+        name
+        for name in _available(input_columns, earlier_outputs)
+        if name in wanted or name in earlier
+    )
+
+
+def resolve_context(
+    spec_context: tuple[str, ...] | None,
+    project_context: tuple[str, ...] | None,
+    input_columns: Sequence[str],
+    earlier_outputs: Sequence[str],
+) -> tuple[str, ...]:
+    """The column names a cell may substitute into its prompt (DESIGN §7).
+
+    ``spec_context`` is ``ColumnSpec.context``; ``project_context`` is the
+    project's ``context_columns`` (``None``: every input column);
+    ``input_columns`` are the dataset's input columns in file order;
+    ``earlier_outputs`` are the output columns before this one, by position.
+    """
+    if spec_context is None:
+        return _null_rule(project_context, input_columns, earlier_outputs)
+    if not spec_context:
+        return ()
+    wanted = set(spec_context)
+    matched = tuple(name for name in _available(input_columns, earlier_outputs) if name in wanted)
+    if not matched:
+        # A non-empty list that matches nothing falls back to the None rule.
+        return _null_rule(project_context, input_columns, earlier_outputs)
+    return matched
+
+
+def column_dependencies(
+    spec_context: tuple[str, ...] | None,
+    project_context: tuple[str, ...] | None,
+    input_columns: Sequence[str],
+    earlier_outputs: Sequence[str],
+    condition_field: str = "",
+) -> tuple[str, ...]:
+    """The earlier output columns this cell must wait for (DESIGN §6).
+
+    Earlier output columns in the resolved context, plus ``condition_field``
+    when it names an earlier output. A condition field naming an input column
+    or a later output column is not a dependency here: input columns are
+    always present, and depending on a later column would be a cycle.
+    """
+    resolved = set(resolve_context(spec_context, project_context, input_columns, earlier_outputs))
+    earlier = set(earlier_outputs)
+    seen: set[str] = set()
+    deps: list[str] = []
+    for name in earlier_outputs:
+        if name in resolved and name not in seen:
+            seen.add(name)
+            deps.append(name)
+    field = condition_field.strip()
+    if field and field in earlier and field not in seen:
+        deps.append(field)
+    return tuple(deps)
