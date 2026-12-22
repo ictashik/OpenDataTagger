@@ -65,7 +65,8 @@ OpenDataTagger (Athena ODT) is an **AI-powered CSV tagging tool** built with Dja
    pip install -r AthensMT/requirements.txt
    ```
 
-   (The repo-root `requirements.txt` is stale — ignore it.)
+   (The repo-root `requirements.txt` is only a pointer to this file, not a
+   dependency list of its own.)
 
 4. **Apply migrations:**
 
