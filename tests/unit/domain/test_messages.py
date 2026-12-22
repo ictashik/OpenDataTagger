@@ -124,7 +124,30 @@ def test_record_block_keeps_the_design_order_of_the_resolved_columns() -> None:
     )
 
 
-def test_condition_prompt_is_rendered_with_the_same_context() -> None:
+def test_condition_prompt_is_taken_already_rendered() -> None:
+    # Review finding: v1 shows the condition column's prompt as it was rendered
+    # when that column ran. Rendering it again with this cell's context can
+    # change it; build_messages embeds it verbatim.
+    spec = _spec(condition=Condition(field="tone", op="==", value="positive", send_context=True))
+    condition = ConditionContext(
+        column="tone",
+        prompt="From What a fine day, pick one.",
+        answer="positive",
+        explanation="e",
+    )
+    messages = build_messages(
+        spec,
+        record=(("question", "What a fine day"),),
+        context={"question": "What a fine day"},
+        condition=condition,
+    )
+    assert "  Prompt: From What a fine day, pick one.\n" in messages[1]["content"]
+
+
+def test_condition_prompt_is_never_rendered_again() -> None:
+    # The condition prompt arrives already rendered, so even a placeholder
+    # inside it stays exactly as written: no second pass with this cell's
+    # context happens.
     spec = _spec(condition=Condition(field="tone", op="==", value="positive", send_context=True))
     condition = ConditionContext(
         column="tone", prompt="From {question}, pick one.", answer="positive", explanation="e"
@@ -135,7 +158,7 @@ def test_condition_prompt_is_rendered_with_the_same_context() -> None:
         context={"question": "What a fine day"},
         condition=condition,
     )
-    assert "  Prompt: From What a fine day, pick one.\n" in messages[1]["content"]
+    assert "  Prompt: From {question}, pick one.\n" in messages[1]["content"]
 
 
 def test_placeholders_outside_the_context_stay_as_written() -> None:

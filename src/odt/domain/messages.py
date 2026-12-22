@@ -15,7 +15,7 @@
                                   is left out when the context is empty)
 
     [Context from '<condition column>':   (only with condition.send_context)
-      Prompt: …
+      Prompt: …      (as rendered when the condition column ran)
       Answer: …
       Explanation: …]
 
@@ -46,8 +46,9 @@ class ConditionContext:
 
     The engine builds this only when ``condition.send_context`` is set and the
     condition column was generated for this row; ``build_messages`` drops it
-    otherwise. ``prompt`` is the condition column's raw prompt template; it is
-    rendered with the same context as the task prompt.
+    otherwise. ``prompt`` is the condition column's prompt as it was rendered
+    when that column ran; ``build_messages`` embeds it verbatim and never
+    renders it again with this cell's context (that could change it).
     """
 
     column: str
@@ -78,12 +79,13 @@ def build_messages(
     if record_lines:
         blocks.append("\n".join(["Record:", *record_lines]))
     if condition is not None and spec.condition is not None and spec.condition.send_context:
-        condition_prompt = render_prompt(condition.prompt, context)
+        # The condition column's prompt is taken already rendered, as v1 shows
+        # it: rendering it again with this cell's context could change it.
         blocks.append(
             "\n".join(
                 [
                     f"Context from '{condition.column}':",
-                    f"  Prompt: {condition_prompt}",
+                    f"  Prompt: {condition.prompt}",
                     f"  Answer: {condition.answer}",
                     f"  Explanation: {condition.explanation}",
                 ]
