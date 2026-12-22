@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import multiprocessing
 import sqlite3
 
 import pytest
 
-from odt.db import BUSY_TIMEOUT_MS, applied_versions, open_db, write
+from odt.db import BUSY_TIMEOUT_MS, applied_versions, connect, migrate, open_db, write
 from odt.db.migrate import migration_files
 
 
@@ -121,5 +122,110 @@ def test_write_is_nestable(db_path):
         count = connection.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
         assert int(count) == 2
         assert not connection.in_transaction
+    finally:
+        connection.close()
+
+
+def test_a_migration_that_fails_halfway_rolls_back_and_is_retried(tmp_path):
+    """Review finding: the script ran in autocommit, so a failure halfway left
+    a half-applied schema behind and every later open raised ``table ...
+    already exists``, although the docstring says it is retried. Each migration
+    and its bookkeeping row now share one BEGIN IMMEDIATE."""
+    migrations = tmp_path / "migrations"
+    migrations.mkdir()
+    broken = migrations / "0001_broken.sql"
+    broken.write_text(
+        "CREATE TABLE good (id TEXT PRIMARY KEY);\n"
+        "\n"
+        "CREATE TABLE bad (\n",  # unterminated: the script fails halfway
+        encoding="utf-8",
+    )
+    connection = connect(tmp_path / "odt.sqlite3")
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="incomplete input"):
+            migrate(connection, migrations)
+        # The half-applied script rolled back completely: nothing recorded,
+        # nothing created.
+        assert applied_versions(connection) == []
+        tables = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert "good" not in tables
+        # Fix the file: the next open retries and succeeds.
+        broken.write_text("CREATE TABLE good (id TEXT PRIMARY KEY);\n", encoding="utf-8")
+        assert migrate(connection, migrations) == ["0001_broken"]
+        tables = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert "good" in tables
+        assert applied_versions(connection) == ["0001_broken"]
+    finally:
+        connection.close()
+
+
+def _open_and_record(db_path: str, index: int, queue: object) -> None:
+    """One process: open the database, prove it is usable with a write, report.
+
+    Module-level and picklable by reference, like the seq-concurrency test: the
+    spawn child imports this module by name.
+    """
+    try:
+        connection = open_db(db_path)
+        try:
+            versions = applied_versions(connection)
+            with write(connection):
+                connection.execute(
+                    "INSERT INTO projects (id, name, mode, created_at, updated_at)"
+                    " VALUES (?, 'x', 'text', 't', 't')",
+                    (f"p-{index}",),
+                )
+            queue.put((versions, index))  # type: ignore[attr-defined]
+        finally:
+            connection.close()
+    except BaseException as exc:  # pragma: no cover — surfaced in the parent
+        queue.put(exc)  # type: ignore[attr-defined]
+        raise
+
+
+def test_twenty_processes_opening_a_new_database_at_once(tmp_path):
+    """Review finding: two processes opening a new database at once — one
+    crashed in 19 of 20 tries. §5 says the CLI and the server both write, so
+    the version check must hold across processes: they serialise on the write
+    lock, and exactly one migration run lands."""
+    db_path = tmp_path / "odt.sqlite3"
+    n = 20
+    ctx = multiprocessing.get_context("spawn")  # never fork: CI and macOS alike
+    queue: multiprocessing.Queue = ctx.Queue()
+    processes = [
+        ctx.Process(target=_open_and_record, args=(str(db_path), index, queue))
+        for index in range(n)
+    ]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(timeout=120)
+        assert not process.is_alive(), "opener process hung"
+    assert [process.exitcode for process in processes] == [0] * n, "an opener failed"
+
+    results = []
+    for _ in range(n):
+        item = queue.get(timeout=30)
+        if isinstance(item, BaseException):  # pragma: no cover — from a worker
+            raise item
+        results.append(item)
+    # Every opener saw the same, fully applied schema.
+    assert all(versions == ["0001_init", "0002_reviews_cell_id"] for versions, _ in results)
+    # And every write landed: the bookkeeping table holds one row per version.
+    connection = open_db(db_path)
+    try:
+        assert applied_versions(connection) == ["0001_init", "0002_reviews_cell_id"]
+        count = connection.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+        assert int(count) == n
     finally:
         connection.close()
