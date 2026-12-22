@@ -120,6 +120,14 @@ class FailureTestBase(_IsolatedRegistryMixin, TestCase):
         }).to_csv(csv_path, index=False)
         return csv_path
 
+    def _define(self, input_columns, output_column, prompt_template):
+        """POST the Define Columns form the way the browser does."""
+        self.client.post(reverse("define_columns"), {
+            "input_columns": input_columns,
+            "output_column": output_column,
+            "prompt_template": prompt_template,
+        })
+
     def write_config_csv(self, definitions):
         """definitions: list of dicts with at least OutputColumn/PromptTemplate.
         Returns (config_path, output_definitions) with the definitions read back
@@ -685,13 +693,6 @@ class InputColumnsPersistenceTests(FailureTestBase):
     every column when the session is empty. The columns are now saved with
     the project when they are saved, and the runs use the saved value."""
 
-    def _define(self, input_columns, output_column, prompt_template):
-        self.client.post(reverse("define_columns"), {
-            "input_columns": input_columns,
-            "output_column": output_column,
-            "prompt_template": prompt_template,
-        })
-
     def test_retry_after_reopen_uses_the_saved_input_columns(self):
         # Project A: input column 'name'; run it with gaps in rows 1 and 2.
         a_csv = self.write_source_csv(n_rows=3, name_col="name")
@@ -740,13 +741,18 @@ class InputColumnsPersistenceTests(FailureTestBase):
             self.assertNotIn("label", prompt)
 
     def test_retry_refused_when_input_columns_unknown(self):
+        # The "never saved" state: a project whose registry row predates the
+        # input_columns column (it reads back as ''). Ruling: '' keeps the
+        # current behaviour — refuse rather than guess. ("Saved, none
+        # selected" is a different state — see
+        # SavedEmptyInputColumnsRunAllTests.)
         csv_path = self.write_source_csv(n_rows=1)
-        with open(csv_path, "rb") as f:
-            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
-        # Define columns WITHOUT any input column: nothing is saved and the
-        # session has none either — the state is unknown, so Retry must
-        # refuse instead of sending every column to the model.
-        self._define([], ["verdict"], ["classify {name}"])
+        config_path, _defs = self.write_config_csv([
+            {"OutputColumn": "verdict", "PromptTemplate": "classify {name}"},
+        ])
+        with open(csv_path, "rb") as f, open(config_path, "rb") as cf:
+            self.client.post(reverse("upload_file"),
+                             {"csv_file": f, "config_file": cf, "mode": "text"})
         fake = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: x"))
         with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
             r = self.client.post(reverse("retry_failed"))
@@ -758,10 +764,11 @@ class InputColumnsPersistenceTests(FailureTestBase):
                          "a refused retry must cause no model calls")
 
     def test_tagging_view_refuses_when_input_columns_unknown(self):
+        # Same "never saved" state: opening Tagging guides back to Define
+        # Columns instead of starting a run with guessed columns.
         csv_path = self.write_source_csv(n_rows=1)
         with open(csv_path, "rb") as f:
             self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
-        self._define([], ["verdict"], ["classify {name}"])
         fake = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: x"))
         with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
             r = self.client.get(reverse("tagging"))
@@ -855,6 +862,127 @@ class FailedDependencyRulingTests(FailureTestBase):
                          "B (explicit columns, condition does not name A) is filled")
         self.assertTrue(any("TASK_B" in p for p in fake.prompts),
                         "an independent column must be called")
+
+
+# ─── Review round 2, finding 1: input column NAMES survive the round trip ────
+
+class InputColumnNameFidelityTests(FailureTestBase):
+    """Review round-2 finding 1: the input columns were saved comma-joined,
+    stripped on the way back, and names that no longer matched were silently
+    dropped — all on a first run that is correct on main:
+      * header 'id, note' (space after the comma): the column really is
+        ' note'; stripping it to 'note' made it match nothing, so only 'id'
+        reached the model;
+      * column 'Age, years': comma-joining made it unreadable;
+      * column '2020' with another project's registry row empty: pandas'
+        default read inferred float64 and the name came back '2020.0'.
+    They are saved as a JSON list, read back as a string, and never
+    stripped."""
+
+    def _upload_and_run(self, csv_path, input_columns):
+        """Upload the source, define its columns, run it over HTTP with a
+        mocked client; return the recorded user prompts."""
+        with open(csv_path, "rb") as f:
+            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
+        self._define(input_columns, ["verdict"], ["classify {name}"])
+        fake = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: x"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
+            before = self.other_thread_idents()
+            r = self.client.get(reverse("tagging"))
+            self.assertEqual(r.status_code, 200, "the run must start, not redirect")
+            session_key = self.client.session["tagging_session_key"]
+            ps = self.wait_for_run(session_key, before=before)
+        self.assertEqual(ps["status"], "finished")
+        self.assertEqual(ps.get("failed_cells", 0), 0)
+        return fake.prompts
+
+    def test_header_with_space_after_comma_reaches_the_model(self):
+        # Header 'id, note': pandas keeps the column name ' note' (with its
+        # leading space). Selecting BOTH columns on a first run must send
+        # both — main does.
+        csv_path = self._media_path("spaced.csv")
+        pd.DataFrame({"id": [1, 2], " note": ["a", "b"]}).to_csv(csv_path, index=False)
+        prompts = self._upload_and_run(csv_path, ["id", " note"])
+        self.assertEqual(len(prompts), 2)
+        for prompt, note_value in zip(prompts, ("a", "b")):
+            self.assertIn("id:", prompt, "the 'id' column must reach the model")
+            self.assertIn(f"note: {note_value}", prompt,
+                          "the ' note' column must reach the model, space and all")
+
+    def test_column_name_containing_a_comma_reaches_the_model(self):
+        # Column 'Age, years': comma-joining made it unreadable, so selecting
+        # it on its own sent no row data at all (the reviewer's "Row 1/1:"
+        # with no data) — and the answer was stored anyway.
+        csv_path = self._media_path("comma.csv")
+        pd.DataFrame({"Age, years": [30], "name": ["x"]}).to_csv(csv_path, index=False)
+        prompts = self._upload_and_run(csv_path, ["Age, years"])
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("Age, years: 30", prompts[0],
+                      "a column whose name contains a comma must reach the model")
+
+    def test_numeric_column_name_survives_the_registry(self):
+        # Column '2020', with another project's registry row empty: the
+        # default registry read inferred float64 and the saved name came back
+        # '2020.0', matching no column — so it was never sent.
+        other_csv = self._media_path("other.csv")
+        pd.DataFrame({"label": ["z"]}).to_csv(other_csv, index=False)
+        with open(other_csv, "rb") as f:
+            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
+        csv_path = self._media_path("numeric.csv")
+        pd.DataFrame({"2020": [2020], "name": ["x"]}).to_csv(csv_path, index=False)
+        prompts = self._upload_and_run(csv_path, ["2020"])
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("2020: 2020", prompts[0],
+                      "a numeric-looking column name must survive the registry")
+
+
+# ─── Review round 2, finding 2: saved-empty means ALL columns ────────────────
+
+class SavedEmptyInputColumnsRunAllTests(FailureTestBase):
+    """Review round-2 finding 2: a layout saved with NO input columns runs on
+    main with all columns. Ruling: 'never saved' ('') keeps the current
+    behaviour (fall back to the session, refuse when that is unknown too —
+    pinned by InputColumnsPersistenceTests); 'saved, none selected' ('[]')
+    means run with ALL columns, like main."""
+
+    def test_tagging_runs_with_all_columns_when_none_saved(self):
+        csv_path = self.write_source_csv(n_rows=1)  # name, qty
+        with open(csv_path, "rb") as f:
+            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
+        # Saved with ZERO input columns selected — a choice, not an unknown.
+        self._define([], ["verdict"], ["classify {name}"])
+        fake = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: x"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
+            before = self.other_thread_idents()
+            r = self.client.get(reverse("tagging"))
+            self.assertEqual(r.status_code, 200,
+                             "the run must start, not redirect back to Define Columns")
+            session_key = self.client.session["tagging_session_key"]
+            ps = self.wait_for_run(session_key, before=before)
+        self.assertEqual(ps["status"], "finished")
+        self.assertEqual(len(fake.completions.calls), 1)
+        for prompt in fake.prompts:
+            self.assertIn("name: item-", prompt, "every column must reach the model")
+            self.assertIn("qty:", prompt, "every column must reach the model")
+
+    def test_retry_runs_with_all_columns_when_none_saved(self):
+        csv_path = self.write_source_csv(n_rows=1)
+        with open(csv_path, "rb") as f:
+            self.client.post(reverse("upload_file"), {"csv_file": f, "mode": "text"})
+        self._define([], ["verdict"], ["classify {name}"])
+        fake = _FakeClient(_ok_answer("Best Answer: YES\nExplanation: x"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
+            before = self.other_thread_idents()
+            r = self.client.post(reverse("retry_failed"))
+            self.assertEqual(r.status_code, 200,
+                             "a saved-empty layout must not be refused with 400")
+            self.assertTrue(r.json()["success"])
+            ps = self.wait_for_run(self.client.session["tagging_session_key"], before=before)
+        self.assertEqual(ps["status"], "finished")
+        self.assertEqual(len(fake.completions.calls), 1)
+        for prompt in fake.prompts:
+            self.assertIn("name: item-", prompt, "every column must reach the model")
+            self.assertIn("qty:", prompt, "every column must reach the model")
 
 
 if __name__ == "__main__":
