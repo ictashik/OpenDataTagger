@@ -15,3 +15,10 @@ web/dist/
 # local only: never publish
 .worktrees/
 fleet_client/
+
+# v2 tooling caches
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+dist/
+*.egg-info/
