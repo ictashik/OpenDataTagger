@@ -227,6 +227,11 @@ the effective value. A review also bumps the cell's `seq`. A re-run deletes the 
 
 A project's current dataset is its newest one. Runs keep pointing at the dataset they started on.
 
+**The database is the only state.** A data or config CSV is read once, at upload or import, into these
+tables, and the file is not kept. Nothing reads it again, no `_tagged.csv` is written while a run goes, and
+exports are generated from the database when asked for. Only what is not a table lives in files: the admin
+token and, from M4, generated images and reference documents.
+
 **Access.** Repositories are synchronous functions in `db/`; async code calls them through
 `asyncio.to_thread`. Every write is one `BEGIN IMMEDIATE` transaction with `busy_timeout` 5 s. `seq` is
 taken from `counters` inside that transaction, because the CLI and the server may both write.
@@ -632,14 +637,14 @@ focus; WCAG AA contrast; tabular numerals; 100,000 rows scroll smoothly.
 
 ## 15. Security and configuration
 
-- Data directory `ODT_DATA_DIR` (default `~/.odt`): database, uploads, token.
+- Data directory `ODT_DATA_DIR` (default `~/.odt`): database and token; from M4 also images and references.
 - Admin token: `ODT_ADMIN_TOKEN`, else generated on first start into `$ODT_DATA_DIR/token` (mode 0600) and
   printed once. Every `/api` route needs the session cookie or `Authorization: Bearer`.
 - Binds `127.0.0.1` unless told otherwise. No debug mode in releases.
 - Session cookie: `HttpOnly`, `SameSite=Strict`, `Secure` when served over HTTPS.
 - Trust: router backends start untrusted. A direct `ollama` host starts trusted only if its address is
   loopback. With no trusted machine, a run waits and says how to trust one.
-- Uploads: size limit (default 50 MB); the stored filename is never taken from the user as a path.
+- Uploads: size limit (default 50 MB); the filename is kept as a label and never used as a path.
 - Host URLs are set only by the authenticated admin. No endpoint fetches a URL from row data.
 - Logs never contain row data or tokens.
 
