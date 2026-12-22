@@ -1,0 +1,4 @@
+{"conversation": "c1", "turn": 2, "speaker": "b", "utterance": "At nine."}
+{"conversation": "c1", "turn": 1, "speaker": "a", "utterance": "When does it open?"}
+{"conversation": "c1", "turn": 10, "speaker": "a", "utterance": "Thanks."}
+{"conversation": "c2", "turn": 1, "speaker": "a", "utterance": "Please send the list."}

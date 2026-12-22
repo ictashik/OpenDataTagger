@@ -1,0 +1,218 @@
+"""PLANSPEC §3: a plan becomes project settings, ``ColumnSpec``s and a run
+request. Pure and deterministic: no data, no database, no clock."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from odt.contracts import AnswerType, ColumnSpec, Condition, Think
+from odt.planspec.problems import PlanError
+from odt.planspec.schema import schema_problems
+
+UNSURE = "unsure"
+_UNSURE_MEANS = "the record does not say enough to decide"
+_EVERY_LABEL = "Choose every option that applies. Answer [] if none does."
+_USE_NULL = "Use null for anything the record does not state."
+THIS_COMPUTER = "this_computer"
+
+
+@dataclass(frozen=True)
+class RunRequest:
+    """The plan's ``run``. ``machines`` is None (no narrowing),
+    ``"this_computer"`` or ``("host/machine", …)``."""
+
+    models: tuple[str, ...]
+    sample: int | None
+    priority: int
+    machines: str | tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
+class Compiled:
+    name: str
+    description: str
+    context_columns: tuple[str, ...] | None
+    columns: tuple[ColumnSpec, ...]
+    run: RunRequest | None
+
+
+def options_of(column: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """``(value, means)`` of a column's options, without ``unsure``."""
+    out = []
+    for option in column.get("options", []):
+        if isinstance(option, str):
+            out.append((option, ""))
+        else:
+            out.append((option["value"], option.get("means", "")))
+    return out
+
+
+def as_text(value: Any) -> str:
+    """An example's input value as a row holds it."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _listed(name: str, means: str) -> str:
+    return f"- {name}: {means}" if means else f"- {name}"
+
+
+def example_answer(column: Mapping[str, Any], answer: Any) -> Any:
+    """The answer of an example as the model would give it: a ``bool`` column
+    answers ``yes`` or ``no``, so ``true`` and ``false`` are written so."""
+    if column["type"] == "bool" and isinstance(answer, bool):
+        return "yes" if answer else "no"
+    return answer
+
+
+def added_sections(column: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """``(plan key, text)`` of everything added after the prompt, in §3 order."""
+    kind = column["type"]
+    sections: list[tuple[str, str]] = []
+    if kind in ("category", "labels"):
+        lines = ["Options:", *(_listed(value, means) for value, means in options_of(column))]
+        if column.get("unsure"):
+            lines.append(_listed(UNSURE, _UNSURE_MEANS))
+        sections.append(("options", "\n".join(lines)))
+    if kind == "labels":
+        sections.append(("options", _EVERY_LABEL))
+    if column.get("anchors"):
+        lines = ["Scale:", *(f"{key}: {text}" for key, text in column["anchors"].items())]
+        sections.append(("anchors", "\n".join(lines)))
+    if "max_words" in column:
+        sections.append(("max_words", f"Use at most {int(column['max_words'])} words."))
+    if "fields" in column:
+        meant = [
+            _listed(name, field["means"])
+            for name, field in column["fields"].items()
+            if isinstance(field, dict) and field.get("means")
+        ]
+        if meant:
+            sections.append(("fields", "\n".join(["Fields:", *meant])))
+        sections.append(("fields", _USE_NULL))
+    if column.get("examples"):
+        lines = ["Examples:"]
+        for example in column["examples"]:
+            record = "; ".join(f"{k}: {as_text(v)}" for k, v in example["input"].items())
+            answer = example_answer(column, example["answer"])
+            lines.append(f"Record: {record}")
+            lines.append(
+                "Answer: " + json.dumps(answer, ensure_ascii=False, separators=(",", ":"))
+            )
+            if example.get("why"):
+                lines.append(f"Why: {example['why']}")
+        sections.append(("examples", "\n".join(lines)))
+    return sections
+
+
+def fields_schema(fields: Mapping[str, Any], many: bool) -> dict[str, Any]:
+    """§3: every field required and nullable, nothing else allowed."""
+    properties: dict[str, Any] = {}
+    for name, field in fields.items():
+        kind = field if isinstance(field, str) else field["type"]
+        part: dict[str, Any] = {"type": [kind, "null"]}
+        if isinstance(field, dict) and "options" in field:
+            part["enum"] = [*field["options"], None]
+        properties[name] = part
+    item: dict[str, Any] = {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+    return {"type": "array", "items": item} if many else item
+
+
+def labels_schema(values: list[str]) -> dict[str, Any]:
+    """``maxItems`` is there for the model server: Ollama accepts
+    ``uniqueItems`` but does not enforce it, and a small model can then repeat
+    one label until the token limit. It does enforce ``maxItems``."""
+    return {
+        "type": "array",
+        "items": {"type": "string", "enum": values},
+        "uniqueItems": True,
+        "maxItems": len(values),
+    }
+
+
+def compile_column(column: Mapping[str, Any]) -> ColumnSpec:
+    """One column of a schema-valid plan."""
+    kind = column["type"]
+    prompt = column["prompt"]
+    sections = added_sections(column)
+    if sections:
+        prompt = "\n\n".join([prompt.rstrip(), *(text for _key, text in sections)])
+
+    values = [value for value, _means in options_of(column)]
+    if column.get("unsure"):
+        values.append(UNSURE)
+    answer_type = AnswerType.JSON if kind == "labels" else AnswerType(kind)
+    json_schema: dict[str, Any] | None = None
+    if kind == "labels":
+        json_schema = labels_schema(values)
+    elif "fields" in column:
+        json_schema = fields_schema(column["fields"], bool(column.get("list")))
+    elif "json_schema" in column:
+        json_schema = column["json_schema"]
+
+    condition = None
+    if "condition" in column:
+        raw = column["condition"]
+        condition = Condition(
+            field=raw["field"],
+            op=raw["op"],
+            value=raw.get("value", ""),
+            default=raw.get("default", "N/A"),
+            send_context=raw.get("send_context", False),
+        )
+    return ColumnSpec(
+        name=column["name"],
+        prompt=prompt,
+        type=answer_type,
+        options=tuple(values) if kind == "category" else (),
+        minimum=column.get("minimum"),
+        maximum=column.get("maximum"),
+        json_schema=json_schema,
+        context=tuple(column["context"]) if "context" in column else None,
+        condition=condition,
+        explain=column.get("explain", True),
+        think=Think(column.get("think", "off")),
+        max_tokens=int(column["max_tokens"]) if "max_tokens" in column else None,
+        temperature=float(column.get("temperature", 0.0)),
+    )
+
+
+def build(plan: Mapping[str, Any]) -> Compiled:
+    """:func:`compile` for a plan already known to fit the schema."""
+    run = None
+    if "run" in plan:
+        raw = plan["run"]
+        machines = raw.get("machines")
+        run = RunRequest(
+            models=tuple(dict.fromkeys(model.strip() for model in raw["models"])),
+            sample=int(raw["sample"]) if "sample" in raw else None,
+            priority=int(raw.get("priority", 0)),
+            machines=tuple(machines) if isinstance(machines, list) else machines,
+        )
+    return Compiled(
+        name=plan["name"],
+        description=plan.get("description", ""),
+        context_columns=tuple(plan["context"]) if "context" in plan else None,
+        columns=tuple(compile_column(column) for column in plan["columns"]),
+        run=run,
+    )
+
+
+def compile(plan: Any) -> Compiled:
+    """Compile a plan (§3). Raises :class:`PlanError` when it does not fit the
+    schema; ``validate`` makes the further checks, which need the data."""
+    problems = schema_problems(plan)
+    if problems:
+        raise PlanError(problems)
+    return build(plan)
