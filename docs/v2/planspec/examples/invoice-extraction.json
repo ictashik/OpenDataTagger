@@ -1,0 +1,29 @@
+{
+  "planspec": 1,
+  "name": "invoice-extraction",
+  "data": {"folder": {"path": "./invoices", "glob": "**/*.txt"}},
+  "context": ["text"],
+  "columns": [
+    {
+      "name": "header",
+      "type": "json",
+      "prompt": "Read the invoice header.",
+      "fields": {
+        "number": "string",
+        "date": {"type": "string", "means": "ISO 8601"},
+        "total": "number",
+        "currency": {"type": "string", "options": ["EUR", "GBP", "USD"]}
+      },
+      "explain": false
+    },
+    {
+      "name": "items",
+      "type": "json",
+      "prompt": "List every line item.",
+      "fields": {"description": "string", "quantity": "integer", "amount": "number"},
+      "list": true,
+      "explain": false
+    }
+  ],
+  "run": {"models": ["qwen3:8b"]}
+}

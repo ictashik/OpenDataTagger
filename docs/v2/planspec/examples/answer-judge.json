@@ -1,0 +1,22 @@
+{
+  "planspec": 1,
+  "name": "answer-judge",
+  "description": "Compare two model answers to the same question.",
+  "data": {"file": "./pairs.jsonl"},
+  "columns": [
+    {
+      "name": "winner",
+      "type": "category",
+      "prompt": "Which answer to the question is better? Judge correctness first, then clarity.",
+      "options": ["a", "b", "tie"],
+      "think": "low"
+    },
+    {
+      "name": "a_supported",
+      "type": "bool",
+      "prompt": "Is every claim in answer_a supported by the source?",
+      "context": ["answer_a", "source"]
+    }
+  ],
+  "run": {"models": ["qwen3:8b"]}
+}
