@@ -1,0 +1,43 @@
+"""PlanSpec (docs/v2/PLANSPEC.md): the job file an agent writes.
+
+- :func:`validate` — everything wrong with a plan, each with a JSON pointer;
+- :func:`compile` — the plan as ``ColumnSpec``s and a run request (pure);
+- :func:`load_data` — its rows, under the path rules;
+- :func:`preview` — what it would do, without doing it;
+- :func:`apply` — bring the database to what it says;
+- :func:`capabilities` — what this build supports.
+
+The engine does not know PlanSpec exists.
+"""
+
+from odt.planspec.checks import validate
+from odt.planspec.compiler import Compiled, RunRequest, compile
+from odt.planspec.data import LoadedData, SkippedFile, data_dir, load_data, plan_roots
+from odt.planspec.machines import MachineChoice
+from odt.planspec.previews import ColumnPreview, Preview, capabilities, preview
+from odt.planspec.problems import PlanError, Problem
+from odt.planspec.schema import SCHEMA
+from odt.planspec.submit import Applied, CreateRun, apply
+
+__all__ = [
+    "SCHEMA",
+    "Applied",
+    "ColumnPreview",
+    "Compiled",
+    "CreateRun",
+    "LoadedData",
+    "MachineChoice",
+    "PlanError",
+    "Preview",
+    "Problem",
+    "RunRequest",
+    "SkippedFile",
+    "apply",
+    "capabilities",
+    "compile",
+    "data_dir",
+    "load_data",
+    "plan_roots",
+    "preview",
+    "validate",
+]

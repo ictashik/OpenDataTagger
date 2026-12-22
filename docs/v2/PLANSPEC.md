@@ -53,8 +53,9 @@ Column keys with the same name as a `ColumnSpec` field mean exactly the same thi
 
 Applied in this order: `keep` (drop other columns), `split`, `window`, `limit`.
 
+- `folder`: without `glob` every file, and without `max_file_bytes` up to 1,000,000 bytes each.
 - `split`: a value of `column` longer than `max_chars` becomes several rows, with added columns `source_row`,
-  `part`, `parts`.
+  `part`, `parts`. `overlap` is less than half of `max_chars`.
 - `window`: column `as` holds the values of `column` from the `before` earlier and `after` later rows of the
   same `group_by` value, ordered by `order_by` (as numbers if all are numbers), one per line, marked `[-1]`,
   `[+1]` and so on.
@@ -89,6 +90,9 @@ Scale:
 
 Use at most <max_words> words.
 
+Fields:
+- <field>: <means>            (`fields` with `means`, one line each)
+
 Use null for anything the record does not state.           (`fields` only)
 
 Examples:
@@ -98,15 +102,18 @@ Why: <why>                    (if given)
 ```
 
 - `unsure` adds the option `unsure`. It is an error if `unsure` is already an option.
-- `labels` compiles to type `json` with `{"type":"array","items":{"type":"string","enum":[…]},"uniqueItems":true}`.
+- `labels` compiles to type `json` with `{"type":"array","items":{"type":"string","enum":[…]},"uniqueItems":true,
+  "maxItems":<number of options>}`. Ollama enforces `maxItems` but not `uniqueItems`: without it a small model
+  can repeat one label until the token limit. A repeated label is still an invalid answer.
 - `fields` compiles to an object with every field required, nullable (`"type":[t,"null"]`; an `options` field
   gets `null` in its `enum`) and `additionalProperties: false`. `list: true` wraps it in an array.
 - `{Column}` is substituted by DESIGN §7 in `prompt` only as usual. Added text containing `{name}` of a real
   column is a validation error, so nothing is substituted by accident.
 
 Checks beyond the schema: output names are unique and collide with no input column or `<name>_exp`;
-`context` and `condition.field` name an input column or an **earlier** output; options are unique ignoring
-case; an example's `answer` is valid for its column; every `keep`, `split` and `window` column exists.
+the plan's `context` names input columns; a column's `context` and `condition.field` name an input column or an
+**earlier** output; options are unique ignoring case; an example's `answer` is valid for its column (a `bool`
+answer may be written `true` or `false`); every `keep`, `split` and `window` column exists.
 
 ## 4. Submitting
 
@@ -117,7 +124,7 @@ A plan is applied, not just run, so submitting twice is safe (agents retry).
 | `name` | the project of that name, created if missing |
 | columns | a changed spec becomes a new column version; a missing one is archived; nothing is deleted |
 | data | same content → same dataset; otherwise a new dataset. Earlier runs keep theirs |
-| `run` | if an identical run (specs, dataset, models, sample) exists and is not stopped, it is returned with `existing: true`; `force_new_run` starts another |
+| `run` | if an identical run (specs, dataset, models, sample) exists and is not stopped, it is returned with `existing: true`; `force_new_run` starts another. A `sample` of every row is the full run, and an unfinished run none of whose machines is still allowed is not reused |
 | no `run` | the project is set up and nothing is called |
 
 To tag new rows later, submit the same plan with only the new rows: same project, new dataset, new run.
@@ -125,11 +132,13 @@ To tag new rows later, submit the same plan with only the new rows: same project
 ## 5. Safety
 
 - **A plan can only narrow where data goes (I4).** `run.machines` is intersected with what the project already
-  allows. `this_computer` means machines of hosts on a loopback address. A plan cannot add a host, trust a
-  machine or widen an earlier restriction; a person does that with the CLI or the web app.
+  allows. `this_computer` means machines of `ollama` hosts on a loopback address: a router passes work on to
+  other machines, so its machines never count, and a model tag ending `cloud` is refused. A plan cannot add a
+  host, trust a machine or widen an earlier restriction; a person does that with the CLI or the web app.
 - **Paths** are resolved, symlinks included, and must lie under the plan file's folder (CLI), the MCP server's
   working folder, or a folder listed in `ODT_PLAN_ROOTS`. `folder` skips hidden files, binary files, files over
-  `max_file_bytes`, and `.env*`, `*.pem`, `*.key`, `id_*`. Skipped files are listed.
+  `max_file_bytes`, and `.env*`, `*.pem`, `*.key`, `id_*`. Skipped files are listed. `file` and `lines` refuse
+  `.env*`, `*.pem`, `*.key` and SSH keys too, and no source reads inside `ODT_DATA_DIR`.
 - **What the agent reads leaves ODT.** If the agent's own model is a cloud model, anything a tool returns goes
   to that provider. So results give row numbers and outputs by default; input values only with
   `include_inputs: true`. Outputs can still quote the data.
