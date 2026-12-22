@@ -17,11 +17,29 @@ Including another URLconf
 import re
 
 from django.contrib import admin
+from django.contrib.staticfiles import views as staticfiles_views
 from django.urls import path, include, re_path
 from django.conf import settings
 from django.core.exceptions import SuspiciousFileOperation
 from django.http import Http404
 from django.views.static import serve
+
+
+def _static_view(request, path):
+    """Serve static files with any server, not just runserver.
+
+    With DEBUG off, runserver's built-in static handling is gone, so
+    /static/… (e.g. tagger_app/js/graph_view.js and the admin CSS) 404s
+    in real deployments — both setup scripts and the Dockerfile use
+    runserver. staticfiles' serve view refuses everything when DEBUG is
+    off unless insecure=True; with that it serves exactly what the
+    staticfiles finders serve. A path escaping a finder root ('..')
+    raises SuspiciousFileOperation; refuse with 404, like the media
+    route does."""
+    try:
+        return staticfiles_views.serve(request, path, insecure=True)
+    except SuspiciousFileOperation:
+        raise Http404("No such static file")
 
 
 def _media_view(request, path):
@@ -44,4 +62,8 @@ urlpatterns = [
     # DEBUG off too (the old runserver-only helper served media only
     # when DEBUG was on).
     re_path(r'^{}(?P<path>.*)$'.format(re.escape(settings.MEDIA_URL.lstrip('/'))), _media_view),
+    # Explicit STATIC_URL route, always on: with DEBUG off runserver serves
+    # no static files, which broke the graph view JS and the admin CSS in
+    # the runserver-based deployments (setup_mac.sh, the Dockerfile).
+    re_path(r'^{}(?P<path>.*)$'.format(re.escape(settings.STATIC_URL.lstrip('/'))), _static_view),
 ]
