@@ -13,9 +13,11 @@ ollama host and a router host map failures to outcomes identically:
 - other 4xx                                   → ``bad_request``
 - other 5xx                                   → ``server_error``
 
-No httpx failure escapes as a raw exception: every one becomes a
+No failure to send escapes as a raw exception: every one becomes a
 ProviderError. A disconnect (the server reads the request, then closes, as a
-killed Ollama does) is ``unreachable``.
+killed Ollama does) is ``unreachable``, and so is an address that cannot be
+connected to at all. A request that cannot be encoded is ``bad_request``: it
+is the cell that cannot be sent, not the machine that is away.
 
 Every ProviderError message built here is truncated to 500 characters.
 """
@@ -78,7 +80,7 @@ def _error_code(body_text: str) -> str | None:
     """error.code from a §9 body {"error": {"code": …}}, or None."""
     try:
         data = json.loads(body_text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if isinstance(data, dict):
         error = data.get("error")
@@ -110,14 +112,30 @@ async def send(
 ) -> httpx.Response:
     """Send one request; raise ProviderError mapped exactly per DESIGN §8.
 
-    Returns the response only when the status is 2xx. No httpx failure escapes:
-    a connect timeout and every other transport failure (connection refused,
-    reset, DNS failure, a disconnect such as RemoteProtocolError, a bad or
-    scheme-less URL such as UnsupportedProtocol, proxy trouble) become
-    ``unreachable``; the read/write/pool timeout becomes ``timeout``.
+    Returns the response, whatever its status. Nothing else escapes:
+
+    - the request cannot be encoded (an unpaired surrogate, a non-finite
+      number) → ``bad_request``;
+    - a connect timeout, connection refused, reset, DNS failure, a disconnect
+      such as RemoteProtocolError, a bad or scheme-less URL, a port out of
+      range, proxy trouble → ``unreachable``;
+    - a reply that cannot be decoded → ``server_error``;
+    - the read/write/pool timeout → ``timeout``.
+
+    Cancellation (a stopped run) is not an Exception and passes through.
     """
     try:
-        return await client.request(method, url, json=json_body, headers=headers)
+        request = client.build_request(method, url, json=json_body, headers=headers)
+    except httpx.InvalidURL as exc:
+        raise ProviderError(
+            Outcome.UNREACHABLE, truncate(f"unreachable: {_describe(exc)}")
+        ) from exc
+    except (TypeError, ValueError) as exc:  # UnicodeError is a ValueError
+        raise ProviderError(
+            Outcome.BAD_REQUEST, truncate(f"request could not be encoded: {_describe(exc)}")
+        ) from exc
+    try:
+        return await client.send(request)
     except httpx.ConnectTimeout as exc:
         # §10: unreachable leaves tries unchanged; a connect timeout means the
         # machine was not reached at all, so it must not cost the cell a try.
@@ -126,10 +144,16 @@ async def send(
         ) from exc
     except httpx.TimeoutException as exc:
         raise ProviderError(Outcome.TIMEOUT, truncate(f"timeout: {_describe(exc)}")) from exc
-    except (httpx.HTTPError, httpx.InvalidURL) as exc:
-        # Every other httpx failure: a disconnect (the server read the request
-        # and closed, as a killed Ollama does), a bad URL, a proxy failure.
-        # None of them reached a server that could answer: unreachable.
+    except httpx.DecodingError as exc:
+        # The machine answered, with a body that cannot be read. Calling that
+        # unreachable would retry the cell for ever (§10: tries unchanged).
+        raise ProviderError(
+            Outcome.SERVER_ERROR, truncate(f"undecodable reply: {_describe(exc)}")
+        ) from exc
+    except (httpx.HTTPError, OSError, OverflowError, ValueError, ExceptionGroup) as exc:
+        # Every other failure to reach the server or to get its reply. The
+        # last four are what the socket layer raises for an impossible address
+        # (a port above 65535 arrives as an ExceptionGroup), outside httpx.
         raise ProviderError(
             Outcome.UNREACHABLE, truncate(f"unreachable: {_describe(exc)}")
         ) from exc
@@ -147,7 +171,7 @@ def check_response(response: httpx.Response) -> dict[str, Any]:
         raise ProviderError(outcome, truncate(f"HTTP {response.status_code}: {body_text}"))
     try:
         data: Any = response.json()
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:  # RecursionError: absurd nesting
         raise ProviderError(
             Outcome.SERVER_ERROR, truncate(f"malformed JSON reply: {_describe(exc)}")
         ) from exc

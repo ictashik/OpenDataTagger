@@ -159,3 +159,51 @@ async def test_i8_an_ollama_host_uses_the_plain_v1_path(make_request: Any) -> No
     await provider.complete(make_request())
 
     assert [(r.method, r.path) for r in server.requests] == [("POST", "/v1/chat/completions")]
+
+
+@pytest.mark.parametrize("field", ["allow_machines", "allow_models"])
+@pytest.mark.parametrize(
+    "name",
+    ["", "  ", " alpha", "ghost,alpha", "m\u00fcller", "al\npha"],
+    ids=["blank", "spaces", "padded", "comma", "non-ascii", "newline"],
+)
+async def test_i4_a_name_that_cannot_be_sent_is_refused_before_sending(
+    make_request: Any, field: str, name: str
+) -> None:
+    # A blank name makes an empty header, which restricts nothing; a comma
+    # turns one name into two. Either way the row would reach a machine that
+    # was never allowed, so nothing is sent.
+    server = FakeServer(mode="router")
+
+    with pytest.raises(ProviderError) as excinfo:
+        await _router(server).complete(make_request(**{field: (name,)}))
+
+    assert excinfo.value.outcome is Outcome.NO_ELIGIBLE_MACHINE
+    assert server.requests == []
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (200, b'{"choices": []}'),  # no X-Router-Model: provenance is incomplete
+        (200, b"{not-json"),
+        (400, b'{"error": {"message": "refused"}}'),
+        (500, b"broken"),
+        (503, b'{"error": {"code": "no_capacity"}}'),
+    ],
+    ids=["no-model-header", "malformed", "400", "500", "503"],
+)
+async def test_i4_a_disallowed_machine_is_reported_whatever_else_is_wrong(
+    make_request: Any, status: int, body: bytes
+) -> None:
+    # The row has been there. The run has to pause (§9), not retry and send it
+    # to the same place again.
+    def reply(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, headers={"X-Router-Backend": "ghost"}, content=body)
+
+    provider = RouterProvider(BASE_URL, transport=httpx.MockTransport(reply))
+
+    with pytest.raises(DisallowedBackendError) as excinfo:
+        await provider.complete(make_request(allow_machines=("alpha",)))
+
+    assert excinfo.value.backend == "ghost"
