@@ -29,6 +29,8 @@ services:
       - ODT_DEBUG=${ODT_DEBUG:-}
       - ODT_ALLOWED_HOSTS=${ODT_ALLOWED_HOSTS:-localhost,127.0.0.1}
       - ODT_TRUSTED_ORIGINS=${ODT_TRUSTED_ORIGINS:-}
+      # No colon: an explicitly empty value means "send nothing" and must stay empty.
+      - ODT_LLM_REASONING_EFFORT=${ODT_LLM_REASONING_EFFORT-none}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
