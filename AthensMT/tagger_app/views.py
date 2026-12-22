@@ -798,6 +798,7 @@ def tagging_progress_view(request):
     live_logs     = progress_data.get("live_logs", [])
     new_logs      = live_logs[since:]
 
+    run_connection = progress_data.get("connection") or {}
     tagged_file_path = cache.get(f"tagged_file_{session_key}")
     files_saved      = bool(tagged_file_path and os.path.exists(tagged_file_path))
 
@@ -810,6 +811,8 @@ def tagging_progress_view(request):
         "done":        done,
         "total":       total,
         "status":      progress_data["status"],
+        "host":        run_connection.get("host", ""),
+        "model":       run_connection.get("model", ""),
         "paused":      PAUSE_FLAGS.get(session_key, False),
         "logs":        new_logs,
         "log_total":   len(live_logs),
