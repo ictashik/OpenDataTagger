@@ -166,6 +166,24 @@ async def test_three_bad_requests_in_a_row_pause_the_run(
     assert counts(conn, created.run_id) == {"done": 10}
 
 
+async def test_the_bad_request_count_starts_again_after_a_pause(
+    conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
+) -> None:
+    server = await fleet.add("local")
+    server.fail_nth, server.fail_completions_only, server.fail_status = 1, True, 400
+    project = make_project(conn, [spec("a")], rows=10)
+    created = create_run(conn, project, models=[MODEL])
+    async with running_engine(data_dir):
+        await until(lambda: status(conn, created.run_id) == "paused")
+        # The same engine goes on. The next request (the fourth) and the eighth
+        # are rejected: single rejections, so neither may pause the run again.
+        server.fail_nth = 4
+        resume_run(conn, created.run_id)
+        await until(lambda: status(conn, created.run_id) != "running")
+    assert status(conn, created.run_id) == "finished_with_errors"
+    assert counts(conn, created.run_id) == {"done": 5, "failed": 5}
+
+
 async def test_bad_requests_that_are_not_in_a_row_do_not_pause(
     conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
 ) -> None:
