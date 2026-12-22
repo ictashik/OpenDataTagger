@@ -772,5 +772,90 @@ class InputColumnsPersistenceTests(FailureTestBase):
                          "the unknown state must not start a run")
 
 
+# ─── Review finding 5: the dependency semantics ruling ────────────────────────
+
+class FailedDependencyRulingTests(FailureTestBase):
+    """Review finding 5 — the ruling, in the reviewer's words: "a column with
+    no InputColumns receives the earlier answers in its prompt, so it does
+    depend on them. Leave it empty. Otherwise it is answered without a failed
+    column and never redone. Independent means: no context, or explicit
+    columns and a condition that do not name the failed one." """
+
+    def test_fallthrough_column_left_empty_when_earlier_column_failed(self):
+        csv_path = self.write_source_csv(n_rows=2)
+        config_path, defs = self.write_config_csv([
+            # A fails on every row (the mocked script raises on TASK_A).
+            {"OutputColumn": "A", "PromptTemplate": "TASK_A: classify {name}",
+             "ConditionField": "", "ConditionOp": "==", "ConditionValue": "",
+             "DefaultValue": "", "InputColumns": ""},
+            # B: no InputColumns — the full-context fall-through gives its
+            # prompt every earlier generated column, so it depends on A and
+            # must stay empty (never be called, never get a default).
+            {"OutputColumn": "B", "PromptTemplate": "TASK_B: judge {name}",
+             "ConditionField": "", "ConditionOp": "==", "ConditionValue": "",
+             "DefaultValue": "N/A", "InputColumns": ""},
+            # C: explicit input context that does not name A — independent,
+            # filled.
+            {"OutputColumn": "C", "PromptTemplate": "TASK_C: label {name}",
+             "ConditionField": "", "ConditionOp": "==", "ConditionValue": "",
+             "DefaultValue": "", "InputColumns": "name"},
+            # D: explicitly no context — independent, filled.
+            {"OutputColumn": "D", "PromptTemplate": "TASK_D: tag",
+             "ConditionField": "", "ConditionOp": "==", "ConditionValue": "",
+             "DefaultValue": "", "InputColumns": utils.NO_CONTEXT_COLUMNS},
+        ])
+        fake = _FakeClient(_fail_when("TASK_A"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
+            ps = self.run_tagger(csv_path, config_path, defs, input_columns=["name"])
+
+        df = pd.read_csv(self.tagged_path_for(csv_path))
+        for col in ("A", "B"):
+            for value in df[col]:
+                self.assertTrue(pd.isna(value) or str(value).strip() == "",
+                                f"{col} must stay empty, got {value!r}")
+        for col in ("C", "D"):
+            for value in df[col]:
+                self.assertEqual(str(value).strip(), "YES",
+                                 f"{col} (independent) must be filled, got {value!r}")
+
+        # B was never called; A, C and D were attempted once per row.
+        self.assertFalse(any("TASK_B" in p for p in fake.prompts),
+                         "a fall-through column must not be called at all")
+        for task in ("TASK_A", "TASK_C", "TASK_D"):
+            self.assertEqual(sum(task in p for p in fake.prompts), 2,
+                             f"{task} must be attempted once per row")
+
+        # A failed and B was skipped as its dependent — 2 rows each.
+        self.assertEqual(ps.get("failed_cells", 0), 4)
+
+    def test_explicit_independent_column_still_filled(self):
+        """The other half of the ruling, pinned separately: a column with
+        explicit InputColumns (or none) whose condition does not name a failed
+        column is independent and is filled even when an earlier column
+        failed."""
+        csv_path = self.write_source_csv(n_rows=1)
+        config_path, defs = self.write_config_csv([
+            {"OutputColumn": "A", "PromptTemplate": "TASK_A: classify {name}",
+             "ConditionField": "", "ConditionOp": "==", "ConditionValue": "",
+             "DefaultValue": "", "InputColumns": ""},
+            # B names only 'qty' as input context and conditions on the source
+            # column — neither names the failed A, so B is independent.
+            {"OutputColumn": "B", "PromptTemplate": "TASK_B: judge {qty}",
+             "ConditionField": "name", "ConditionOp": "is_not_empty",
+             "ConditionValue": "", "DefaultValue": "", "InputColumns": "qty"},
+        ])
+        fake = _FakeClient(_fail_when("TASK_A"))
+        with mock.patch.object(utils, "get_llm_client", return_value=(fake, "test-model")):
+            ps = self.run_tagger(csv_path, config_path, defs, input_columns=["name"])
+
+        df = pd.read_csv(self.tagged_path_for(csv_path))
+        self.assertTrue(pd.isna(df["A"].iloc[0]) or str(df["A"].iloc[0]).strip() == "",
+                        "A (the failed column) stays empty")
+        self.assertEqual(str(df["B"].iloc[0]).strip(), "YES",
+                         "B (explicit columns, condition does not name A) is filled")
+        self.assertTrue(any("TASK_B" in p for p in fake.prompts),
+                        "an independent column must be called")
+
+
 if __name__ == "__main__":
     unittest.main()

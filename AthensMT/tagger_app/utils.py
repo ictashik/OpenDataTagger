@@ -2356,22 +2356,32 @@ def retrieve_reference_chunks(project_id, query_text, top_k=3):
 def _failed_dependency(definition, failed_cols):
     """T01: name of the failed cell this definition depends on ('' when none).
 
-    A later column in a row depends on an earlier failed one in exactly two
-    ways: as its condition field, or as explicitly selected input context
-    (InputColumns). A dependent cell must stay empty — it must never receive
-    the condition's default value, which would present a fabricated answer as
-    real data."""
+    Review ruling on the dependency semantics: a column with no InputColumns
+    receives the earlier answers in its prompt (render_tag_prompt's
+    full-context fall-through), so it depends on ANY earlier failed column of
+    the row and stays empty — it must never receive the condition's default
+    value, which would present a fabricated answer as real data. Independent
+    means: no context (NO_CONTEXT_COLUMNS), or explicit InputColumns and a
+    condition that do not name a failed column."""
     if not failed_cols:
         return ''
     cond_field = (definition.get('ConditionField') or '').strip()
     if cond_field in failed_cols:
         return cond_field
     tag_input_str = (definition.get('InputColumns') or '').strip()
-    if tag_input_str and tag_input_str != NO_CONTEXT_COLUMNS:
-        wanted = {c.strip() for c in tag_input_str.split(',') if c.strip()}
-        hit = failed_cols & wanted
-        if hit:
-            return sorted(hit)[0]
+    if not tag_input_str:
+        # Unset InputColumns: the prompt falls through to the full context,
+        # which includes every earlier generated column — any failed one
+        # poisons it, so the cell stays empty.
+        return sorted(failed_cols)[0]
+    if tag_input_str == NO_CONTEXT_COLUMNS:
+        # Explicitly zero context: nothing of the failed columns reaches the
+        # prompt, unless the condition field names one (checked above).
+        return ''
+    wanted = {c.strip() for c in tag_input_str.split(',') if c.strip()}
+    hit = failed_cols & wanted
+    if hit:
+        return sorted(hit)[0]
     return ''
 
 
@@ -2696,11 +2706,13 @@ def row_by_row_tagger(session_key, csv_path, config_path, input_columns,
                 image_url = ''
                 image_urls = []
                 image_meta = None
-                # T01: a cell that failed earlier in this row poisons every
-                # later column consuming it (as condition field or as explicitly
-                # selected input context). Such a cell stays EMPTY — it must
-                # never receive the condition's default value, which would pass
-                # a fabricated answer off as real data. Text mode only.
+                # T01 (review ruling): a cell that failed earlier in this row
+                # poisons every later column that depends on it — as condition
+                # field, as explicitly selected input context, or (for a column
+                # with no InputColumns) via the full-context fall-through. Such
+                # a cell stays EMPTY — it must never receive the condition's
+                # default value, which would pass a fabricated answer off as
+                # real data. Text mode only.
                 dep_of = '' if mode == 'image' else _failed_dependency(definition, failed_cols)
                 if dep_of:
                     best_answer = ''
