@@ -98,6 +98,13 @@ def current_dataset(conn: sqlite3.Connection, project_id: str) -> Dataset | None
     return _row_to_dataset(row) if row is not None else None
 
 
+def make_current(conn: sqlite3.Connection, dataset_id: str) -> None:
+    """Make an earlier dataset the project's newest again, when the same data is
+    submitted once more. Runs keep pointing at the dataset they started on."""
+    with write(conn):
+        conn.execute("UPDATE datasets SET created_at = ? WHERE id = ?", (now(), dataset_id))
+
+
 def list_datasets(conn: sqlite3.Connection, project_id: str) -> list[Dataset]:
     rows = conn.execute(
         f"{_SELECT} WHERE project_id = ? ORDER BY created_at, rowid", (project_id,)
