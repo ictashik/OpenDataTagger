@@ -20,6 +20,7 @@ from .utils import (
     PAUSE_FLAGS,
     CANCEL_FLAGS,
     row_by_row_tagger,
+    claim_run,
     infer_resume_row,
     load_config_file,
     save_config_file,
@@ -676,6 +677,11 @@ def tagging_view(request):
     start_row = infer_resume_row(csv_path, config_data) if project_id else 0
 
     session_key = str(uuid.uuid4())
+    live_key = claim_run(session_key, project_id)
+    if live_key:
+        # Started from another tab or browser: watch that run instead.
+        request.session['tagging_session_key'] = live_key
+        return render(request, 'tagging.html', context)
     request.session['tagging_session_key'] = session_key
 
     t = threading.Thread(
@@ -1132,41 +1138,17 @@ def retry_failed_view(request):
                       'Columns and save the column layout again.'),
         }, status=400)
 
-    # Review finding 3: refuse while ANY live run belongs to this project —
-    # matched by project_id across PROGRESS_STATUS, not by this browser's
-    # session key (a run started from another session/tab must block too;
-    # the reviewer saw a retry pressed mid-run double the model calls).
-    # "Live" = not finished, not cancelled, and not an 'error:' status.
-    project_id = request.session.get('project_id')
-    live_run = next(
-        (ps for ps in PROGRESS_STATUS.values()
-         if ps.get('project_id') == project_id
-         and str(ps.get('status', '')) not in ('finished', 'cancelled')
-         and not str(ps.get('status', '')).startswith('error')),
-        None,
-    )
-    if live_run is not None:
+    # Refuse while ANY live run belongs to this project, whichever browser
+    # started it. claim_run also registers the new run before its thread
+    # exists, so polling never sees the status of the run being retried.
+    session_key = str(uuid.uuid4())
+    if claim_run(session_key, request.session.get('project_id')):
         return JsonResponse({
             'success': False,
             'error': ('A run is already in progress for this project — wait for it '
                       'to finish (or stop it) before retrying failed cells.'),
         }, status=409)
-
-    session_key = request.session.get('tagging_session_key') or str(uuid.uuid4())
     request.session['tagging_session_key'] = session_key
-
-    # Replace any previous run state for this session synchronously — otherwise
-    # the progress endpoint (and anything polling it) would briefly keep showing
-    # the finished/error status of the run being retried, before the thread
-    # below gets to overwrite it.
-    PROGRESS_STATUS[session_key] = {
-        'done': 0, 'total': 0, 'status': 'running', 'tagged_file': '',
-        'start_time': time.time(), 'last_update': time.time(),
-        'live_logs': [], 'column_stats': {},
-        'project_id': request.session.get('project_id'),
-        'prompt_tokens': 0, 'completion_tokens': 0, 'llm_time_sec': 0.0,
-        'failed_cells': 0,
-    }
 
     t = threading.Thread(
         target=row_by_row_tagger,

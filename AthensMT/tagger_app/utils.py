@@ -38,6 +38,54 @@ PAUSE_FLAGS = {}     # session_key -> bool  (True = paused)
 PROGRESS_STATUS = {} # session_key -> dict
 CANCEL_FLAGS = {}    # session_key -> bool  (True = stop ASAP, e.g. project was deleted)
 
+_run_claim_lock = threading.Lock()
+
+
+def new_run_progress(project_id, done=0, total=0):
+    """The PROGRESS_STATUS entry of a run that has just started."""
+    return {
+        "done":        done,
+        "total":       total,
+        "status":      "running",
+        "tagged_file": "",
+        "start_time":  time.time(),
+        "last_update": time.time(),
+        "live_logs":   [],
+        # Cumulative {out_col: {value: count}} across the whole run (not
+        # capped like live_logs) — lets the progress endpoint report a
+        # live categorical breakdown for low-cardinality output columns
+        # (YES/NO, 0/1, A/B/C…) while a run is still in flight.
+        "column_stats": {},
+        "project_id":  project_id,
+        "prompt_tokens":     0,
+        "completion_tokens": 0,
+        "llm_time_sec":      0.0,
+        # T01: cells left empty because their LLM call failed (or because
+        # they depend on a failed cell) — surfaced by the progress
+        # endpoint and the tagging page's "Done, N cells failed".
+        "failed_cells": 0,
+    }
+
+
+def claim_run(session_key, project_id):
+    """Reserve the project for a run that is about to start.
+
+    Returns the session key of the run still working on this project, from
+    any browser, and reserves nothing. Otherwise registers `session_key`
+    before its thread exists, so a second request cannot slip in between,
+    and returns None."""
+    with _run_claim_lock:
+        if project_id:
+            for key, ps in list(PROGRESS_STATUS.items()):
+                status = str(ps.get('status', ''))
+                if (ps.get('project_id') == project_id
+                        and status not in ('finished', 'cancelled')
+                        and not status.startswith('error')):
+                    return key
+        PROGRESS_STATUS[session_key] = new_run_progress(project_id)
+    return None
+
+
 # Sentinel stored in a tag's InputColumns when the user explicitly picks zero
 # context columns (the "None" chip-picker button) — distinct from '' (unset),
 # which means "no override, fall through to the globally-selected columns".
