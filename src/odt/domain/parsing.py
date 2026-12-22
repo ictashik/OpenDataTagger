@@ -1,0 +1,114 @@
+"""Parsing and canonicalisation of model answers (DESIGN §7).
+
+The model replies with JSON that must validate against the column's schema;
+anything else — malformed or truncated JSON, a wrong enum value, an
+out-of-range number — or ``finish_reason == "length"`` is outcome INVALID and
+never produces a stored value (invariant I1: a failure is never stored as a
+value). Reasoning text travels in the provider's thinking channel and is
+never part of the answer.
+
+Models pad JSON with whitespace and often wrap it in Markdown code fences;
+both are tolerated before parsing.
+"""
+
+import json
+import math
+from dataclasses import dataclass
+from typing import Any
+
+import jsonschema
+
+from odt.contracts import AnswerType, ColumnSpec, CompletionResult, Outcome
+from odt.domain.schema import build_schema
+
+# The same truncation the provider layer applies to error messages.
+ERROR_LIMIT = 500
+
+
+@dataclass(frozen=True)
+class ParsedAnswer:
+    """One parsed completion.
+
+    ``outcome`` is what the engine records for the attempt (OK or INVALID).
+    On any failure ``value`` and ``explanation`` are None: a failure is never
+    stored as a value (I1).
+    """
+
+    outcome: Outcome
+    value: str | None
+    explanation: str | None
+    error: str
+
+
+def _invalid(error: str) -> ParsedAnswer:
+    return ParsedAnswer(
+        outcome=Outcome.INVALID, value=None, explanation=None, error=error[:ERROR_LIMIT]
+    )
+
+
+def _reject_constant(name: str) -> Any:
+    """``json.loads`` hook: NaN/Infinity literals are never accepted."""
+    raise ValueError(f"non-finite JSON constant {name} is not accepted")
+
+
+def _strip_fences(text: str) -> str:
+    """Strip surrounding whitespace and one Markdown code fence.
+
+    A leading ```` ``` ```` line (with an optional language tag) and a trailing
+    ```` ``` ```` line are removed; nothing else is interpreted, so prose
+    around the JSON stays and makes the parse fail (outcome invalid).
+    """
+    stripped = text.strip()
+    if not stripped.startswith("```"):
+        return stripped
+    newline = stripped.find("\n")
+    if newline != -1:
+        stripped = stripped[newline + 1 :]
+    else:
+        stripped = stripped[3:]
+    stripped = stripped.strip()
+    if stripped.endswith("```"):
+        stripped = stripped[: -len("```")].strip()
+    return stripped
+
+
+def parse_completion(result: CompletionResult, spec: ColumnSpec) -> ParsedAnswer:
+    """Parse one completion against the column's schema (DESIGN §7).
+
+    Accepts whitespace-padded and fenced JSON. The answer is canonicalised
+    per type: ``bool``/``category``/``text`` store the string as validated;
+    ``number`` stores its shortest decimal form after the ``min``/``max``
+    check; ``json`` stores compact JSON.
+    """
+    if result.finish_reason == "length":
+        return _invalid("finish_reason is length")
+    try:
+        data: Any = json.loads(_strip_fences(result.text), parse_constant=_reject_constant)
+    except ValueError as exc:
+        return _invalid(f"invalid JSON: {exc}")
+    try:
+        jsonschema.validate(instance=data, schema=build_schema(spec))
+    except jsonschema.ValidationError as exc:
+        return _invalid(f"schema mismatch: {exc.message}")
+
+    answer: Any = data["answer"]
+    explanation: str | None = data["explanation"] if spec.explain else None
+
+    if spec.type is AnswerType.NUMBER:
+        number = float(answer)
+        if not math.isfinite(number):
+            return _invalid("number is not finite")
+        if spec.minimum is not None and number < spec.minimum:
+            return _invalid(f"number {number!r} is below the minimum {spec.minimum!r}")
+        if spec.maximum is not None and number > spec.maximum:
+            return _invalid(f"number {number!r} is above the maximum {spec.maximum!r}")
+        value: str = repr(number)
+    elif spec.type is AnswerType.JSON:
+        try:
+            value = json.dumps(answer, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        except ValueError as exc:
+            return _invalid(f"answer is not finite JSON: {exc}")
+    else:
+        # bool, category and text answers are strings the schema has checked.
+        value = str(answer)
+    return ParsedAnswer(outcome=Outcome.OK, value=value, explanation=explanation, error="")
