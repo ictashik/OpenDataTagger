@@ -4,7 +4,7 @@ import { Page } from "@/components/page";
 export default function ModelsPage() {
   return (
     <Page title="Models">
-      <NotBuilt task="T25">Which models your machines can serve.</NotBuilt>
+      <NotBuilt task="T47">Which models your machines can serve.</NotBuilt>
     </Page>
   );
 }
