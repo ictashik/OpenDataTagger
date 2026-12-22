@@ -148,9 +148,11 @@ class SettingsHardeningTests(_IsolatedRegistryMixin, TestCase):
     safe defaults, and media downloads work with DEBUG off."""
 
     def test_defaults_are_safe(self):
-        # DEBUG defaults to off unless the operator sets ODT_DEBUG=1.
-        if 'ODT_DEBUG' not in os.environ:
-            self.assertFalse(settings.DEBUG)
+        # DEBUG defaults to off unless the operator sets ODT_DEBUG=1 —
+        # covered by test_debug_default_is_off_unless_odt_debug_set,
+        # which probes a real interpreter: this process always runs with
+        # DEBUG=False under the test runner, so an in-process check here
+        # could never fail (review finding 5).
         # The old committed key was a 'django-insecure-…' literal (issue
         # #3); the key must come from ODT_SECRET_KEY or the generated
         # AthensMT/.secret_key file, never be that insecure placeholder.
@@ -235,3 +237,32 @@ class SettingsHardeningTests(_IsolatedRegistryMixin, TestCase):
                         'django.request has no console handler — 500 '
                         'tracebacks would be dropped with DEBUG off')
         self.assertTrue(logger.isEnabledFor(logging.ERROR))
+
+    def _debug_in_subprocess(self, extra_env):
+        """Import AthensMT.settings in a fresh interpreter and return its
+        DEBUG value. The subprocess environment drops every ODT_* variable
+        the parent process might carry, so the probe sees exactly the
+        environment this test builds — no leakage from the test runner."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith('ODT_')}
+        env.update(extra_env)
+        code = (
+            "import os\n"
+            "os.environ['DJANGO_SETTINGS_MODULE'] = 'AthensMT.settings'\n"
+            "from django.conf import settings\n"
+            "print(settings.DEBUG)\n"
+        )
+        project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        proc = subprocess.run([sys.executable, '-c', code], env=env,
+                              cwd=project_dir, capture_output=True,
+                              text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout.strip()
+
+    def test_debug_default_is_off_unless_odt_debug_set(self):
+        # Review finding 5 (nit): the old in-process assertion ("if
+        # ODT_DEBUG not in os.environ: assertFalse(settings.DEBUG)") could
+        # never fail under the test runner, which forces DEBUG=False.
+        # Probe a real interpreter instead: ODT_DEBUG unset -> DEBUG off,
+        # ODT_DEBUG=1 -> DEBUG on.
+        self.assertEqual(self._debug_in_subprocess({}), 'False')
+        self.assertEqual(self._debug_in_subprocess({'ODT_DEBUG': '1'}), 'True')
