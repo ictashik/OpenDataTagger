@@ -9,7 +9,10 @@
 
     user:
     Record:
-      <column>: <value>          (inputs in file order, then outputs by position)
+      <column>: <value>          (one line each, only the columns in the
+                                  cell's resolved context — inputs in file
+                                  order, then outputs by position; the block
+                                  is left out when the context is empty)
 
     [Context from '<condition column>':   (only with condition.send_context)
       Prompt: …
@@ -65,11 +68,15 @@ def build_messages(
     ``record`` is the row's values in display order: input columns in file
     order, then the outputs generated so far by position. ``context`` is the
     cell's resolved context: only its names substitute ``{Column}``
-    placeholders in the task prompt; every other brace stays as written.
+    placeholders in the task prompt, and only its columns appear in the
+    ``Record:`` block (the v1 behaviour); the block is left out when the
+    resolved context is empty. Every other brace stays as written.
     """
     rendered_prompt = render_prompt(spec.prompt, context)
-    record_block = "\n".join(["Record:", *(f"  {name}: {value}" for name, value in record)])
-    blocks = [record_block]
+    record_lines = [f"  {name}: {value}" for name, value in record if name in context]
+    blocks: list[str] = []
+    if record_lines:
+        blocks.append("\n".join(["Record:", *record_lines]))
     if condition is not None and spec.condition is not None and spec.condition.send_context:
         condition_prompt = render_prompt(condition.prompt, context)
         blocks.append(
