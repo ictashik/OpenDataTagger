@@ -552,10 +552,15 @@ function poll() {
                 'Elapsed ' + formatDuration(data.elapsed) +
                 (data.status === 'finished' ? '' : ' / Remaining ~' + formatDuration(data.remaining));
 
-            var terminal = (data.status === 'finished' || data.status === 'cancelled');
+            var statusText = String(data.status || '');
+            var isError = statusText.indexOf('error') === 0;
+            var failedCells = data.failed_cells || 0;
+            // T01: a status beginning 'error' is final (five failed calls in a
+            // row stopped the run) — polling it forever helps nobody.
+            var terminal = (statusText === 'finished' || statusText === 'cancelled' || isError);
 
             // Show pause/stop buttons once we know we're running
-            if (!terminal && data.status !== 'stopping') {
+            if (!terminal && statusText !== 'stopping') {
                 document.getElementById('pause-btn').classList.remove('hidden');
                 document.getElementById('stop-btn').classList.remove('hidden');
             }
@@ -580,11 +585,30 @@ function poll() {
 
             if (!isImageMode) renderLiveAnalytics(data.live_analytics);
 
-            if (data.status === 'finished') {
+            if (statusText === 'finished' && failedCells > 0) {
+                // T01: the run finished but some cells failed — say so instead
+                // of silently redirecting; the Results page has Retry failed.
+                document.getElementById('progress-label').textContent =
+                    'Done, ' + failedCells + ' cell' + (failedCells === 1 ? '' : 's') + ' failed';
+                document.getElementById('pause-btn').classList.add('hidden');
+                document.getElementById('stop-btn').classList.add('hidden');
+                document.getElementById('results-link').classList.remove('hidden');
+            } else if (statusText === 'finished') {
                 document.getElementById('progress-label').textContent = 'Done! Redirecting…';
                 document.getElementById('pause-btn').classList.add('hidden');
                 document.getElementById('stop-btn').classList.add('hidden');
                 setTimeout(function() { window.location.href = "{% url 'results' %}"; }, 800);
+            } else if (isError) {
+                // T01: the run stopped because the model server is not
+                // answering — final, stop polling. Failed cells stay empty and
+                // can be retried from the Results page.
+                document.getElementById('progress-label').textContent = statusText;
+                document.getElementById('pause-btn').classList.add('hidden');
+                document.getElementById('stop-btn').classList.add('hidden');
+                document.getElementById('stop-status').classList.add('hidden');
+                document.getElementById('progress-bar').classList.remove('progress-shimmer', 'bg-blue-500');
+                document.getElementById('progress-bar').classList.add('bg-red-500');
+                if (done > 0) document.getElementById('results-link').classList.remove('hidden');
             } else if (data.status === 'cancelled') {
                 document.getElementById('progress-label').textContent =
                     'Stopped — ' + done + ' of ' + total + ' row(s) completed.';

@@ -43,6 +43,7 @@ urlpatterns = [
     path(f'{BASE_URL}/results/review/',            views.set_review_view,             name='set_review'),
     path(f'{BASE_URL}/results/bulk-retry/',        views.bulk_retry_view,             name='bulk_retry'),
     path(f'{BASE_URL}/results/bulk-retry/status/', views.bulk_retry_status_view,      name='bulk_retry_status'),
+    path(f'{BASE_URL}/results/retry-failed/',      views.retry_failed_view,           name='retry_failed'),
     path(f'{BASE_URL}/gallery/',                          views.gallery_view,               name='gallery_all'),
     path(f'{BASE_URL}/gallery/retry/',                    views.gallery_retry_view,         name='gallery_retry'),
     path(f'{BASE_URL}/gallery/retry/status/',             views.gallery_retry_status_view,  name='gallery_retry_status'),
