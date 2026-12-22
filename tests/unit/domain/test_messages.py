@@ -28,6 +28,9 @@ EXPECTED_SYSTEM = (
 
 
 def test_golden_messages_without_condition_block() -> None:
+    # Review finding 1: Record: lists only the columns in the cell's resolved
+    # context — 'source' is in the record but not in the context, so it is
+    # not sent (v1 sends only the context columns).
     messages = build_messages(
         _spec(),
         record=(("question", "What a fine day"), ("source", "synthetic")),
@@ -41,7 +44,6 @@ def test_golden_messages_without_condition_block() -> None:
             "content": (
                 "Record:\n"
                 "  question: What a fine day\n"
-                "  source: synthetic\n"
                 "\n"
                 "Task: Classify the tone of: What a fine day"
             ),
@@ -85,16 +87,41 @@ def test_golden_messages_with_condition_block() -> None:
 def test_condition_block_is_dropped_when_send_context_is_off() -> None:
     spec = _spec(condition=Condition(field="tone", op="==", value="positive", send_context=False))
     condition = ConditionContext(column="tone", prompt="p", answer="positive", explanation="e")
+    # An empty context means no Record: block at all (review finding 1).
     messages = build_messages(spec, record=(("question", "q"),), context={}, condition=condition)
-    assert (
-        messages[1]["content"] == "Record:\n  question: q\n\nTask: Classify the tone of: {question}"
-    )
+    assert messages[1]["content"] == "Task: Classify the tone of: {question}"
 
 
 def test_condition_block_is_dropped_when_the_spec_has_no_condition() -> None:
     condition = ConditionContext(column="tone", prompt="p", answer="a", explanation="e")
     messages = build_messages(_spec(), record=(), context={}, condition=condition)
-    assert messages[1]["content"] == "Record:\n\nTask: Classify the tone of: {question}"
+    assert messages[1]["content"] == "Task: Classify the tone of: {question}"
+
+
+def test_record_block_lists_only_the_resolved_context_columns() -> None:
+    # Review finding 1: with a project context of ['note'], columns such as
+    # 'patient_name' and 'phone' are not sent — only the context columns are.
+    messages = build_messages(
+        _spec(),
+        record=(("patient_name", "synthetic"), ("phone", "0000000"), ("note", "keep")),
+        context={"note": "keep"},
+    )
+    assert messages[1]["content"] == (
+        "Record:\n  note: keep\n\nTask: Classify the tone of: {question}"
+    )
+
+
+def test_record_block_keeps_the_design_order_of_the_resolved_columns() -> None:
+    # DESIGN §7's order: inputs in file order, then outputs by position. The
+    # record arrives in that order; filtering by the context keeps it.
+    messages = build_messages(
+        _spec(),
+        record=(("note", "n"), ("first", "f"), ("question", "q")),
+        context={"note": "n", "question": "q"},
+    )
+    assert messages[1]["content"] == (
+        "Record:\n  note: n\n  question: q\n\nTask: Classify the tone of: q"
+    )
 
 
 def test_condition_prompt_is_rendered_with_the_same_context() -> None:
@@ -126,11 +153,18 @@ def test_multi_line_rendered_prompt_keeps_its_newlines() -> None:
     )
 
 
-def test_empty_record_block_is_still_present() -> None:
+def test_record_block_is_omitted_when_the_context_is_empty() -> None:
+    # Review finding 1: the Record: block is left out when there are no
+    # resolved-context columns at all.
     messages = build_messages(_spec(), record=(), context={})
-    assert messages[1]["content"] == "Record:\n\nTask: Classify the tone of: {question}"
+    assert messages[1]["content"] == "Task: Classify the tone of: {question}"
+
+
+def test_record_block_is_omitted_when_no_record_column_is_in_the_context() -> None:
+    messages = build_messages(_spec(), record=(("question", "q"),), context={})
+    assert messages[1]["content"] == "Task: Classify the tone of: {question}"
 
 
 def test_empty_value_renders_as_an_empty_string() -> None:
-    messages = build_messages(_spec(), record=(("empty", ""),), context={})
+    messages = build_messages(_spec(), record=(("empty", ""),), context={"empty": ""})
     assert messages[1]["content"] == "Record:\n  empty: \n\nTask: Classify the tone of: {question}"
