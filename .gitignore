@@ -3,3 +3,5 @@
 .run/
 *.csv
 rag_projects.json
+.secret_key
+media/
