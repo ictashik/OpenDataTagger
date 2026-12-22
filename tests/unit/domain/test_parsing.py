@@ -35,6 +35,8 @@ NUMBER_SPEC = _spec(type=AnswerType.NUMBER, minimum=0.0, maximum=10.0)
 NUMBER_ANY_SPEC = _spec(type=AnswerType.NUMBER)  # no min/max bounds
 CATEGORY_SPEC = _spec(type=AnswerType.CATEGORY, options=("alpha", "beta"))
 JSON_SPEC = _spec(type=AnswerType.JSON, json_schema=None)
+BAD_SCHEMA_SPEC = _spec(type=AnswerType.JSON, json_schema={"type": "not-a-type"})
+REF_SCHEMA_SPEC = _spec(type=AnswerType.JSON, json_schema={"$ref": "#/definitions/nope"})
 
 # --- accepted replies ------------------------------------------------------
 
@@ -194,6 +196,25 @@ def test_rejects_missing_answer() -> None:
     assert parse_completion(_result('{"explanation": "x"}'), BOOL_SPEC).outcome is Outcome.INVALID
 
 
+def test_invalid_user_json_schema_is_outcome_invalid() -> None:
+    # Review finding: an invalid user json_schema used to raise SchemaError
+    # out of parse_completion. Outcomes are data, never exceptions.
+    parsed = parse_completion(_result('{"answer": 1}'), BAD_SCHEMA_SPEC)
+    assert parsed.outcome is Outcome.INVALID
+    assert parsed.value is None
+    assert parsed.explanation is None
+    assert parsed.error
+
+
+def test_unresolvable_ref_in_user_json_schema_is_outcome_invalid() -> None:
+    # The same rule for a schema whose $ref points nowhere.
+    parsed = parse_completion(_result('{"answer": 1}'), REF_SCHEMA_SPEC)
+    assert parsed.outcome is Outcome.INVALID
+    assert parsed.value is None
+    assert parsed.explanation is None
+    assert parsed.error
+
+
 def test_rejects_extra_property() -> None:
     parsed = parse_completion(_result('{"answer": "yes", "extra": 1}'), BOOL_SPEC)
     assert parsed.outcome is Outcome.INVALID
@@ -269,6 +290,8 @@ def test_finish_reason_length_is_invalid_even_with_valid_json() -> None:
         (NUMBER_SPEC, '{"answer": 1' + "0" * 399 + "}"),
         (CATEGORY_SPEC, '{"answer": "gamma"}'),
         (JSON_SPEC, '{"answer": {"v": 1e400}}'),
+        (BAD_SCHEMA_SPEC, '{"answer": 1}'),
+        (REF_SCHEMA_SPEC, '{"answer": 1}'),
     ],
 )
 def test_i1_a_failure_is_never_stored_as_a_value(spec: ColumnSpec, text: str) -> None:
