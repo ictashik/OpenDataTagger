@@ -4,10 +4,18 @@ Private to ``odt.providers``. Both providers build on these helpers so that an
 ollama host and a router host map failures to outcomes identically:
 
 - connection refused, reset or DNS failure → ``unreachable``
-- no reply within ``timeout_s``            → ``timeout``
-- HTTP 503 with a §9 code                  → that outcome code
-- other 4xx                                 → ``bad_request``
-- other 5xx                                 → ``server_error``
+- connect timeout                          → ``unreachable``: §10 leaves
+  ``tries`` unchanged for unreachable, and a sleeping machine must not cost
+  the cell a try each time. The connect timeout is therefore short and
+  separate from ``timeout_s`` (the reply deadline).
+- no reply within ``timeout_s``              → ``timeout``
+- HTTP 503 with a §9 code                    → that outcome code
+- other 4xx                                   → ``bad_request``
+- other 5xx                                   → ``server_error``
+
+No httpx failure escapes as a raw exception: every one becomes a
+ProviderError. A disconnect (the server reads the request, then closes, as a
+killed Ollama does) is ``unreachable``.
 
 Every ProviderError message built here is truncated to 500 characters.
 """
@@ -27,6 +35,12 @@ MESSAGE_LIMIT = 500
 #: DESIGN §8 discovery default. The design is silent on a probe timeout; 10 s is
 #: short enough that a health probe (every 10 s, DESIGN §10) never piles up.
 PROBE_TIMEOUT_S = 10.0
+
+#: The connect timeout, separate from ``timeout_s`` (the reply deadline): a few
+#: seconds is enough to reach a machine on the LAN or loopback, and short
+#: enough that a sleeping machine is called unreachable quickly (§10: tries
+#: unchanged, machine unhealthy until a probe succeeds).
+CONNECT_TIMEOUT_S = 5.0
 
 # DESIGN §9: an HTTP 503 body carries one of these codes in error.code.
 _STATUS_CODES: dict[str, Outcome] = {
@@ -75,6 +89,17 @@ def _error_code(body_text: str) -> str | None:
     return None
 
 
+def client_timeout(total_s: float, connect_s: float) -> httpx.Timeout:
+    """The httpx.Timeout for one request: total for the reply, connect separate.
+
+    ``total_s`` is ``timeout_s`` — the reply deadline of DESIGN §8. The connect
+    timeout is its own short knob: a machine that does not answer at the TCP
+    level must map to ``unreachable`` (tries unchanged, §10), never to
+    ``timeout`` (which would cost the cell a try each time).
+    """
+    return httpx.Timeout(total_s, connect=connect_s)
+
+
 async def send(
     client: httpx.AsyncClient,
     method: str,
@@ -85,16 +110,26 @@ async def send(
 ) -> httpx.Response:
     """Send one request; raise ProviderError mapped exactly per DESIGN §8.
 
-    Returns the response only when the status is 2xx. Transport failures map as
-    follows: httpx timeouts → ``timeout``; connection refused, reset or DNS
-    failure (httpx.NetworkError) → ``unreachable``. Any other httpx exception
-    (bad URL, protocol violation) is a client-side bug and propagates.
+    Returns the response only when the status is 2xx. No httpx failure escapes:
+    a connect timeout and every other transport failure (connection refused,
+    reset, DNS failure, a disconnect such as RemoteProtocolError, a bad or
+    scheme-less URL such as UnsupportedProtocol, proxy trouble) become
+    ``unreachable``; the read/write/pool timeout becomes ``timeout``.
     """
     try:
         return await client.request(method, url, json=json_body, headers=headers)
+    except httpx.ConnectTimeout as exc:
+        # §10: unreachable leaves tries unchanged; a connect timeout means the
+        # machine was not reached at all, so it must not cost the cell a try.
+        raise ProviderError(
+            Outcome.UNREACHABLE, truncate(f"unreachable: connect timeout: {_describe(exc)}")
+        ) from exc
     except httpx.TimeoutException as exc:
         raise ProviderError(Outcome.TIMEOUT, truncate(f"timeout: {_describe(exc)}")) from exc
-    except httpx.NetworkError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        # Every other httpx failure: a disconnect (the server read the request
+        # and closed, as a killed Ollama does), a bad URL, a proxy failure.
+        # None of them reached a server that could answer: unreachable.
         raise ProviderError(
             Outcome.UNREACHABLE, truncate(f"unreachable: {_describe(exc)}")
         ) from exc

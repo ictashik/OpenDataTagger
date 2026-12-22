@@ -2,14 +2,15 @@
 data only; the fake server is the only "machine".
 """
 
+import asyncio
 from typing import Any
 
 import httpx
 import pytest
 
-from odt.contracts import Outcome, ProviderError, Think
+from odt.contracts import CompletionRequest, Outcome, ProviderError, Think
 from odt.providers.router import RouterProvider
-from odt.testing.fake_server import FakeBackend, FakeServer
+from odt.testing.fake_server import FakeBackend, FakeServer, serve
 
 BASE_URL = "http://odt-fake"  # synthetic name; ASGITransport never resolves it
 
@@ -105,6 +106,40 @@ async def test_default_provenance_names_the_first_up_backend(make_request: Any) 
     assert result.model == "fake-model-a"
 
 
+def test_row_data_does_not_go_through_a_proxy_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Review round 2: a proxy variable in the environment must not route row
+    # data through the proxy — the providers set trust_env=False. The provider
+    # talks to the real (loopback) server directly; the proxy hears nothing.
+    proxy = FakeServer(mode="router")
+    with serve(proxy) as proxy_url:
+        with serve(FakeServer(mode="router")) as direct_url:
+            # the environment's own NO_PROXY must not excuse the loopback host
+            monkeypatch.delenv("no_proxy", raising=False)
+            monkeypatch.delenv("NO_PROXY", raising=False)
+            monkeypatch.setenv("http_proxy", proxy_url)
+            monkeypatch.setenv("HTTP_PROXY", proxy_url)
+            provider = RouterProvider(direct_url)
+
+            result = asyncio.run(provider.complete(_request()))
+
+    assert result.text == '{"ok": true}'  # the fake server's default answer
+    assert proxy.requests == []  # nothing travelled through the proxy
+
+
+def _request() -> CompletionRequest:
+    return CompletionRequest(
+        model="fake-model",
+        messages=({"role": "user", "content": "hello"},),
+        schema={"type": "object"},
+        think=Think.OFF,
+        max_tokens=1024,
+        temperature=0.0,
+        timeout_s=5.0,
+    )
+
+
 # --- provenance is mandatory: an answer of unknown origin is not accepted -------
 
 
@@ -128,3 +163,27 @@ async def test_reply_without_provenance_headers_raises_server_error(
     # the error names exactly the headers that were missing
     assert ("X-Router-Backend" in message) is omit_backend
     assert ("X-Router-Model" in message) is omit_model
+
+
+@pytest.mark.parametrize(
+    ("empty_backend", "empty_model"),
+    [(True, False), (False, True), (True, True)],
+)
+async def test_reply_with_an_empty_provenance_header_is_no_provenance(
+    make_request: Any, empty_backend: bool, empty_model: bool
+) -> None:
+    # Review round 2, finding 3: an empty header value is no provenance at
+    # all — I3 must not credit the answer to machine ''. Empty is missing.
+    server = FakeServer(mode="router")
+    server.force_backend = "" if empty_backend else "alpha"
+    server.force_model = "" if empty_model else "fake-model-a"
+    provider = _provider(server)
+
+    with pytest.raises(ProviderError) as excinfo:
+        await provider.complete(make_request())
+
+    assert excinfo.value.outcome is Outcome.SERVER_ERROR
+    message = str(excinfo.value)
+    # the error names exactly the headers that were empty
+    assert ("X-Router-Backend" in message) is empty_backend
+    assert ("X-Router-Model" in message) is empty_model

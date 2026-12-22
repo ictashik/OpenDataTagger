@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 import pytest
 
-from odt.contracts import Outcome
+from odt.contracts import Outcome, ProviderError
 from odt.providers.ollama import OllamaProvider
 from odt.providers.router import DisallowedBackendError, RouterProvider
 from odt.testing.fake_server import FakeServer
@@ -101,6 +101,33 @@ async def test_i4_reply_without_an_allow_list_is_not_machine_checked(make_reques
     result = await provider.complete(make_request(allow_machines=None))
 
     assert result.served_by == "ghost"
+
+
+async def test_i4_empty_allow_list_is_refused_before_sending(make_request: Any) -> None:
+    # Review round 2, finding 4 (I4): allow_machines=() means no machine is
+    # allowed. Row data must not travel at all — not with an empty
+    # X-Fleet-Allow for the fleet to reject only afterwards.
+    server = FakeServer(mode="router")
+    provider = _router(server)
+
+    with pytest.raises(ProviderError) as excinfo:
+        await provider.complete(make_request(allow_machines=()))
+
+    assert excinfo.value.outcome is Outcome.NO_ELIGIBLE_MACHINE
+    assert server.requests == []  # refused before anything was sent
+
+
+async def test_i4_empty_allow_models_is_refused_before_sending(make_request: Any) -> None:
+    # The same refusal for the model list: allow_models=() allows no model to
+    # answer, so no row data is sent.
+    server = FakeServer(mode="router")
+    provider = _router(server)
+
+    with pytest.raises(ProviderError) as excinfo:
+        await provider.complete(make_request(allow_models=()))
+
+    assert excinfo.value.outcome is Outcome.NO_ELIGIBLE_MACHINE
+    assert server.requests == []  # refused before anything was sent
 
 
 # --- I8: a router host is only ever called on /batch/v1/… -----------------------

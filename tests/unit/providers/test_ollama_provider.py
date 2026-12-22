@@ -2,6 +2,7 @@
 discovery. Synthetic data only; the fake server is the only "machine".
 """
 
+import asyncio
 import socket
 from typing import Any
 
@@ -10,7 +11,7 @@ import pytest
 
 from odt.contracts import MachineInfo, Outcome, ProviderError, Think
 from odt.providers.ollama import OllamaProvider
-from odt.testing.fake_server import FakeServer
+from odt.testing.fake_server import FakeServer, serve
 
 BASE_URL = "http://odt-fake"  # synthetic name; ASGITransport never resolves it
 
@@ -91,6 +92,43 @@ def _closed_loopback_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+def test_probe_survives_one_model_failing_api_show() -> None:
+    # Review round 2: one model failing /api/show must not fail the whole
+    # probe. fail_nth=3 fails the third request — the first /api/show (the
+    # version and tags discovery requests come first).
+    server = FakeServer(mode="ollama")
+    server.model_tags = ["tag-a", "tag-b"]
+    server.fail_nth = 3
+    server.fail_status = 500
+    provider = _provider(server)
+
+    machines = asyncio.run(provider.probe())  # must not raise
+
+    assert machines[0].models == ("tag-a", "tag-b")  # the tag survives
+    assert machines[0].context_length == 4096  # from the model that answered
+
+
+def test_row_data_does_not_go_through_a_proxy_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, make_request: Any
+) -> None:
+    # Review round 2: a proxy variable in the environment must not route row
+    # data through the proxy — the providers set trust_env=False.
+    proxy = FakeServer(mode="ollama")
+    with serve(proxy) as proxy_url:
+        with serve(FakeServer(mode="ollama")) as direct_url:
+            # the environment's own NO_PROXY must not excuse the loopback host
+            monkeypatch.delenv("no_proxy", raising=False)
+            monkeypatch.delenv("NO_PROXY", raising=False)
+            monkeypatch.setenv("http_proxy", proxy_url)
+            monkeypatch.setenv("HTTP_PROXY", proxy_url)
+            provider = OllamaProvider(direct_url, host_name="gpu-one")
+
+            result = asyncio.run(provider.complete(make_request()))
+
+    assert result.text == '{"ok": true}'  # the fake server's default answer
+    assert proxy.requests == []  # nothing travelled through the proxy
 
 
 # --- completions (§8 wire format) -------------------------------------------
