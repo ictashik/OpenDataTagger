@@ -3,3 +3,15 @@
 .run/
 *.csv
 rag_projects.json
+
+# v2
+!tests/fixtures/**/*.csv
+*.sqlite3
+.venv/
+__pycache__/
+web/node_modules/
+web/dist/
+
+# local only: never publish
+.worktrees/
+fleet_client/
