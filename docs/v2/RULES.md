@@ -28,6 +28,9 @@ git worktree add .worktrees/T11 -b task/T11 origin/v2      # M0: -b fix/T01 … 
 cd .worktrees/T11
 ```
 
+These documents live on `v2`. A worktree of `main` (M0 tasks) does not have them, and any checkout can be
+behind. Read the current copy with `git show origin/v2:docs/v2/RULES.md`.
+
 ## 3. Claim before you build
 
 ```bash
@@ -39,10 +42,12 @@ If it prints anything, the task is taken: stop and say so. Otherwise:
 ```bash
 git commit --allow-empty -m "chore: claim T11" -m "Task: T11"
 git push -u origin task/T11
-gh pr create --draft --base v2 --title "feat(db): schema and repositories" --body-file .github/pull_request_template.md
+git show origin/v2:.github/pull_request_template.md |          # main has no copy of the template
+  gh pr create --draft --base v2 --title "feat(db): schema and repositories" --body-file -      # M0: --base main
 ```
 
-If the push is rejected, another session got there first. Also check that every task you depend on is merged.
+If the push is rejected, another session got there first. Also check that every task you depend on is merged:
+`gh pr list --state merged --head task/T10` (M0: `fix/T00`). The Status column can lag behind.
 
 ## 4. Commits
 
@@ -66,10 +71,14 @@ Small commits that each make sense. PRs are squash-merged, so **the PR title fol
 9. Add a dependency without naming it and why in the PR.
 10. Force-push once a review has started, or push to another session's branch.
 11. Merge a PR, push to `main` or `v2`, or edit the Status column in PLAN.md.
+12. Run `git pull`, or `git merge` with hooks on. A clone can have a `post-merge` hook, shared by all its
+    worktrees, that **kills whatever is listening on the app's ports and starts a server from the directory
+    you merged in**. Use `git fetch`, then `git rebase`, or the merge command in §6.
 
 ## 6. Ready for review
 
-- [ ] Rebased on the latest base (after a review has started, merge the base in instead).
+- [ ] Rebased on the latest base. After a review has started, merge the base in instead, with hooks off:
+      `git -c core.hooksPath=/dev/null merge origin/v2` (M0: `origin/main`).
 - [ ] v2: `make check` passes. M0: `python manage.py test tagger_app` passes (see M0 for the baseline).
 - [ ] Every acceptance criterion of the brief is met, with the command and its output in the PR.
 - [ ] New behaviour has a test that **fails without your change**.
@@ -88,3 +97,27 @@ Do not guess at a contract.
 The reviewer comments `REVIEW: CHANGES REQUESTED` or `REVIEW: APPROVED`. Read all of it
 (`gh pr view N --comments`), push new commits, answer each finding (fixed in which commit, or why not), then
 comment `READY FOR REVIEW`. **The operator merges**, not you.
+
+## 9. Work in parallel with subagents
+
+Use subagents whenever parts of the work do not wait for each other. Parts that edit the same files are done
+one after another.
+
+**Several tasks in one session.** Only the tasks you were given, and only once everything they depend on is
+merged. Claim each one yourself (§3) and create its worktree, then start one subagent per task, all at once.
+Each task keeps its own worktree, branch and draft PR.
+
+**Inside one task.** Settle the shared names and types first, then give each subagent its own files: separate
+modules or UI components, tests for a contract DESIGN already fixes, or read-only searching. They share your
+worktree, so **only you run git** in it, and every server gets its own free port.
+
+**Tell every subagent**, because it starts knowing nothing:
+
+- the absolute path of its worktree, and which files it may edit;
+- to read AGENTS.md, this file and its brief from `origin/v2`;
+- that §5 applies to it in full, and that it must not use `git stash` (one stash is shared by all worktrees);
+- what to report back: what changed, what it ran, what failed or was left out.
+
+**You answer for the result.** Read the whole diff, run the checks yourself on the combined work, and only
+then mark the PR ready. A subagent saying the tests pass is not output you can paste.
+

@@ -56,19 +56,34 @@ M3–M5 are outlines in [M3-M5.md](plan/M3-M5.md); the reviewer expands them int
 
 ## Starting an agent session
 
-Paste this into a new session opened in the repository:
+**Open now:** T01, T05 and T07 (v1 fixes, base `main`) and T10 (v2 scaffold, base `v2`). T00 is merged.
 
-> Read AGENTS.md. Take task T__ from docs/v2/PLAN.md. Follow docs/v2/RULES.md. Open a draft pull request
-> when you claim it and mark it ready when the brief's acceptance criteria are met. Do not merge it.
+Open a new session in the repository and paste one of these.
 
-Good first set, all independent: **T00** and **T10**. After T10 merges, T11, T12, T13 and T14 are four
-separate sessions.
+**Session A, the v1 fixes:**
+
+> Run `git fetch origin`. Read AGENTS.md, docs/v2/RULES.md and docs/v2/PLAN.md from origin/v2
+> (`git show origin/v2:<path>`), because the local copy may be old. Take tasks T01, T05 and T07. Claim each,
+> then run one subagent per task in parallel, each in its own worktree and branch (RULES §9). One draft pull
+> request per task. Read each diff and run its checks yourself before marking it ready. Do not merge.
+
+**Session B, the v2 scaffold:**
+
+> Run `git fetch origin`. Read AGENTS.md, docs/v2/RULES.md and docs/v2/PLAN.md from origin/v2
+> (`git show origin/v2:<path>`), because the local copy may be old. Take task T10. Use subagents for the parts
+> that do not depend on each other (RULES §9). Open a draft pull request when you claim it and mark it ready
+> when the brief's acceptance criteria are met. Do not merge.
+
+**After T10 merges**, one session can take T11, T12, T13 and T14 together: use the Session A text with those
+numbers. The same works for any tasks in one wave.
+
+T01 and T05 both edit `urls.py`, and T05 and T07 may both edit the README. Whichever merges second brings the
+base in (RULES §6). Do not give T06 to an unattended session.
 
 ## Waiting on the operator
 
 | What | Needed for |
 |---|---|
-| Push the `v2` branch to GitHub | every task |
 | Licence decision (DESIGN D5) | M5; the README says "licence pending" until then |
 | Router batch lane (a separate private plan) | T19 through the router; not needed to build or test ODT |
 | Back up data files, then pull | T06 |
