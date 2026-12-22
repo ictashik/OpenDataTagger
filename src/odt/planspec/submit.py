@@ -1,0 +1,258 @@
+"""``apply`` (PLANSPEC §4): bring the database to what the plan says. Applying
+the same plan twice creates nothing the second time.
+
+Run creation is the engine's (T15), so it is passed in as :class:`CreateRun`.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from odt.db import repo_columns, repo_datasets, repo_projects, repo_runs
+from odt.db.connection import write
+from odt.ingest import store_table
+from odt.planspec.checks import check
+from odt.planspec.compiler import Compiled, RunRequest
+from odt.planspec.data import LoadedData, SkippedFile
+from odt.planspec.machines import MachineChoice, machine_choices, narrow, requested_ids
+from odt.planspec.problems import PlanError, Problem, fail, pointer
+
+NOTHING_ALLOWED = Problem(
+    pointer("run", "machines"),
+    "the project allows none of these machines",
+    "name a machine the project allows; only a person can widen that",
+)
+
+
+class CreateRun(Protocol):
+    """Creates and starts a run of the project's active columns over
+    ``dataset_id``; returns the run's id.
+
+    It is called inside :func:`apply`'s open write transaction: use ``conn``
+    (``odt.db.write`` joins the transaction), do not commit and do not open
+    another connection. An exception undoes everything ``apply`` did. The
+    project's ``allowed_machines`` is already what the plan narrowed it to; the
+    snapshot's machines must stay within it (I4).
+    """
+
+    def __call__(
+        self,
+        conn: sqlite3.Connection,
+        project_id: str,
+        dataset_id: str,
+        *,
+        models: tuple[str, ...],
+        sample_rows: int | None,
+        priority: int,
+    ) -> str: ...
+
+
+@dataclass(frozen=True)
+class Applied:
+    project_id: str
+    dataset_id: str
+    rows: int
+    run_id: str | None  # None when the plan has no run
+    existing: bool  # the run was already there
+    skipped_files: tuple[SkippedFile, ...]
+    machines: tuple[MachineChoice, ...]  # empty when the plan has no run
+    warnings: tuple[str, ...]
+
+
+def find_project(conn: sqlite3.Connection, compiled: Compiled) -> repo_projects.Project | None:
+    """The project the plan names; :class:`PlanError` when it cannot be used."""
+    named = [p for p in repo_projects.list_projects(conn) if p.name == compiled.name]
+    at = pointer("name")
+    if len(named) > 1:
+        raise fail(at, f"{len(named)} projects are called {compiled.name!r}", "use another name")
+    if named and named[0].mode != "text":
+        raise fail(at, f"{compiled.name!r} is an image project", "use another name")
+    return named[0] if named else None
+
+
+def _set_up_project(
+    conn: sqlite3.Connection, compiled: Compiled, requested: frozenset[str] | None
+) -> repo_projects.Project:
+    """The project of the plan's name, with the plan's context, and its machines
+    narrowed to what the plan asks for (never widened)."""
+    project = find_project(conn, compiled)
+    if project is None:
+        allowed = narrow(None, requested)
+        return repo_projects.create(
+            conn,
+            compiled.name,
+            context_columns=compiled.context_columns,
+            allowed_machines=None if allowed is None else sorted(allowed),
+        )
+    allowed = narrow(project.allowed_machines, requested)
+    if requested is not None and not allowed:
+        raise PlanError([NOTHING_ALLOWED])
+    context_changed = project.context_columns != compiled.context_columns
+    before = None if project.allowed_machines is None else frozenset(project.allowed_machines)
+    machines_changed = requested is not None and before != allowed
+    if not (context_changed or machines_changed):
+        return project
+    updated = repo_projects.update(
+        conn,
+        project.id,
+        context_columns=compiled.context_columns if context_changed else None,
+        clear_context_columns=context_changed and compiled.context_columns is None,
+        allowed_machines=sorted(allowed) if machines_changed and allowed is not None else None,
+    )
+    assert updated is not None  # found in this transaction
+    return updated
+
+
+def _set_up_columns(
+    conn: sqlite3.Connection, project_id: str, compiled: Compiled
+) -> list[tuple[str, str]]:
+    """Make the active columns match the plan; ``(column id, stored spec)`` in
+    order. A changed spec is a new version, a missing column is archived."""
+    active = {c.name: c for c in repo_columns.list_columns(conn, project_id)}
+    wanted = {spec.name for spec in compiled.columns}
+    for name, column in active.items():
+        if name not in wanted:
+            repo_columns.set_archived(conn, column.id, True)
+    result = []
+    for position, spec in enumerate(compiled.columns):
+        encoded = repo_columns.encode_spec(spec)
+        found = active.get(spec.name)
+        if found is None:
+            column_id = repo_columns.create_column(
+                conn, project_id, spec.name, position, spec
+            ).column_id
+        else:
+            column_id = found.id
+            latest = repo_columns.latest_version(conn, column_id)
+            if latest is None or repo_columns.encode_spec(latest.spec) != encoded:
+                repo_columns.edit_spec(conn, column_id, spec)
+            if found.position != position:
+                repo_columns.set_position(conn, column_id, position)
+        result.append((column_id, encoded))
+    return result
+
+
+def _set_up_dataset(
+    conn: sqlite3.Connection, project_id: str, loaded: LoadedData
+) -> repo_datasets.Dataset:
+    """The project's dataset with this content, made current; else a new one."""
+    sha256 = loaded.table.sha256()
+    existing = repo_datasets.list_datasets(conn, project_id)
+    for dataset in reversed(existing):
+        if dataset.sha256 == sha256 and dataset.columns == loaded.table.columns:
+            current = repo_datasets.current_dataset(conn, project_id)
+            if current is not None and current.id != dataset.id:
+                repo_datasets.make_current(conn, dataset.id)
+            return dataset
+    return store_table(conn, project_id, loaded.table, loaded.label)
+
+
+def _find_run(
+    conn: sqlite3.Connection,
+    project: repo_projects.Project,
+    dataset_id: str,
+    columns: list[tuple[str, str]],
+    request: RunRequest,
+    sample: int | None,
+) -> repo_runs.Run | None:
+    """The newest run with the same specs, data, models and sample that is not
+    stopped and uses no machine the project no longer allows."""
+    for run in reversed(repo_runs.list_runs(conn, project.id)):
+        snapshot = run.snapshot
+        if run.status == "stopped" or run.dataset_id != dataset_id or run.sample_rows != sample:
+            continue
+        specs = [(cid, repo_columns.encode_spec(spec)) for cid, _v, spec in snapshot.columns]
+        if specs != columns or snapshot.context_columns != project.context_columns:
+            continue
+        if set(snapshot.models) != set(request.models):
+            continue
+        allowed = project.allowed_machines
+        if allowed is not None and not set(snapshot.machine_ids) <= set(allowed):
+            continue
+        return run
+    return None
+
+
+def _outside_warnings(conn: sqlite3.Connection, project: repo_projects.Project) -> list[str]:
+    """Unfinished runs that still send to machines the project no longer allows."""
+    if project.allowed_machines is None:
+        return []
+    allowed = set(project.allowed_machines)
+    return [
+        f"run {run.number} still uses machines the project no longer allows; stop it"
+        for run in repo_runs.list_runs(conn, project.id)
+        if run.status in ("draft", "running", "paused", "waiting")
+        and not set(run.snapshot.machine_ids) <= allowed
+    ]
+
+
+def apply(
+    plan: Any,
+    conn: sqlite3.Connection,
+    base_dir: str | os.PathLike[str],
+    *,
+    create_run: CreateRun | None = None,
+    force_new_run: bool = False,
+    roots: Sequence[Path] | None = None,
+) -> Applied:
+    """Apply a plan in one transaction. Raises :class:`PlanError`, and then
+    nothing has changed. ``create_run`` is needed when the plan has a ``run``.
+    """
+    checked = check(plan, base_dir, roots=roots)
+    if checked.problems:
+        raise PlanError(checked.problems)
+    compiled, loaded = checked.compiled, checked.loaded
+    assert compiled is not None and loaded is not None  # no problems
+    request = compiled.run
+    if request is not None and create_run is None:
+        raise ValueError("this plan has a run: apply needs create_run")
+
+    with write(conn):
+        requested, problems = requested_ids(conn, request.machines if request else None)
+        if problems:
+            raise PlanError(problems)
+        project = _set_up_project(conn, compiled, requested)
+        columns = _set_up_columns(conn, project.id, compiled)
+        dataset = _set_up_dataset(conn, project.id, loaded)
+        warnings = _outside_warnings(conn, project)
+        run_id, existing, machines = None, False, []
+        if request is not None and create_run is not None:
+            # a sample of every row is the full run
+            sample = request.sample
+            if sample is not None and sample >= dataset.row_count:
+                sample = None
+            machines = machine_choices(
+                conn,
+                models=request.models,
+                allowed=project.allowed_machines,
+                requested=requested,
+            )
+            found = None
+            if not force_new_run:
+                found = _find_run(conn, project, dataset.id, columns, request, sample)
+            if found is not None:
+                run_id, existing = found.id, True
+            else:
+                run_id = create_run(
+                    conn,
+                    project.id,
+                    dataset.id,
+                    models=request.models,
+                    sample_rows=sample,
+                    priority=request.priority,
+                )
+    return Applied(
+        project_id=project.id,
+        dataset_id=dataset.id,
+        rows=dataset.row_count,
+        run_id=run_id,
+        existing=existing,
+        skipped_files=loaded.skipped,
+        machines=tuple(machines),
+        warnings=tuple(warnings),
+    )
