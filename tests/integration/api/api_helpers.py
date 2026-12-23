@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import secrets
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
+import httpx
+import uvicorn
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 #: The admin token of every test server, new on each test run.
@@ -39,3 +47,39 @@ class Api:
     def column(self, project_id: str, name: str, **spec: Any) -> Any:
         body = {"name": name, "prompt": f"Give the {name} of {{text}}.", **spec}
         return self.ok("POST", f"/api/projects/{project_id}/columns", json=body)
+
+
+@contextmanager
+def live_server(app: FastAPI) -> Iterator[str]:
+    """The app on a real loopback socket: an endless event stream cannot be read
+    through the in-process test client."""
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan="on")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started:
+        assert thread.is_alive() and time.monotonic() < deadline, "the server did not start"
+        time.sleep(0.01)
+    try:
+        port = server.servers[0].sockets[0].getsockname()[1]
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        app.state.odt.stopping.set()
+        server.should_exit = True
+        thread.join(10)
+        assert not thread.is_alive()
+
+
+def read_events(response: httpx.Response) -> Iterator[tuple[str, str | None, Any]]:
+    """``(event, id, data)`` of a server-sent event stream."""
+    fields: dict[str, str] = {}
+    for line in response.iter_lines():
+        if line:
+            name, _, value = line.partition(": ")
+            fields[name] = value
+            continue
+        if "event" in fields:
+            yield fields["event"], fields.get("id"), json.loads(fields["data"])
+        fields = {}

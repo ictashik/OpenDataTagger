@@ -6,56 +6,86 @@ from dataclasses import asdict
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
 
-from odt import ingest
+from odt import engine, ingest
 from odt.api import models
 from odt.api.deps import State
-from odt.api.views import run_or_404
-from odt.db import repo_cells
+from odt.api.sse import stream
+from odt.api.views import project_or_404, run_or_404
+from odt.db import repo_cells, repo_projects, repo_runs
 
 router = APIRouter(tags=["runs"])
 
 #: The most rows one request for cells may cover.
 ROWS_PER_REQUEST = 1000
 
-_NOT_WIRED = "the engine is not wired in yet"
+
+def summary_model(summary: engine.RunSummary) -> models.RunSummary:
+    return models.RunSummary.model_validate(asdict(summary))
 
 
 @router.get("/projects/{project_id}/runs")
 def list_runs(project_id: str, state: State) -> list[models.RunListItem]:
-    raise HTTPException(501, _NOT_WIRED)
+    with state.db(readonly=True) as conn:
+        project_or_404(conn, project_id)
+        return [
+            models.RunListItem.model_validate(
+                {
+                    **asdict(engine.run_summary(conn, run.id)),
+                    "models": list(run.snapshot.models),
+                    "sample_rows": run.sample_rows,
+                    "priority": run.priority,
+                    "created_at": run.created_at,
+                }
+            )
+            for run in repo_runs.list_runs(conn, project_id)
+        ]
 
 
 @router.post("/projects/{project_id}/runs", status_code=201)
 def create_run(project_id: str, body: models.RunIn, state: State) -> models.RunSummary:
     """Freeze the project's columns and start the run."""
-    raise HTTPException(501, _NOT_WIRED)
+    with state.db() as conn:
+        created = engine.create_run(
+            conn,
+            project_id,
+            models=body.models,
+            sample_rows=body.sample_rows,
+            priority=body.priority,
+        )
+        return summary_model(engine.run_summary(conn, created.run_id))
 
 
 @router.get("/runs/{run_id}")
 def get_run(run_id: str, state: State) -> models.RunSummary:
-    raise HTTPException(501, _NOT_WIRED)
+    with state.db(readonly=True) as conn:
+        return summary_model(engine.run_summary(conn, run_id))
 
 
 @router.post("/runs/{run_id}/pause")
 def pause_run(run_id: str, state: State) -> models.RunSummary:
-    raise HTTPException(501, _NOT_WIRED)
+    with state.db() as conn:
+        return summary_model(engine.pause_run(conn, run_id))
 
 
 @router.post("/runs/{run_id}/resume")
 def resume_run(run_id: str, state: State) -> models.RunSummary:
-    raise HTTPException(501, _NOT_WIRED)
+    with state.db() as conn:
+        return summary_model(engine.resume_run(conn, run_id))
 
 
 @router.post("/runs/{run_id}/stop")
 def stop_run(run_id: str, state: State) -> models.RunSummary:
-    raise HTTPException(501, _NOT_WIRED)
+    with state.db() as conn:
+        return summary_model(engine.stop_run(conn, run_id))
 
 
 @router.post("/runs/{run_id}/retry-failed")
 def retry_failed(run_id: str, state: State) -> models.RunSummary:
-    raise HTTPException(501, _NOT_WIRED)
+    with state.db() as conn:
+        return summary_model(engine.retry_failed(conn, run_id))
 
 
 @router.get("/runs/{run_id}/rows")
@@ -121,8 +151,33 @@ def export_run(
 
 @router.get("/status")
 def status(state: State) -> models.StatusOut:
-    """For the phone: what is running and what needs a person."""
-    raise HTTPException(501, _NOT_WIRED)
+    """For the phone: the runs that are going, and the newest run of each project."""
+    with state.db(readonly=True) as conn:
+        wanted = {
+            run.id: run
+            for run in repo_runs.list_runs_by_status(conn, ("running", "waiting", "paused"))
+        }
+        for project in repo_projects.list_projects(conn):
+            runs = repo_runs.list_runs(conn, project.id)
+            if runs:
+                wanted.setdefault(runs[-1].id, runs[-1])
+        found = []
+        for run_id in wanted:
+            summary = engine.run_summary(conn, run_id)
+            found.append(
+                models.StatusRun.model_validate(
+                    {
+                        **asdict(summary),
+                        "machines_working": sum(m.state == "working" for m in summary.machines),
+                        "attention": summary.status == "waiting"
+                        or summary.counts.failed > 0
+                        or summary.needs_review > 0,
+                    }
+                )
+            )
+    return models.StatusOut(
+        engine_running=engine.engine_is_running(state.settings.data_dir), runs=found
+    )
 
 
 @router.get(
@@ -130,5 +185,21 @@ def status(state: State) -> models.StatusOut:
     response_class=Response,
     responses={200: {"content": {"text/event-stream": {}}, "description": "Server-sent events."}},
 )
-def run_events(run_id: str, state: State, since: int | None = None) -> Response:
-    raise HTTPException(501, _NOT_WIRED)
+def run_events(
+    run_id: str,
+    request: Request,
+    state: State,
+    since: Annotated[int, Query(ge=0, le=2**62)] = 0,
+) -> Response:
+    """``summary`` once a second, ``cells`` as they change. ``Last-Event-ID``
+    wins over ``since``: a browser that reconnects keeps the old URL."""
+    with state.db(readonly=True) as conn:
+        run_or_404(conn, run_id)
+    last = request.headers.get("last-event-id", "")
+    if last.isascii() and last.isdigit() and len(last) < 19:
+        since = int(last)
+    return StreamingResponse(
+        stream(request, state, run_id, since),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

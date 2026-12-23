@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import ipaddress
+import asyncio
 import sqlite3
 from urllib.parse import urlsplit
 
@@ -12,6 +12,8 @@ from odt.api import models
 from odt.api.deps import State
 from odt.api.views import host_out, machine_out
 from odt.db import repo_fleet, write
+from odt.engine import probe_host
+from odt.engine.health import is_loopback_url
 
 router = APIRouter(tags=["hosts"])
 
@@ -30,14 +32,6 @@ def _base_url(value: str) -> str:
     if parts.query or parts.fragment or any(ch.isspace() for ch in url):
         raise HTTPException(422, "the address cannot have a query, a fragment or spaces")
     return url
-
-
-def _is_loopback(url: str) -> bool:
-    name = urlsplit(url).hostname or ""
-    try:
-        return name == "localhost" or ipaddress.ip_address(name).is_loopback
-    except ValueError:
-        return False
 
 
 def _host_or_404(conn: sqlite3.Connection, host_id: str) -> repo_fleet.Host:
@@ -79,7 +73,7 @@ def patch_host(host_id: str, body: models.HostPatch, state: State) -> models.Hos
         if (
             url is not None
             and url != host.base_url
-            and not (host.kind == "ollama" and _is_loopback(url))
+            and not (host.kind == "ollama" and is_loopback_url(url))
         ):
             for machine in repo_fleet.list_machines(conn, host_id):
                 repo_fleet.set_trusted(conn, machine.id, False)
@@ -98,9 +92,14 @@ def delete_host(host_id: str, state: State) -> None:
 
 
 @router.post("/hosts/{host_id}/probe")
-async def probe_host(host_id: str, state: State) -> models.ProbeOut:
+def probe(host_id: str, state: State) -> models.ProbeOut:
     """Ask the host what it has and record its machines."""
-    raise HTTPException(501, "the engine is not wired in yet")
+    with state.db() as conn:
+        # On this worker thread, with a loop of its own: the connection belongs
+        # to the thread, and the database must not stall the server's loop.
+        result = asyncio.run(probe_host(conn, host_id))
+        host = host_out(conn, _host_or_404(conn, host_id))
+    return models.ProbeOut(ok=result.ok, error=result.error, host=host)
 
 
 @router.patch("/machines/{machine_id}")
