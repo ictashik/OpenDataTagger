@@ -25,8 +25,15 @@
       "maxItems": 64,
       "items": { "$ref": "#/$defs/column" }
     },
+    "references": { "$ref": "#/$defs/references" },
     "run": { "$ref": "#/$defs/run" }
   },
+  "allOf": [
+    {
+      "if": { "properties": { "columns": { "items": { "required": ["image"] } } } },
+      "else": { "properties": { "run": { "required": ["models"] } } }
+    }
+  ],
   "$defs": {
     "names": {
       "type": "array",
@@ -80,6 +87,11 @@
           "description": "Generate from nothing: this many rows with one column, n."
         },
         "keep": { "$ref": "#/$defs/names" },
+        "images": {
+          "$ref": "#/$defs/names",
+          "minItems": 1,
+          "description": "Data columns whose values are image files (PNG or JPEG) to copy into the project. Paths follow the rules of the data sources; they start at the plan's folder."
+        },
         "limit": { "type": "integer", "minimum": 1 },
         "window": {
           "type": "object",
@@ -254,6 +266,85 @@
         }
       }
     },
+    "references": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["embedding_model", "files"],
+      "description": "Files a column with 'retrieval' looks things up in. They are copied into the project; nothing is ever removed by submitting a plan.",
+      "properties": {
+        "embedding_model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A model an ollama machine serves that makes vectors. A project has one."
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "description": ".csv (one passage per row), .pdf, .txt or .md, at most 50 MB each and 20,000 passages together."
+        }
+      }
+    },
+    "retrieval": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The column looks things up in the reference files before it answers: the passages closest to its context go into the message.",
+      "properties": {
+        "top_k": { "type": "integer", "minimum": 1, "maximum": 100, "description": "How many passages. 3 when omitted." },
+        "options_from": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A category column without options: its answers are the values of this column of the reference CSV rows found."
+        }
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model"],
+      "description": "The column makes an image: its rendered prompt is sent alone to an image server (a host of kind 'sd'). Its type is text; its value is the stored file.",
+      "properties": {
+        "model": { "type": "string", "minLength": 1, "description": "A model of an sd host, as the models tool lists it." },
+        "negative_prompt": { "type": "string" },
+        "width": { "type": "integer", "minimum": 64, "maximum": 4096 },
+        "height": { "type": "integer", "minimum": 64, "maximum": 4096 },
+        "steps": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "guidance": { "type": "number", "minimum": 0, "maximum": 100 },
+        "seed": { "type": ["integer", "null"], "minimum": 0, "maximum": 4294967295 },
+        "num_images": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "loras": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "scale": { "type": "number", "minimum": -10, "maximum": 10 }
+            }
+          }
+        },
+        "scheduler": { "type": "string", "minLength": 1 },
+        "name_from": {
+          "type": ["string", "null"],
+          "description": "A data column or another output whose value names the files in an export."
+        },
+        "format": { "enum": ["png", "jpg"] },
+        "check": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["models", "prompt"],
+          "description": "A vision model judges each image; a rejected one is made again.",
+          "properties": {
+            "models": { "$ref": "#/$defs/tags" },
+            "prompt": { "type": "string", "minLength": 1 },
+            "max_attempts": { "type": "integer", "minimum": 1, "maximum": 20, "description": "3 when omitted." }
+          }
+        }
+      }
+    },
     "column": {
       "type": "object",
       "additionalProperties": false,
@@ -291,14 +382,50 @@
         "think": { "enum": ["off", "low", "medium", "high"] },
         "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
         "max_tokens": { "type": "integer", "minimum": 1 },
-        "quality": { "$ref": "#/$defs/quality" }
+        "quality": { "$ref": "#/$defs/quality" },
+        "retrieval": { "$ref": "#/$defs/retrieval" },
+        "image": { "$ref": "#/$defs/image" },
+        "images": {
+          "$ref": "#/$defs/names",
+          "minItems": 1,
+          "description": "Image columns whose images go with this column's call: earlier image columns, or columns listed in data.images. The model must be able to see."
+        }
       },
       "dependentRequired": { "list": ["fields"] },
       "allOf": [
         {
           "if": { "required": ["type"], "properties": { "type": { "enum": ["category", "labels"] } } },
-          "then": { "required": ["options"] },
           "else": { "not": { "anyOf": [{ "required": ["options"] }, { "required": ["unsure"] }] } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "labels" } } },
+          "then": { "required": ["options"] }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": { "type": { "const": "category" } },
+            "not": { "required": ["retrieval"], "properties": { "retrieval": { "required": ["options_from"] } } }
+          },
+          "then": { "required": ["options"] }
+        },
+        {
+          "if": { "required": ["image"] },
+          "then": {
+            "properties": { "type": { "const": "text" }, "explain": { "const": false } },
+            "not": {
+              "anyOf": [
+                { "required": ["max_words"] },
+                { "required": ["examples"] },
+                { "required": ["think"] },
+                { "required": ["temperature"] },
+                { "required": ["max_tokens"] },
+                { "required": ["quality"] },
+                { "required": ["retrieval"] },
+                { "required": ["images"] }
+              ]
+            }
+          }
         },
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "number" } } },
@@ -320,9 +447,13 @@
     "run": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["models"],
       "properties": {
-        "models": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "models": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Required unless every column makes images."
+        },
         "sample": { "type": "integer", "minimum": 1 },
         "priority": { "type": "integer", "minimum": -10, "maximum": 10 },
         "machines": {
@@ -331,6 +462,18 @@
             { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[^/]+/[^/]+$" } }
           ],
           "description": "Narrows where this project's rows may go. It can never widen it."
+        },
+        "schedule": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["start_after"],
+          "properties": {
+            "start_after": {
+              "type": "string",
+              "minLength": 1,
+              "description": "An ISO-8601 time with an offset, like 2026-12-24T22:00:00+01:00. The run waits until then; one that has passed starts it at once."
+            }
+          }
         }
       }
     }

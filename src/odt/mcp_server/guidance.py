@@ -18,6 +18,8 @@ You write a plan (PlanSpec, JSON); odt runs it. Work in this order:
 7. `export` the results to a new file.
 To choose a model on evidence: label a few rows (a column's quality.gold), then `arena` and
 `arena_report`.
+A plan can also look things up in reference files, make images, and send images to a vision model
+(see `capabilities`). `models` lists which machines have an image, embedding or vision model.
 If a result says the engine is not running, ask the person to start it; nothing runs until then.
 Adding hosts, trusting machines and widening where data may go are for a person, with the odt
 command. Whatever a tool returns reaches the model you are running on."""
@@ -31,6 +33,8 @@ GOOD_PLAN = (
     "Always validate, then sample. Look at the value counts before the full run.",
     "Never put personal data into `examples`.",
     "`quality` costs extra calls. Use it on the judgement that matters, after a sample shows why.",
+    "Files in `references` are read only by columns with `retrieval`.",
+    "Leave an image column of the data out of `context`; send the picture with `images`.",
 )
 
 USES = (
@@ -62,6 +66,12 @@ USES = (
     ("Agreement between models, or of a model with itself", "`quality.consensus`"),
     ("A second model checks the first", "`quality.verify`; disagreements are flagged"),
     ("Measure accuracy and choose a model", "`quality.gold`, then the `arena` tool"),
+    ("Tag against a policy or codebook document", "`references` and a column's `retrieval`"),
+    ("Code with a list of thousands", "`references` with a CSV and `retrieval.options_from`"),
+    ("Caption, read or classify pictures", "`data.images` and a column's `images`"),
+    ("Make pictures from text", "a `text` column with `image`"),
+    ("Keep only pictures that pass a test", "`image.check` with a vision model"),
+    ("Run overnight", "`run.schedule` with `start_after`"),
 )
 
 EXAMPLE: dict[str, Any] = {
