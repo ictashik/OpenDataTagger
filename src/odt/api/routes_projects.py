@@ -23,6 +23,7 @@ from odt.db import (
     repo_runs,
     write,
 )
+from odt.ingest.reference import remove_project_files
 
 router = APIRouter(tags=["projects"])
 
@@ -94,6 +95,7 @@ def delete_project(project_id: str, state: State) -> None:
             ):
                 raise HTTPException(409, f"run {run.number} is still working; stop it first")
         repo_projects.delete(conn, project_id)
+    remove_project_files(state.settings.data_dir, project_id)
 
 
 # --- data ------------------------------------------------------------------------
