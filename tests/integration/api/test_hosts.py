@@ -48,7 +48,7 @@ def test_add_change_and_remove_a_host(api: Api, client: TestClient) -> None:
     [
         {"name": "a/b", "kind": "ollama", "base_url": "http://127.0.0.1:1"},
         {"name": " ", "kind": "ollama", "base_url": "http://127.0.0.1:1"},
-        {"name": "a", "kind": "sd", "base_url": "http://127.0.0.1:1"},
+        {"name": "a", "kind": "vllm", "base_url": "http://127.0.0.1:1"},
         {"name": "a", "kind": "ollama", "base_url": "127.0.0.1:1"},
         {"name": "a", "kind": "ollama", "base_url": "file:///etc/hosts"},
         {"name": "a", "kind": "ollama", "base_url": "http://u:p@127.0.0.1:1"},
