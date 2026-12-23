@@ -1116,11 +1116,12 @@ PLANSPEC.md, the schema and `capabilities()`, exactly as here.
 ## 26. Routes and commands added
 
 ```
-M3  GET|POST /api/projects/{id}/gold          ?column_id ; POST {column_id, labels | from_run | from_column}
+M3  GET|POST /api/projects/{id}/gold          ?column_id ; POST {column_id, labels | from_run | from_column, dataset_id?}
     GET      /api/projects/{id}/gold/queue    ?column_id&limit → rows without a label
     GET|POST /api/projects/{id}/arenas        POST {column_id, contenders[], rows?}
     GET      /api/arenas/{id}                 the report
     GET      /api/arenas/{id}/rows?offset&limit
+    POST     /api/projects/{id}/runs/preview  {models[], sample_rows?, priority?} → what a run would do; writes nothing
 M4  GET      /api/images?project_id&filter&offset&limit     GET /api/images/{id}/file
     GET      /api/images/options              LoRAs and schedulers
     POST     /api/images/zip                  {project_id? | cell_ids?}
@@ -1136,6 +1137,8 @@ M4  GET      /api/images?project_id&filter&offset&limit     GET /api/images/{id}
     PATCH    /api/machines/{id}               also {hours?}
     POST     /api/projects/{id}/runs          also {seeds_from?, start_after?}
 ```
+
+The gold POST's ``dataset_id?`` pins the labels to the data they are of; ``from_run`` takes none — a run's labels are of the run's own data.
 
 ```
 odt mcp
