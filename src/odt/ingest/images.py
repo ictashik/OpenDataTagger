@@ -30,6 +30,7 @@ from odt.db import repo_datasets, repo_images, repo_projects, repo_runs
 from odt.db._common import new_id
 from odt.domain.extra import MAX_SEED, image_of, is_image
 from odt.ingest.errors import IngestError
+from odt.ingest.image_inputs import GENERATED, IMPORTED
 
 #: The longest name made from row data.
 NAME_LENGTH = 80
@@ -141,11 +142,12 @@ def remove(data_dir: Path, files: Iterable[str]) -> None:
 
 
 def remove_project(data_dir: Path, project_id: str) -> None:
-    """A deleted project takes its images with it."""
+    """A deleted project takes its images with it, those of its data too."""
     if not _PROJECT_ID.fullmatch(project_id):
         return
     folder = data_dir / "files" / project_id
-    shutil.rmtree(folder / "images", ignore_errors=True)
+    for kind in (GENERATED, IMPORTED):
+        shutil.rmtree(folder / kind, ignore_errors=True)
     with contextlib.suppress(OSError):
         folder.rmdir()  # only when nothing else is kept there
 
@@ -235,7 +237,11 @@ def name_images(conn: sqlite3.Connection, run: repo_runs.Run) -> list[NamedImage
         name_from = settings[cell.column_id].name_from
         value = values.get((name_from, cell.row_idx), "") if name_from else ""
         stem = _unique(safe_name(value, f"row{cell.row_idx}"), cell.row_idx, used)
-        others = [image for image in held if image.current and image.id != shown.id]
+        others = [  # a picture the check rejected leaves only if it is the one shown
+            image
+            for image in held
+            if image.current and image.id != shown.id and image.verdict != "rejected"
+        ]
         for number, image in enumerate([shown, *others], start=1):
             name = stem if number == 1 else _unique(f"{stem}_{number}", cell.row_idx, used)
             extension = image.file.rsplit(".", 1)[-1]

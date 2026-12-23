@@ -39,6 +39,9 @@ _IMAGE_KEYS = (
 )
 #: v1 kept a model hub token beside the image settings. None is stored (§22).
 _TOKEN = "hf_token"
+_CHECK_KEYS = ("models", "prompt", "max_attempts")
+#: The most generations one cell of a checked column may take.
+MAX_CHECK_ATTEMPTS = 20
 
 
 class ExtraError(ValueError):
@@ -53,6 +56,17 @@ class ExtraError(ValueError):
 class Lora:
     id: str
     scale: float = 1.0
+
+
+@dataclass(frozen=True)
+class Check:
+    """Make-and-check (§22): vision models judge each image the column makes."""
+
+    models: tuple[str, ...]
+    """Tags treated as the same model."""
+    prompt: str
+    max_attempts: int = 3
+    """Generations at most: after the last, the cell keeps its image, flagged."""
 
 
 @dataclass(frozen=True)
@@ -71,8 +85,7 @@ class ImageSettings:
     scheduler: str = "default"
     name_from: str | None = None
     format: str = "png"
-    check: Mapping[str, Any] | None = None
-    """Make-and-check (§22, optional): kept as written."""
+    check: Check | None = None
 
 
 @dataclass(frozen=True)
@@ -149,9 +162,6 @@ def _image(raw: Mapping[str, Any], field: str) -> ImageSettings:
     given = {key: value for key, value in raw.items() if value is not None and value != ""}
     base = ImageSettings()
     seed = _whole(given, "seed", field, -1, -1, MAX_SEED)
-    check = given.get("check")
-    if check is not None and not isinstance(check, Mapping):
-        raise ExtraError(f"{field}.check", "must be an object")
     found = str(given.get("format", base.format)).strip().lower()
     if found not in _FORMATS:
         raise ExtraError(f"{field}.format", "must be png or jpg")
@@ -169,7 +179,36 @@ def _image(raw: Mapping[str, Any], field: str) -> ImageSettings:
         scheduler=_text(given, "scheduler", field, base.scheduler).strip() or base.scheduler,
         name_from=name_from or None,
         format=_FORMATS[found],
-        check=check,
+        check=_check(given.get("check"), f"{field}.check"),
+    )
+
+
+def _check(raw: Any, field: str) -> Check | None:
+    """``check``; None when the column has none (an empty object counts)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ExtraError(field, "must be an object")
+    if not raw:
+        return None
+    for key in raw:
+        if key not in _CHECK_KEYS:
+            raise ExtraError(f"{field}.{key}", f"not a key here; use {', '.join(_CHECK_KEYS)}")
+    models = raw.get("models")
+    if (
+        not isinstance(models, (list, tuple))
+        or not models
+        or not all(isinstance(tag, str) and tag.strip() for tag in models)
+    ):
+        raise ExtraError(f"{field}.models", "must be a list of model tags, at least one")
+    prompt = raw.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ExtraError(f"{field}.prompt", "must say what to check")
+    given = {key: value for key, value in raw.items() if value is not None}
+    return Check(
+        tuple(dict.fromkeys(tag.strip() for tag in models)),
+        prompt,
+        _whole(given, "max_attempts", field, Check.max_attempts, 1, MAX_CHECK_ATTEMPTS),
     )
 
 
@@ -239,7 +278,19 @@ def image_inputs_of(spec: ColumnSpec) -> tuple[str, ...]:
         return ()
     if not isinstance(raw, (list, tuple)) or not all(isinstance(n, str) and n for n in raw):
         raise ExtraError("images", "must be a list of column names")
-    return tuple(raw)
+    return tuple(dict.fromkeys(raw))
+
+
+def images_waited_for(spec: ColumnSpec) -> tuple[str, ...]:
+    """The names :func:`image_inputs_of` adds to what a column depends on. None
+    for an image column, which sends no images, nor for a setting that cannot
+    be read, which starting a run refuses."""
+    if is_image(spec):
+        return ()
+    try:
+        return image_inputs_of(spec)
+    except ExtraError:
+        return ()
 
 
 def retrieval_of(spec: ColumnSpec) -> Retrieval | None:

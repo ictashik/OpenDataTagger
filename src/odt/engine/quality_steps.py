@@ -154,7 +154,7 @@ class ConsensusSteps(_QualitySteps):
         return Done(ballot.value, ballot.explanation, flag=flag, vote=ballot)
 
 
-def _parse_verdict(result: CompletionResult) -> ParsedAnswer:
+def parse_verdict(result: CompletionResult) -> ParsedAnswer:
     data, problem = parse_reply(result, VERIFY_SCHEMA)
     if problem:
         return ParsedAnswer(Outcome.INVALID, None, None, problem[:500])
@@ -185,7 +185,7 @@ class VerifySteps(_QualitySteps):
             think=spec.think,
             max_tokens=max(max_tokens_for(spec), VERDICT_TOKENS),
             temperature=spec.temperature,
-            parse=_parse_verdict,
+            parse=parse_verdict,
         )
 
     def on_answer(self, state: CellState, call: Call, answer: ParsedAnswer) -> Decision:

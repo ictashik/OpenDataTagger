@@ -892,8 +892,8 @@ rows without gold is a **comparison**: answers side by side, no scores.
 
 **Image columns** (§16 D11, v1's compare screen) are always a comparison: gold is not used, and the request
 says which rows of the current data. A contender names `image_model`; its run makes one picture per row of
-the column with that model and every other setting of the column, frozen in the run's snapshot only, so the
-column is not changed. `models` are then for the chat columns it depends on, and may be empty. No row is
+the column with that model, without the column's `check` (the model's first picture is the one compared) and
+with every other setting of it, frozen in the run's snapshot only, so the column is not changed. `models` are then for the chat columns it depends on, and may be empty. No row is
 marked as differing. The report gives each contender's `image_model`, and no tokens.
 
 **Report**, per contender, computed separately for human and agent gold (agreement with an agent is not

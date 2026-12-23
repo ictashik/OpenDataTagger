@@ -32,6 +32,7 @@ from odt.contracts import (
     Think,
 )
 from odt.db.repo_cells import RowCell
+from odt.db.repo_images import Image
 from odt.db.repo_votes import Ballot, Provenance, Vote
 from odt.domain import ParsedAnswer, parse_completion
 from odt.engine.runs import CHAT, CellPrompt, build_prompt, max_tokens_for
@@ -56,6 +57,12 @@ class CellState:
     """Attempts that cost the cell a try so far."""
     seed: int | None = None
     """``cells.seed``: the wanted seed of an image cell (§22)."""
+    images: tuple[Image, ...] = ()
+    """The cell's ``images`` rows, oldest first; read for a column of several
+    calls."""
+    project_id: str = ""
+    data_dir: Path | None = None
+    """For a call that sends a file of the project (§22)."""
     before_task: tuple[str, ...] = ()
     """Blocks every message about this cell shows before ``Task:`` (§23)."""
 
@@ -109,6 +116,8 @@ class Call:
     """The reply read as this call's answer; any failure is outcome invalid."""
     kind: str = CHAT
     images: tuple[str, ...] = ()
+    refused: str | None = None
+    """Why this call cannot be made. Nothing is sent: the cell is given up."""
     prepare: Callable[[], Awaitable[Call]] | None = None
     """Awaited just before sending, for a call that needs a request of its own
     first (retrieval). A ``ProviderError`` from it is a failed attempt."""
@@ -153,6 +162,8 @@ class Continue:
     vote: Ballot | None = None
     """The answer to keep; None for a call that gave none."""
     escalate: bool = False
+    also: Callable[[sqlite3.Connection], None] | None = None
+    """Run in the transaction that records this."""
 
 
 @dataclass(frozen=True)
@@ -166,6 +177,8 @@ class Done:
     source: Vote | None = None
     vote: Ballot | None = None
     """The answer just given, kept as a vote too."""
+    also: Callable[[sqlite3.Connection], None] | None = None
+    """Run in the transaction that records this."""
 
 
 @dataclass(frozen=True)
