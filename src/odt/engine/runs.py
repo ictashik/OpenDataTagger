@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from odt.config import cloud_refusal, permitted_models
 from odt.contracts import (
     AnswerType,
     ColumnSpec,
@@ -159,7 +160,9 @@ def assess_machine(
             reason = "drained"
         elif not machine.healthy:
             reason = "down"
-        elif not set(models) & set(machine.models):
+        elif models and not permitted_models(models):
+            reason = cloud_refusal(models[0])
+        elif not set(permitted_models(models)) & set(machine.models):
             has = ", ".join(machine.models) or "no model"
             reason = f"does not have {', '.join(models)} (has {has})"
     return MachineChoice(machine.id, host.name, machine.name, allowed, reason)
@@ -308,6 +311,11 @@ def preview_run(
     tags = tuple(dict.fromkeys(tag.strip() for tag in models if tag.strip()))
     if not tags:
         raise InvalidRequestError("name at least one model")
+    for mode in modes:  # I4: the run's tags, and those its quality settings name
+        for _role, wanted in calls_of(mode, tags):
+            refused = set(wanted) - set(permitted_models(wanted))
+            if refused:
+                raise InvalidRequestError(cloud_refusal(min(refused)))
 
     known = _fleet(conn)
     if machine_ids is not None:
