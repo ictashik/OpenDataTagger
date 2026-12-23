@@ -27,7 +27,9 @@ _MAX_DEPTH = 40
 
 _SOURCES = "records, file, folder, lines or count"
 #: Keys of later milestones (PLANSPEC §7).
-_LATER = frozenset({"references", "image", "images", "retrieval", "schedule", "votes"})
+_LATER = frozenset({"schedule", "votes"})
+#: What a column or its image settings must never carry (DESIGN D11).
+_TOKENS = frozenset({"hf_token", "token"})
 #: Keys that belong inside a column's ``quality``.
 _QUALITY_KEYS = frozenset({"cascade", "consensus", "verify", "gold"})
 _TYPE_NAMES = {
@@ -100,6 +102,8 @@ def _explain(error: jsonschema.ValidationError) -> list[Problem]:
                 continue
             if key in _LATER:
                 fix = "this build does not support it yet (see capabilities); remove it"
+            elif key in _TOKENS:
+                fix = "remove it: a token is never kept in a plan; a person gives it to the server"
             elif key in _QUALITY_KEYS and path[:1] == ["columns"] and len(path) == 2:
                 fix = "put it under the column's quality"
             else:
@@ -116,9 +120,11 @@ def _explain(error: jsonschema.ValidationError) -> list[Problem]:
         modes = "cascade, consensus, verify"
         return [Problem(at, f"give one of {modes}, not two", "keep one of them")]
     if rule == "not" and isinstance(found, dict):
-        kind = found.get("type")
+        kind = f"type {found.get('type')!r}"
+        if "image" in found:
+            kind = "an image column"
         return [
-            Problem(pointer(*path, key), f"{key!r} does not go with type {kind!r}", f"remove {key!r}")
+            Problem(pointer(*path, key), f"{key!r} does not go with {kind}", f"remove {key!r}")
             for key in _forbidden_keys(value)
             if key in found
         ]
@@ -146,6 +152,8 @@ def _explain(error: jsonschema.ValidationError) -> list[Problem]:
     if rule == "enum":
         choices = ", ".join(json.dumps(choice) for choice in value)
         return [Problem(at, f"{found!r} is not allowed", f"use one of {choices}")]
+    if rule == "const" and path[-1:] == ["explain"]:
+        return [Problem(at, "an image column has no explanation", "leave explain out")]
     if rule == "const":
         return [Problem(at, f"must be {json.dumps(value)}", f"write {json.dumps(value)}")]
     if rule == "type":

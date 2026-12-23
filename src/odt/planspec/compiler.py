@@ -4,7 +4,7 @@ request. Pure and deterministic: no data, no database, no clock."""
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,7 +22,8 @@ THIS_COMPUTER = "this_computer"
 @dataclass(frozen=True)
 class RunRequest:
     """The plan's ``run``. ``machines`` is None (no narrowing),
-    ``"this_computer"`` or ``("host/machine", …)``."""
+    ``"this_computer"`` or ``("host/machine", …)``. ``models`` is empty only
+    when every column makes images."""
 
     models: tuple[str, ...]
     sample: int | None
@@ -44,6 +45,14 @@ class GoldRequest:
 
 
 @dataclass(frozen=True)
+class ReferenceRequest:
+    """The plan's ``references``: the files as written, not yet read."""
+
+    embedding_model: str
+    files: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Compiled:
     name: str
     description: str
@@ -51,6 +60,9 @@ class Compiled:
     columns: tuple[ColumnSpec, ...]
     run: RunRequest | None
     gold: tuple[GoldRequest, ...] = ()
+    references: ReferenceRequest | None = None
+    data_images: tuple[str, ...] = ()
+    """``data.images``: the data columns whose values are image files."""
 
 
 def options_of(column: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -98,7 +110,8 @@ def added_sections(column: Mapping[str, Any]) -> list[tuple[str, str]]:
     """``(plan key, text)`` of everything added after the prompt, in §3 order."""
     kind = column["type"]
     sections: list[tuple[str, str]] = []
-    if kind in ("category", "labels"):
+    # a category that takes its options from reference rows lists none
+    if kind in ("category", "labels") and column.get("options"):
         lines = ["Options:", *(_listed(value, means) for value, means in options_of(column))]
         if column.get("unsure"):
             lines.append(_listed(UNSURE, _UNSURE_MEANS))
@@ -204,7 +217,7 @@ def compile_column(column: Mapping[str, Any]) -> ColumnSpec:
         json_schema=json_schema,
         context=tuple(column["context"]) if "context" in column else None,
         condition=condition,
-        explain=column.get("explain", True),
+        explain=column.get("explain", "image" not in column),
         think=Think(column.get("think", "off")),
         max_tokens=int(column["max_tokens"]) if "max_tokens" in column else None,
         temperature=float(column.get("temperature", 0.0)),
@@ -212,11 +225,35 @@ def compile_column(column: Mapping[str, Any]) -> ColumnSpec:
     )
 
 
+def _whole_numbers(values: Mapping[str, Any], keys: Sequence[str]) -> dict[str, Any]:
+    """``values`` with ``keys`` as ints: JSON Schema takes ``64.0`` for a whole
+    number, the settings do not."""
+    return {
+        key: int(value) if key in keys and value is not None else value
+        for key, value in values.items()
+    }
+
+
 def _extra(column: Mapping[str, Any]) -> dict[str, Any]:
-    """§25: the modes of ``quality`` become ``extra["quality"]``, which DESIGN
-    §20 reads. ``gold`` is not part of the spec."""
+    """§25: what DESIGN §20, §22 and §23 keep in ``ColumnSpec.extra``. The modes
+    of ``quality`` become ``extra["quality"]``; ``gold`` is not part of the
+    spec."""
+    extra: dict[str, Any] = {}
     modes = {key: value for key, value in column.get("quality", {}).items() if key != "gold"}
-    return {"quality": modes} if modes else {}
+    if modes:
+        extra["quality"] = modes
+    if "retrieval" in column:
+        extra["retrieval"] = _whole_numbers(column["retrieval"], ("top_k",))
+    if "images" in column:
+        extra["images"] = list(column["images"])
+    if "image" in column:
+        image = _whole_numbers(
+            column["image"], ("width", "height", "steps", "seed", "num_images")
+        )
+        if "check" in image:
+            image["check"] = _whole_numbers(image["check"], ("max_attempts",))
+        extra["image"] = image
+    return extra
 
 
 def _gold(column: Mapping[str, Any]) -> GoldRequest | None:
@@ -238,11 +275,15 @@ def build(plan: Mapping[str, Any]) -> Compiled:
         raw = plan["run"]
         machines = raw.get("machines")
         run = RunRequest(
-            models=tuple(dict.fromkeys(model.strip() for model in raw["models"])),
+            models=tuple(dict.fromkeys(model.strip() for model in raw.get("models", []))),
             sample=int(raw["sample"]) if "sample" in raw else None,
             priority=int(raw.get("priority", 0)),
             machines=tuple(machines) if isinstance(machines, list) else machines,
         )
+    references = None
+    if "references" in plan:
+        raw = plan["references"]
+        references = ReferenceRequest(raw["embedding_model"].strip(), tuple(raw["files"]))
     return Compiled(
         name=plan["name"],
         description=plan.get("description", ""),
@@ -250,6 +291,8 @@ def build(plan: Mapping[str, Any]) -> Compiled:
         columns=tuple(compile_column(column) for column in plan["columns"]),
         run=run,
         gold=tuple(found for column in plan["columns"] if (found := _gold(column))),
+        references=references,
+        data_images=tuple(plan["data"].get("images", ())),
     )
 
 
