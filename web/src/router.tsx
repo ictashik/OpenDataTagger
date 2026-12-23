@@ -2,8 +2,8 @@
  * Every screen has its own URL (DESIGN §13). Below 768 px the same URLs show
  * the phone views, and editing screens say to use a computer.
  *
- * Screens are lazy, so a phone does not download the cockpit. Later tasks edit
- * the files named here; they should not need to edit this one.
+ * Screens are lazy, so a phone does not download the cockpit. Later tasks add a
+ * `features/<name>/route.tsx` (see shell/features.ts) and need not edit this one.
  */
 import { lazy, Suspense, useEffect, useRef, type ReactNode } from "react";
 import { Navigate, Outlet, useLocation, useNavigate, type RouteObject } from "react-router";
@@ -13,6 +13,7 @@ import { useIsPhone } from "@/lib/useMediaQuery";
 import DesktopOnly from "@/pages/DesktopOnly";
 import NotFound from "@/pages/NotFound";
 import { RouteError } from "@/pages/RouteError";
+import { featureRoutes } from "@/shell/features";
 
 const AppShell = lazy(() => import("@/shell/AppShell"));
 const PhoneShell = lazy(() => import("@/shell/PhoneShell"));
@@ -102,6 +103,8 @@ export const routes: RouteObject[] = [
           screen("/runs/:runId", "Run", <RunPage />, <PhoneRunStatus />),
           screen("/fleet", "Fleet", <FleetPage />),
           screen("/models", "Models", <ModelsPage />),
+          // features/*/route.tsx
+          ...featureRoutes.map((r) => screen(r.path, r.title, r.element, r.phone)),
           ...(Gallery ? [screen("/dev/components", "Components", <Gallery />, <Gallery />)] : []),
           screen("*", "Not found", <NotFound />, <NotFound />),
         ],
