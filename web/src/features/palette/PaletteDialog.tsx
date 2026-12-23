@@ -1,7 +1,7 @@
 /** The list behind ⌘K: what this screen offers, and everywhere to go. */
 import { useQuery } from "@tanstack/react-query";
 import { Command as Cmd } from "cmdk";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { api, unwrap } from "@/api/client";
 import { useShellSlots } from "@/components/shell-slots";
@@ -21,6 +21,7 @@ export function PaletteDialog({
   const navigate = useNavigate();
   const project = useShellSlots()?.project;
   const { projectId = project?.id } = useParams();
+  const input = useRef<HTMLInputElement>(null);
   // What the screen offered when the palette opened.
   const [here] = useState(registeredCommands);
   const projects = useQuery({
@@ -77,9 +78,18 @@ export function PaletteDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent title="Commands" className="top-[20%] max-w-lg translate-y-0">
+      <DialogContent
+        title="Commands"
+        className="top-[20%] max-w-lg translate-y-0"
+        // Typing goes to the search box, not to the close button before it.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          input.current?.focus();
+        }}
+      >
         <Cmd label="Commands" loop className="grid gap-2">
           <Cmd.Input
+            ref={input}
             placeholder="Type a command or a project…"
             className="w-full rounded-md border border-line bg-bg px-2.5 py-1.5"
           />
