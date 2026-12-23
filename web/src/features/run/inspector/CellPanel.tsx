@@ -9,6 +9,9 @@ import { InlineError } from "@/components/states";
 import { TONE_TEXT } from "@/components/tone";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { CellCandidates } from "@/features/images/CellCandidates";
+import { Picture } from "@/features/images/Picture";
+import { imageUrl, isImageSpec } from "@/features/images/spec";
 import { cn } from "@/lib/cn";
 import { formatCount } from "@/lib/format";
 import { describeCell, shownValue } from "../grid/cellDisplay";
@@ -74,7 +77,9 @@ export function CellPanel({
     if (data && data.seq > cell.seq) onFresh(data);
   }, [data, cell.seq, onFresh]);
 
-  const shown = describeCell(cell);
+  // Until the run's columns are read, a value that names a picture is one.
+  const image = spec ? isImageSpec(spec) : imageUrl(cell.value) !== null;
+  const shown = describeCell(cell, image);
   const waiting = waitingText(cell);
   const reviewed = cell.review?.action;
   const { can, pending } = actions;
@@ -88,16 +93,25 @@ export function CellPanel({
       )}
       <div>
         <p className="font-sans text-xl font-semibold break-words" data-testid="cell-value">
-          <span className={cn(shown.tone && TONE_TEXT[shown.tone])}>{shown.text}</span>
+          {shown.picture ? (
+            <Picture
+              src={shown.picture}
+              alt={`Picture of row ${cell.row_idx + 1}, ${columnName}`}
+              className="max-h-72 max-w-full rounded-md border border-line"
+            />
+          ) : (
+            <span className={cn(shown.tone && TONE_TEXT[shown.tone])}>{shown.text}</span>
+          )}
         </p>
         <p className="text-muted">
           {reviewed === "accept" && "Accepted by a person."}
-          {reviewed === "edit" && "Edited by a person."}
-          {reviewed === "reject" && "Rejected: it is left empty."}
+          {reviewed === "edit" && (image ? "A person chose this picture." : "Edited by a person.")}
+          {reviewed === "reject" &&
+            (image ? "Rejected: no picture is used." : "Rejected: it is left empty.")}
           {!reviewed && cell.status === "skipped" && "Skipped by the column's condition."}
           {!reviewed && cell.flag && `Needs review: ${cell.flag}.`}
         </p>
-        {(reviewed === "edit" || reviewed === "reject") && cell.value !== null && (
+        {!image && (reviewed === "edit" || reviewed === "reject") && cell.value !== null && (
           <p className="text-muted">The model answered: {shownValue(cell.value)}</p>
         )}
         {waiting && <p className="font-sans text-muted">{waiting}</p>}
@@ -107,6 +121,9 @@ export function CellPanel({
         )}
       </div>
       {cell.explanation && <p className="font-sans break-words">{cell.explanation}</p>}
+      {image && (
+        <CellCandidates cell={cell} pending={pending} onChoose={actions.choose} />
+      )}
 
       {actions.editing && data ? (
         <ValueEditor
@@ -157,8 +174,12 @@ export function CellPanel({
         <dd className="break-words">{cell.machine ?? "—"}</dd>
         <dt className="text-muted">model</dt>
         <dd className="break-words">{cell.model ?? "—"}</dd>
-        <dt className="text-muted">tokens</dt>
-        <dd>{tokens(cell.prompt_tokens, cell.completion_tokens)}</dd>
+        {!image && (
+          <>
+            <dt className="text-muted">tokens</dt>
+            <dd>{tokens(cell.prompt_tokens, cell.completion_tokens)}</dd>
+          </>
+        )}
         <dt className="text-muted">time</dt>
         <dd>{formatElapsed(cell.elapsed_ms)}</dd>
         <dt className="text-muted">tries</dt>
@@ -215,10 +236,14 @@ export function CellPanel({
                 </pre>
               </div>
             ))}
-            <p className="mt-1.5 text-[11px] text-muted">answer schema</p>
-            <pre className="overflow-auto rounded-md border border-line bg-bg p-2 text-[11px]">
-              {JSON.stringify(data.prompt.schema, null, 2)}
-            </pre>
+            {!image && (
+              <>
+                <p className="mt-1.5 text-[11px] text-muted">answer schema</p>
+                <pre className="overflow-auto rounded-md border border-line bg-bg p-2 text-[11px]">
+                  {JSON.stringify(data.prompt.schema, null, 2)}
+                </pre>
+              </>
+            )}
           </details>
           )}
         </>

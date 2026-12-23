@@ -3,6 +3,7 @@ import { useCallback, useState } from "react";
 import { useKeyHints } from "@/components/shell-slots";
 import { EmptyState, ErrorState, LoadingState } from "@/components/states";
 import { Button } from "@/components/ui/button";
+import { imageUrl, isImageSpec } from "@/features/images/spec";
 import { useCommands } from "@/features/palette/registry";
 import { describeCell } from "@/features/run/grid/cellDisplay";
 import { BLOCK_ROWS, blockOf, type CellView } from "@/features/run/grid/cellStore";
@@ -56,15 +57,21 @@ export function ReviewQueue({
   const record = inputs.data?.rows.find((row) => row.idx === item?.rowIdx)?.data;
 
   const apply = useCallback((changed: CellView) => store.apply([changed]), [store]);
-  const actions = useCellActions(cell, (changed, action) => {
-    store.apply([changed]);
-    void queryClient.invalidateQueries({ queryKey: runKey(run.id) });
-    // A re-run is watched; a decision moves on.
-    if (action !== "rerun") {
-      setReviewed((count) => count + 1);
-      setPosition((at) => at + 1);
-    }
-  });
+  const spec = item && specOf(item.columnId);
+  const image = spec ? isImageSpec(spec) : imageUrl(cell?.value) !== null;
+  const actions = useCellActions(
+    cell,
+    (changed, action) => {
+      store.apply([changed]);
+      void queryClient.invalidateQueries({ queryKey: runKey(run.id) });
+      // A re-run is watched; a decision moves on.
+      if (action !== "rerun") {
+        setReviewed((count) => count + 1);
+        setPosition((at) => at + 1);
+      }
+    },
+    { image },
+  );
   useCellKeys(actions);
 
   const step = (by: number) =>
@@ -134,7 +141,7 @@ export function ReviewQueue({
         {items.slice(first, position + AFTER).map((entry, offset) => {
           const index = first + offset;
           const held = store.cell(entry.rowIdx, entry.columnId);
-          const shown = held && describeCell(held);
+          const shown = held && describeCell(held, isImageSpec(specOf(entry.columnId)));
           return (
             <li key={`${entry.rowIdx}-${entry.columnId}`}>
               <button

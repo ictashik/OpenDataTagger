@@ -18,6 +18,7 @@ import { isOnControl, isShortcut } from "./keyGuard";
 import {
   cellDomId,
   HEADER_HEIGHT,
+  IMAGE_ROW_HEIGHT,
   INPUT_WIDTH,
   lowerBound,
   OUTPUT_WIDTH,
@@ -68,13 +69,15 @@ export function RunGrid() {
   // --- virtualisation ------------------------------------------------------------
   const scroller = useRef<HTMLDivElement>(null);
   const getScrollElement = useCallback(() => scroller.current, []);
+  const rowHeight = columns.some((c) => c.image) ? IMAGE_ROW_HEIGHT : ROW_HEIGHT;
   // eslint-disable-next-line react-hooks/incompatible-library -- nothing here is compiled
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 12,
   });
+  useLayoutEffect(() => rowVirtualizer.measure(), [rowVirtualizer, rowHeight]);
   const viewportWidth = rowVirtualizer.scrollRect?.width ?? 0;
   const widths = useMemo(() => {
     const base = columns.map((c) => (c.kind === "input" ? INPUT_WIDTH : OUTPUT_WIDTH));
@@ -166,14 +169,14 @@ export function RunGrid() {
   useLayoutEffect(() => {
     const held = anchor.current;
     if (held && scroller.current)
-      scroller.current.scrollTop = lowerBound(rows, held.rowIdx) * ROW_HEIGHT + held.offset;
-  }, [rows]);
+      scroller.current.scrollTop = lowerBound(rows, held.rowIdx) * rowHeight + held.offset;
+  }, [rows, rowHeight]);
   const rememberTop = () => {
     const top = scroller.current?.scrollTop ?? 0;
-    const first = Math.floor(top / ROW_HEIGHT);
+    const first = Math.floor(top / rowHeight);
     anchor.current =
       top > 0 && rows[first] !== undefined
-        ? { rowIdx: rows[first], offset: top - first * ROW_HEIGHT }
+        ? { rowIdx: rows[first], offset: top - first * rowHeight }
         : null;
   };
 
@@ -182,11 +185,11 @@ export function RunGrid() {
     (row: number, column?: number) => {
       const element = scroller.current;
       if (!element) return;
-      const top = row * ROW_HEIGHT;
+      const top = row * rowHeight;
       const visible = element.clientHeight - HEADER_HEIGHT;
       if (top < element.scrollTop) element.scrollTop = top;
-      else if (top + ROW_HEIGHT > element.scrollTop + visible)
-        element.scrollTop = top + ROW_HEIGHT - visible;
+      else if (top + rowHeight > element.scrollTop + visible)
+        element.scrollTop = top + rowHeight - visible;
       if (column === undefined) return;
       const left = widths.slice(0, column).reduce((sum, width) => sum + width, 0);
       const right = left + widths[column] + ROWNUM_WIDTH;
@@ -194,7 +197,7 @@ export function RunGrid() {
       else if (right > element.scrollLeft + element.clientWidth)
         element.scrollLeft = right - element.clientWidth;
     },
-    [widths],
+    [widths, rowHeight],
   );
 
   const selectAt = (row: number, output: number) => {
@@ -207,7 +210,7 @@ export function RunGrid() {
   const move = (down: number, right: number) => {
     const clamp = (value: number, length: number) => Math.min(length - 1, Math.max(0, value));
     if (!selected) {
-      selectAt(clamp(Math.ceil((scroller.current?.scrollTop ?? 0) / ROW_HEIGHT), rows.length), 0);
+      selectAt(clamp(Math.ceil((scroller.current?.scrollTop ?? 0) / rowHeight), rows.length), 0);
       return;
     }
     const row = clamp(lowerBound(rows, selected.rowIdx) + down, rows.length);
@@ -254,7 +257,7 @@ export function RunGrid() {
     if (found < 0) return;
     const output = selected ? outputColumns.findIndex((c) => c.id === selected.columnId) : 0;
     selectAt(found, Math.max(0, output));
-    if (scroller.current) scroller.current.scrollTop = found * ROW_HEIGHT;
+    if (scroller.current) scroller.current.scrollTop = found * rowHeight;
     scroller.current?.focus({ preventScroll: true });
   };
 
@@ -361,6 +364,7 @@ export function RunGrid() {
                   inputs={inputData.get(rowIdx)}
                   selectedColumn={selected?.rowIdx === rowIdx ? selected.columnId : null}
                   onSelect={onSelect}
+                  height={rowHeight}
                 />
               );
             })}
