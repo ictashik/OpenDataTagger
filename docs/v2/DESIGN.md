@@ -695,12 +695,15 @@ migrations or contract fields gets the new names added to its list, which does n
 |---|---|---|
 | 5 | Migration `0004`: tables `votes`, `gold`, `arenas`; columns `cells.escalated`, `runs.arena_id`, `runs.arena_label`; triggers (§19, §21) | T32 |
 | 5 | Migrations `0005`–`0007`: tables `images`, `node_positions`, `reference_files`, `reference_chunks`; columns `cells.seed`, `cells.sources`, `runs.seeds_from`, `runs.start_after`, `machines.hours`; `hosts.kind` also allows `sd` (§22–§24) | T40 |
+| 5 | Migration `0008`: columns `attempts.thinking`, `attempts.thinking_chars` (§27) | issue #88 |
 | 6 | A leased cell that needs another call returns to `pending` with `tries` 0 (§19) | T32 |
 | 6 | A run is also `waiting` when it is scheduled for later or its machines are outside their hours (§24) | T40, T48 |
 | 7 | Optional `sure` property and line, verify and check messages, `Reference data:` block. A column without `quality` or retrieval sends exactly what it sends today | T34, T43, T44 |
 | 8 | `CompletionRequest` gains `images: tuple[str, ...] = ()` as its last field (§22) | T40 |
+| 8 | `CompletionResult` gains `thinking: str = ""` as its last field (§27) | issue #88 |
 | 10 | Sticky model (§19); `plan()` runs once per call kind (§22); closed machines are left out (§24) | T32, T40 |
 | 11 | New routes (§26). `GET /api/cells/{id}` gains `votes` and `sources`. Run and re-run bodies gain optional fields | with each feature |
+| 11 | The attempts of `GET /api/cells/{id}` gain `thinking` and `thinking_chars` (§27) | issue #88 |
 | 12 | New commands (§26). Export adds `name_flag` (with provenance, when any cell is flagged), `name_sources`, image names. `--model` is optional when every column makes images | T32, T40, T41 |
 
 Invariants apply to everything new: `votes` and `images` for I1 and I3, embedding, image and check calls for
@@ -1157,3 +1160,56 @@ odt machine hours HOST/MACHINE 22:00-07:00|always ; odt run … --at TIME
 
 Rows a person or an agent writes or reads by hand count from 1: a plan's gold, `results`, the labels file
 (`row,value`) and `odt gold`. The HTTP API's `row` and `row_idx` count from 0.
+
+## 27. Thinking text (issue #88)
+
+A server sends a model's reasoning beside the completion, in `choices[0].message.reasoning` or
+`reasoning_content` (§8). ODT counts its characters and drops the text. It now keeps both, per attempt.
+
+**Storage: every attempt of a call that asked for thinking, capped.** Migration `0008_thinking.sql`:
+
+```sql
+-- The reasoning a server sent with a completion, for a call that asked for thinking.
+-- Both NULL when the call did not ask, or the reply carried none.
+ALTER TABLE attempts ADD COLUMN thinking TEXT;           -- at most the first 16384 characters
+ALTER TABLE attempts ADD COLUMN thinking_chars INTEGER;  -- characters the server sent, before the cut
+```
+
+- The engine stores them when the call's `think` is not `off` and the reply carried reasoning. A call with
+  thinking off stores nothing, even if the model sends reasoning all the same: nothing changes for it.
+- A reply that was read counts whatever its outcome, so an `invalid` answer shows what the model was
+  thinking. No reply (timeout, unreachable, an error status) means no thinking, and a reply thrown away
+  under §9 leaves no thinking, as it leaves no answer. Thinking is never a value (I1).
+- Characters are Unicode code points. A code point that cannot be stored (an unpaired surrogate) is replaced,
+  so reasoning text never fails a cell.
+- It may repeat the row's data. It stays in the database beside the rows and is never logged.
+
+**The bound.** At most 16,384 characters (at most 64 KiB) for each attempt that has a reply, so N cells with
+A such attempts add at most N·A·16,384 characters. The cap stops runaway reasoning; it does not shrink the
+usual case. At the 5,700 characters an answer measured in issue #88, 630,000 thinking cells add about 3.6 GB
+of mostly Latin text. Deleting the project frees that space for reuse; the database file does not shrink.
+
+Keeping it only for samples, or only for failed or flagged cells, would leave an ordinary finished cell
+with no thinking to show, which is what the issue asks for. A per-run switch is a new setting on the run
+form, the API, the CLI and PlanSpec; it can be added later without changing what is stored here.
+
+**Contract (§8).** `CompletionResult` gains `thinking: str = ""` as its last field: the first 16,384
+characters of the reasoning, `""` when the reply carried none. `thinking_chars` stays the character count
+of all of it, which `odt bench` uses.
+
+**API (§11).** The attempts of `GET /api/cells/{id}` gain `thinking: string | null` and
+`thinking_chars: number | null`. The grid (`GET /api/runs/{id}/cells`), SSE, `RunSummary` and MCP are
+unchanged: they stay small, and thinking is read when a person opens one cell.
+
+**Export.** Unchanged: thinking is not exported, in any format, with or without provenance. An export
+carries answers, and on a large run the thinking is gigabytes. An export option is a later question.
+
+**Token count.** The reply ODT reads (§8) gives one output count, `usage.completion_tokens`, for the
+thinking and the answer together. So thinking is measured in **characters**, and no token count is estimated
+from them. Reading a separate count that some servers send
+(`usage.completion_tokens_details.reasoning_tokens`) would be a new wire-format fact, not verified here.
+
+**UI (§13).** In the attempts list of the cell panel, an attempt with thinking has a disclosure, closed at
+first. Its label gives the characters of thinking and says that the attempt's output tokens include it,
+with no separate count; a cut text is labelled with both lengths. Opening it shows the text. An attempt
+without thinking looks as before. The phone view is status only, so nothing is added there.
