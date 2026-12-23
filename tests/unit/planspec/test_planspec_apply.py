@@ -117,6 +117,18 @@ def test_sample_full_and_stopped_runs(
     assert not _apply(conn, runs, plan(run={"models": ["llama3.2:1b"]})).existing
 
 
+def test_a_random_sample_is_not_the_plans_sample(
+    conn: sqlite3.Connection, fleet: dict[str, str], runs: Runs
+) -> None:
+    sample = plan(run={"models": ["qwen3:8b"], "sample": 2})
+    first = _apply(conn, runs, sample)
+    assert _apply(conn, runs, sample).existing
+    # the same size, but its rows were drawn: it is another run
+    conn.execute("UPDATE runs SET sample_seed = 1 WHERE id = ?", (first.run_id,))
+    second = _apply(conn, runs, sample)
+    assert not second.existing and second.run_id != first.run_id
+
+
 def test_i4_a_plan_cannot_widen_a_projects_machines(
     conn: sqlite3.Connection, fleet: dict[str, str], runs: Runs
 ) -> None:

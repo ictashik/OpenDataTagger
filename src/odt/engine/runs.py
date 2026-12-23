@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import secrets
 import sqlite3
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -80,6 +81,8 @@ DEFAULT_MAX_TRIES = 3
 #: Cells written per transaction while a run is created, so that no other
 #: writer waits long for the lock.
 CHUNK_CELLS = 5000
+#: A sample seed the engine draws is one of these (§5 Sampling): 0 … it-1.
+SAMPLE_SEED_SPACE = 2**31
 #: The window of ``rate_per_min`` (§11).
 RATE_WINDOW_S = 60.0
 #: The kinds of call, and the hosts that take each (§22). ``plan()`` runs once
@@ -291,6 +294,11 @@ class RunPreview:
     """Every model each column needs, in column order."""
     start_after: str | None = None
     """The start time asked for, as it would be stored (§24)."""
+    sample_mode: str = "first"
+    """Which rows a sample takes (§5 Sampling): ``first`` or ``random``."""
+    sample_seed: int | None = None
+    """The seed of a random sample: the one asked for, or once the run is created
+    the one it stored. None before that when none was asked for."""
 
     @property
     def used(self) -> tuple[MachineChoice, ...]:
@@ -309,12 +317,21 @@ class CreatedRun:
     preview: RunPreview
 
 
+def sampled_row_idxs(seed: int, total: int, k: int) -> list[int]:
+    """The ``k`` row indexes a random sample of ``total`` rows takes for ``seed``
+    (§5 Sampling). Sorted and distinct: the same seed and the same total give the
+    same rows, so two runs made with one seed can be compared row for row."""
+    return sorted(random.Random(seed).sample(range(total), k))
+
+
 def preview_run(
     conn: sqlite3.Connection,
     project_id: str,
     *,
     models: Sequence[str],
     sample_rows: int | None = None,
+    sample_mode: str = "first",
+    sample_seed: int | None = None,
     priority: int = 0,
     machine_ids: Sequence[str] | None = None,
     rows: Sequence[int] | None = None,
@@ -337,6 +354,10 @@ def preview_run(
 
     ``start_after`` (§24, ISO-8601 with an offset) holds the run back until
     then. A run that is to wait is described as it will be when it starts.
+
+    ``sample_mode`` says which rows a ``sample_rows`` sample takes (§5
+    Sampling): ``first`` takes rows 0…N-1; ``random`` takes N of them, drawn
+    from ``sample_seed`` when given, else from one the run stores.
     """
     project = projects.get(conn, project_id)
     if project is None:
@@ -351,6 +372,15 @@ def preview_run(
         raise InvalidRequestError("the project has no data; add a data file first")
     if sample_rows is not None and sample_rows < 1:
         raise InvalidRequestError("sample_rows must be 1 or more")
+    if sample_mode not in ("first", "random"):
+        raise InvalidRequestError("sample_mode is first or random")
+    if sample_mode == "random" and sample_rows is None:
+        raise InvalidRequestError("sample_mode random needs sample_rows")
+    if sample_seed is not None:
+        if sample_mode != "random":
+            raise InvalidRequestError("sample_seed needs sample_mode random")
+        if not 0 <= sample_seed < SAMPLE_SEED_SPACE:
+            raise InvalidRequestError(f"sample_seed is 0 to {SAMPLE_SEED_SPACE - 1}")
     start: str | None = None
     if start_after is not None:
         try:
@@ -494,6 +524,8 @@ def preview_run(
         ),
         wait_reason=wait_reason,
         start_after=start,
+        sample_mode=sample_mode,
+        sample_seed=sample_seed,
         needs=tuple(
             ModelNeed(
                 spec.name,
@@ -663,6 +695,8 @@ def create_run(
     *,
     models: Sequence[str],
     sample_rows: int | None = None,
+    sample_mode: str = "first",
+    sample_seed: int | None = None,
     priority: int = 0,
     machine_ids: Sequence[str] | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
@@ -688,6 +722,10 @@ def create_run(
     there is nothing for :func:`resume_run` to complete. ``arena_id`` and
     ``arena_label`` mark an arena's contender (§21).
 
+    ``sample_mode`` ``random`` draws the sampled rows once, from ``sample_seed``
+    when given, else from one the run stores (§5 Sampling); the run keeps that
+    seed, so resuming it completes the same rows.
+
     ``seeds_from`` is an earlier run of the project: an image cell asks for the
     seed that run used for the same row and column (§22).
 
@@ -704,6 +742,8 @@ def create_run(
             project_id,
             models=models,
             sample_rows=sample_rows,
+            sample_mode=sample_mode,
+            sample_seed=sample_seed,
             priority=priority,
             machine_ids=machine_ids,
             rows=rows,
@@ -720,6 +760,8 @@ def create_run(
             if source is None or source.project_id != project_id:
                 raise InvalidRequestError("seeds_from: the project has no run with that id")
         chosen = tuple(_columns(conn, project_id, column_ids, version_ids, image_models))
+        if sample_mode == "random" and sample_seed is None:
+            preview = replace(preview, sample_seed=secrets.randbelow(SAMPLE_SEED_SPACE))
         snapshot = RunSnapshot(
             columns=chosen,
             context_columns=project.context_columns,
@@ -741,6 +783,7 @@ def create_run(
             snapshot,
             priority=priority,
             sample_rows=sample_rows if rows is None else 0,
+            sample_seed=preview.sample_seed,
             arena_id=arena_id,
             arena_label=arena_label,
             start_after=preview.start_after,
@@ -798,6 +841,15 @@ def _columns(
     return found
 
 
+def _sampled_rows(conn: sqlite3.Connection, run: runs.Run) -> list[int]:
+    """The row indexes a random-sample run takes, drawn again from its stored
+    seed: the same seed gives the same rows, so completing a run never takes
+    other rows than the ones it started with."""
+    assert run.sample_seed is not None and run.sample_rows is not None
+    total = datasets.count_rows(conn, run.dataset_id)
+    return sampled_row_idxs(run.sample_seed, total, min(run.sample_rows, total))
+
+
 def _materialise(
     conn: sqlite3.Connection,
     run: runs.Run,
@@ -810,7 +862,12 @@ def _materialise(
     Writing only what is missing makes it safe to run twice, so an interrupted
     or stopped creation can be completed. A cell whose condition no model
     answer can change is stored ``skipped`` at once, without a call.
+
+    A run with a ``sample_seed`` takes its rows from that seed alone (§5
+    Sampling), whichever way it is completed.
     """
+    if only is None and run.sample_seed is not None:
+        only = _sampled_rows(conn, run)
     total = datasets.count_rows(conn, run.dataset_id)
     if run.sample_rows is not None:
         total = min(total, run.sample_rows)

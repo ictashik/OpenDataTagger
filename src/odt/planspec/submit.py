@@ -180,12 +180,15 @@ def _find_run(
     sample: int | None,
 ) -> repo_runs.Run | None:
     """The newest run with the same specs, data, models and sample that is not
-    stopped. The engine applies the project's machines as they are now (I4), so
-    narrowing them does not make a run another run; but an unfinished run with
-    none of its machines still allowed could never go on, and is passed over."""
+    stopped. A plan's sample is the first rows, so a random one is never it. The
+    engine applies the project's machines as they are now (I4), so narrowing
+    them does not make a run another run; but an unfinished run with none of its
+    machines still allowed could never go on, and is passed over."""
     for run in reversed(repo_runs.list_runs(conn, project.id)):
         snapshot = run.snapshot
         if run.status == "stopped" or run.dataset_id != dataset_id or run.sample_rows != sample:
+            continue
+        if run.sample_seed is not None:
             continue
         specs = [(cid, repo_columns.encode_spec(spec)) for cid, _v, spec in snapshot.columns]
         if specs != columns or snapshot.context_columns != project.context_columns:
