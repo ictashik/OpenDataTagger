@@ -100,6 +100,7 @@ class World:
         self.tasks = {prompt: column for column, prompt in tasks.items()}
         self.machines: dict[str, Machine] = {}
         self.engine: subprocess.Popen[bytes] | None = None
+        self.cut_short: list[float] = []  # when each request without a whole body came
         self._engines = 0
         self.env = {**os.environ, "ODT_DATA_DIR": str(self.data_dir)}
         for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
@@ -171,11 +172,17 @@ class World:
             time.sleep(0.05)
 
     def asked(self) -> list[Asked]:
-        """Every completion request any machine received."""
+        """Every completion request any machine received whole. One whose sender
+        was killed while sending it asks about no cell: see ``cut_short``."""
         found: list[Asked] = []
+        self.cut_short = []
         for server in self.machines.values():
             for request in server.completions():
-                prompt = request.json_body()["messages"][1]["content"]
+                try:
+                    prompt = request.json_body()["messages"][1]["content"]
+                except ValueError:
+                    self.cut_short.append(request.received_at)
+                    continue
                 row, task = _ROW.search(prompt), _TASK.search(prompt)
                 assert row and task, "a request that is no cell of this run"
                 found.append(
