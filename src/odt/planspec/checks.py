@@ -12,7 +12,9 @@ from typing import Any
 import jsonschema
 
 from odt.contracts import AnswerType, ColumnSpec
-from odt.domain import answer_schema
+from odt.domain import answer_schema, column_dependencies, resolve_context
+from odt.domain.quality import QualityError, calls_of, quality_of
+from odt.engine.runs import InvalidRequestError, canonical_value
 from odt.planspec.compiler import (
     THIS_COMPUTER,
     UNSURE,
@@ -107,15 +109,128 @@ def _plan_problems(plan: dict[str, Any]) -> list[Problem]:
         if not model.strip():
             problems.append(Problem(pointer("run", "models", place), "the tag is blank", "name it"))
     if run.get("machines") == THIS_COMPUTER:
-        for place, model in enumerate(run["models"]):
-            if is_cloud_model(model):
-                at = pointer("run", "models", place)
+        for at, model in _named_models(plan):
+            if is_cloud_model(model.strip()):  # the tag is used stripped
                 problems.append(
                     Problem(
                         at,
                         f"{model!r} runs in Ollama's cloud, not on this computer",
                         "use a local model, or drop machines: this_computer",
                     )
+                )
+    return problems
+
+
+#: Where a column's quality settings name models.
+_QUALITY_MODELS = (("cascade", "to"), ("consensus", "voters"), ("verify", "by"))
+
+
+def _named_models(plan: dict[str, Any]) -> list[tuple[str, str]]:
+    """``(pointer, tag)`` of every model a plan's run would call."""
+    found = [
+        (pointer("run", "models", place), model)
+        for place, model in enumerate(plan.get("run", {}).get("models", []))
+    ]
+    for index, column in enumerate(plan["columns"]):
+        for mode, key in _QUALITY_MODELS:
+            listed = column.get("quality", {}).get(mode, {}).get(key, [])
+            found += [
+                (pointer("columns", index, "quality", mode, key, place), model)
+                for place, model in enumerate(listed)
+            ]
+    return found
+
+
+def _quality_problems(compiled: Compiled) -> list[Problem]:
+    """§20's own rules, at the place in the plan that breaks them."""
+    problems: list[Problem] = []
+    for index, spec in enumerate(compiled.columns):
+        try:
+            calls_of(quality_of(spec), ())
+        except QualityError as error:
+            at = pointer("columns", index, *error.field.split("."))
+            problems.append(Problem(at, error.problem, "change or remove it"))
+    return problems
+
+
+def _shown_to(
+    compiled: Compiled, inputs: Sequence[str], index: int, data_column: str
+) -> str | None:
+    """The name of a column whose model would see ``data_column``: the labelled
+    column itself, or one whose answer it is given (§21)."""
+    names = [spec.name for spec in compiled.columns]
+    wanted = {index}
+    for i in range(index, -1, -1):  # dependencies point backwards
+        if i not in wanted:
+            continue
+        spec = compiled.columns[i]
+        needed = column_dependencies(
+            spec.context,
+            compiled.context_columns,
+            inputs,
+            names[:i],
+            spec.condition.field if spec.condition is not None else "",
+        )
+        wanted.update(names.index(name) for name in needed if name in names[:i])
+    for i in sorted(wanted):
+        spec = compiled.columns[i]
+        if data_column in resolve_context(
+            spec.context, compiled.context_columns, inputs, names[:i]
+        ):
+            return names[i]
+    return None
+
+
+def _gold_problems(compiled: Compiled, loaded: LoadedData) -> list[Problem]:
+    """``quality.gold`` against the data: the rows exist, the values are answers
+    of the column, and an answer key is nothing a model is shown."""
+    problems: list[Problem] = []
+    inputs, total = loaded.table.columns, len(loaded.table.rows)
+    names = [spec.name for spec in compiled.columns]
+    for gold in compiled.gold:
+        index = names.index(gold.column)
+        spec = compiled.columns[index]
+        here = ("columns", index, "quality", "gold")
+        if gold.data_column is not None:
+            at = pointer(*here, "column")
+            if gold.data_column not in inputs:
+                problems.append(
+                    Problem(
+                        at,
+                        f"{gold.data_column!r} is not an input column",
+                        f"use one of {', '.join(inputs)}",
+                    )
+                )
+            elif seen_by := _shown_to(compiled, inputs, index, gold.data_column):
+                problems.append(
+                    Problem(
+                        at,
+                        f"the model that fills {seen_by!r} is shown {gold.data_column!r}, so it"
+                        " cannot be the answer key",
+                        'give "context" (for the plan or for that column) without it',
+                    )
+                )
+            continue
+        seen: set[int] = set()
+        for place, (row, value) in enumerate(gold.labels or ()):
+            at = pointer(*here, "labels", place, "row")
+            if row >= total:
+                problems.append(
+                    Problem(
+                        at,
+                        f"the data has {total} rows; there is no row {row + 1}",
+                        "give the row number results returns, from 1",
+                    )
+                )
+            elif row in seen:
+                problems.append(Problem(at, "the row is labelled twice", "label it once"))
+            seen.add(row)
+            try:
+                canonical_value(spec, value)
+            except InvalidRequestError as error:
+                at = pointer(*here, "labels", place, "value")
+                problems.append(
+                    Problem(at, f"not an answer of this column: {error}", "give a valid answer")
                 )
     return problems
 
@@ -232,6 +347,7 @@ def check(
             return Checked(problems)
         problems = _plan_problems(plan)
         compiled = build(plan)
+        problems.extend(_quality_problems(compiled))
         problems.extend(_example_problems(plan, compiled))
         try:
             loaded = load_data(plan, base_dir, roots=roots)
@@ -239,6 +355,8 @@ def check(
             return Checked([*problems, *error.problems], compiled)
         problems.extend(_name_problems(plan, loaded.table.columns))
         problems.extend(_placeholder_problems(plan, loaded.table.columns))
+        if not problems:  # the gold checks take the columns to be sound
+            problems.extend(_gold_problems(compiled, loaded))
         return Checked(problems, compiled, loaded)
     except Exception as error:  # "never raises on bad input"
         return Checked(
