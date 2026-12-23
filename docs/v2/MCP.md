@@ -56,10 +56,16 @@ Then ask, for example: "Use odt to tag the sentiment of every row of `reviews.cs
 | `summary` | how often each value occurs per column, and failed, blocked, unsure and pending cells |
 | `results` | one page of rows; input values only with `include_inputs` |
 | `pause`, `resume`, `stop`, `retry_failed` | run control; `retry_failed` is refused when a person reviewed a failed cell |
+| `arena` | compares models on one column: a run per model over the rows with a gold label, or over `rows` rows without scores |
+| `arena_report` | each model's accuracy and interval, kappa, failures and seconds per cell, best first |
 | `export` | CSV, XLSX or JSONL to a new file |
 
 Adding hosts, trusting or draining a machine, widening where a project's data may go and deleting are not
 tools: a person does them.
+
+Gold labels in a submitted plan are recorded as an agent's, whatever the plan says, and never replace a
+person's; agreement with them is reported apart and is not accuracy. `arena` refuses a `:cloud` model for a
+project whose machines are all on this computer.
 
 ## Files
 
