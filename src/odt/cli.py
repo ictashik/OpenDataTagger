@@ -57,6 +57,7 @@ from odt.ingest import (
     read_table,
     store_table,
 )
+from odt.mcp_server.commands import add_parsers as add_agent_parsers
 
 _DESCRIPTION = (
     "OpenDataTagger v2: fill columns of a CSV using language models on your own machines."
@@ -736,6 +737,7 @@ def build_parser() -> argparse.ArgumentParser:
     importer = _command(commands, "import-v1", _import_v1, "bring over the projects of v1")
     importer.add_argument("folder", metavar="PATH/TO/AthensMT")
 
+    add_agent_parsers(commands)
     _add_serve(commands)
     return parser
 
