@@ -38,10 +38,15 @@ Open <http://127.0.0.1:8600> and sign in with the token `odt serve` printed the 
 (`http://127.0.0.1:11434`) under **Fleet** and probe it. Then, under **Projects**, drop in a file, add the
 columns you want, try a sample and run it all.
 
+No Ollama to hand? The [demo](demo/README.md) runs a whole job — twelve invented letters to a town council —
+against a stand-in model server, on one computer.
+
 Docker, settings and using a phone: [install guide](docs/v2/README.md).
 
 > [!NOTE]
-> v2 is new. So far it has been tested against stand-in model servers, not against a real set of machines.
+> How far to trust it: one trial of an earlier build (text columns, 12 synthetic rows) ran on real Ollama
+> servers without failures. Image generation, reference lookups and the router have only run against the fake
+> servers of the tests.
 
 ## Features
 
@@ -82,11 +87,24 @@ Docker, settings and using a phone: [install guide](docs/v2/README.md).
       each one goes wrong.
     </td>
   </tr>
+  <tr>
+    <td valign="top">
+      <b>Pictures, under your hand</b><br>
+      A column can make images on your own image server: style and aspect presets, retries, and a gallery to
+      approve, reject or zip.
+    </td>
+    <td valign="top">
+      <b>Answers from your documents</b><br>
+      Attach reference files to a project; a column can look things up in them as it works, and record which
+      files it used.
+    </td>
+  </tr>
 </table>
 
-Also: CSV, TSV, JSONL or XLSX in and CSV, XLSX or JSONL out; a command line (`odt`); an
-[MCP server](docs/v2/MCP.md) so a coding agent can run jobs from a [job file](docs/v2/PLANSPEC.md); run status
-on your phone; and a webhook when a run ends.
+Also: CSV, TSV, JSONL or XLSX in and CSV, XLSX or JSONL out; a graph view of the columns and their wires; a
+Models page that pulls and removes models on your hosts; a night shift that works only inside machine hours;
+a command line (`odt`); an [MCP server](docs/v2/MCP.md) so a coding agent can run jobs from a [job
+file](docs/v2/PLANSPEC.md); run status on your phone; and a webhook when a run ends.
 
 ## Screenshots
 
@@ -103,19 +121,28 @@ on your phone; and a webhook when a run ends.
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/phone-dark.png">
     <img src="docs/images/phone-light.png" width="136" alt="On a phone: the run is 63% done, with time left, machines working, rows to review, and Pause and Stop buttons.">
   </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/gallery-dark.png">
+    <img src="docs/images/gallery-light.png" width="320" alt="Gallery: made-up pictures from the fake image server, each card with Approve, Reject, Retry and Same seed buttons.">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/graph-dark.png">
+    <img src="docs/images/graph-light.png" width="320" alt="Graph view: the project's columns as nodes, and the wires that say which column each one builds on.">
+  </picture>
 </p>
 
 <p align="center">
-  <sub>Gold set · Arena · Run status on a phone<br>
+  <sub>Gold set · Arena · Run status on a phone · Gallery · Graph view<br>
   The tickets are invented and a stand-in server answers them, so speeds and scores here measure nothing.</sub>
 </p>
 
 ## Version 1
 
-The Django app you may already be running is still here, in [`AthensMT/`](AthensMT/README.md). It has what v2
-does not do yet, such as generating images and answering from reference files. To bring its projects into v2,
-without their results: `odt import-v1 path/to/your/AthensMT`.
+The Django app you may already be running is still here, in [`AthensMT/`](AthensMT/README.md), until the
+operator retires it. Its projects — the data and the columns, not the results — come into v2 with one
+command: `odt import-v1 path/to/your/AthensMT`. [Upgrade notes](docs/v2/UPGRADE.md).
 
 ## Licence
 
-[Apache-2.0](LICENSE). How it is built: [design](docs/v2/DESIGN.md).
+[Apache-2.0](LICENSE). How it is built: [design](docs/v2/DESIGN.md). Want to help?
+[CONTRIBUTING.md](CONTRIBUTING.md).
