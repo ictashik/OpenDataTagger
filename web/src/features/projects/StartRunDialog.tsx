@@ -16,15 +16,21 @@ function Choices({
   project,
   hosts,
   sample: startAsSample,
+  initialModels,
   onDone,
 }: {
   project: Project;
   hosts: Host[];
   sample: boolean;
+  initialModels?: readonly string[];
   onDone: () => void;
 }) {
-  const known = knownModels(hosts, project.allowed_machines);
-  const [picked, setPicked] = useState<string[] | null>(null);
+  const served = knownModels(hosts, project.allowed_machines);
+  // A model asked for stays in the list even when no machine lists it now.
+  const known = [...served, ...(initialModels ?? []).filter((tag) => !served.includes(tag))];
+  const [picked, setPicked] = useState<string[] | null>(() =>
+    initialModels ? [...initialModels] : null,
+  );
   const [sample, setSample] = useState(startAsSample);
   const [rows, setRows] = useState(String(DEFAULT_SAMPLE));
   const navigate = useNavigate();
@@ -165,7 +171,12 @@ function Choices({
   );
 }
 
-function Body(props: { project: Project; sample: boolean; onDone: () => void }) {
+function Body(props: {
+  project: Project;
+  sample: boolean;
+  initialModels?: readonly string[];
+  onDone: () => void;
+}) {
   const hosts = useQuery({
     queryKey: keys.hosts,
     queryFn: () => unwrap(api.GET("/api/hosts")),
@@ -179,10 +190,13 @@ export function StartRunDialog({
   project,
   open,
   onClose,
+  models,
 }: {
   project: Project;
   open: "full" | "sample" | null;
   onClose: () => void;
+  /** Chosen when the dialog opens (the Arena's "Use this model"). */
+  models?: readonly string[];
 }) {
   return (
     <Dialog open={open !== null} onOpenChange={(next) => !next && onClose()}>
@@ -190,7 +204,14 @@ export function StartRunDialog({
         title="Start a run"
         description="The columns are frozen as they are saved now."
       >
-        {open && <Body project={project} sample={open === "sample"} onDone={onClose} />}
+        {open && (
+          <Body
+            project={project}
+            sample={open === "sample"}
+            initialModels={models}
+            onDone={onClose}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
