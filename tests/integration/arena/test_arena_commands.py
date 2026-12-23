@@ -22,14 +22,14 @@ def test_gold_from_a_file_and_from_a_column(
     world: World, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     project = world.project(rows=4)
-    world.column(project)
+    column = world.column(project)
     labels = tmp_path / "labels.csv"
-    labels.write_text("row,value\n0,good\n1,bad\n2,\nx,good\n3,neither\n", encoding="utf-8")
+    labels.write_text("row,value\n1,good\n2,bad\n3,\nx,good\n4,neither\n5,good\n", encoding="utf-8")
     target = ("synthetic", "--column", "sentiment")
 
     code, out, _ = odt(capsys, "gold", "set", *target, "--file", str(labels))
     assert code == 1  # something was not stored
-    assert "2 labels stored" in out and "row x" in out and "row 3" in out
+    assert "2 labels stored" in out and "row x" in out and "row 4" in out and "row 5" in out
 
     code, out, _ = odt(capsys, "gold", "show", *target)
     assert code == 0 and "2 of 4 rows" in out and "2 by a person" in out
@@ -38,11 +38,19 @@ def test_gold_from_a_file_and_from_a_column(
     assert code == 0 and json.loads(out)["stored"] == 4
     code, out, _ = odt(capsys, "gold", "show", *target, "--json")
     assert [(x["row"], x["value"]) for x in json.loads(out)] == [
-        (0, "good"),
-        (1, "bad"),
-        (2, "good"),
-        (3, "bad"),
+        (1, "good"),
+        (2, "bad"),
+        (3, "good"),
+        (4, "bad"),
     ]
+    api = world.ok("GET", f"/api/projects/{project}/gold?column_id={column}")
+    assert [x["row"] for x in api["labels"]] == [0, 1, 2, 3]  # the API keeps its own
+
+    labels.write_text("row,value\n0,bad\n1,bad\n", encoding="utf-8")  # counted from 0
+    code, _, err = odt(capsys, "gold", "set", *target, "--file", str(labels))
+    assert code != 0 and "from 1" in err
+    code, out, _ = odt(capsys, "gold", "show", *target, "--json")
+    assert [x["value"] for x in json.loads(out)] == ["good", "bad", "good", "bad"]
 
     labels.write_text("answer\ngood\n", encoding="utf-8")
     code, _, err = odt(capsys, "gold", "set", *target, "--file", str(labels))

@@ -1103,7 +1103,7 @@ PLANSPEC.md, the schema and `capabilities()`, exactly as here.
 | Key | Holds | Milestone |
 |---|---|---|
 | `columns[].quality` | at most one of `cascade`, `consensus`, `verify` as in §20 (compiles to `extra.quality`), and optionally `gold` | M3 |
-| `columns[].quality.gold` | `{"source": "human"\|"agent", "labels": [{"row": 0, "value": "yes"}]}` or `{"source": …, "column": "<data column>"}`. `row` is the number `results` returns. Applied to the gold set, not part of the spec | M3 |
+| `columns[].quality.gold` | `{"source": "human"\|"agent", "labels": [{"row": 1, "value": "yes"}]}` or `{"source": …, "column": "<data column>"}`. `row` is the number `results` returns, from 1. Applied to the gold set, not part of the spec | M3 |
 | `references` | `{"embedding_model": "<tag>", "files": ["./codebook.pdf"]}`, under the path rules of PLANSPEC §5 | M4 |
 | `columns[].retrieval` | §23 | M4 |
 | `columns[].image` | output: §22's `extra.image`, `check` included | M4 |
@@ -1147,3 +1147,6 @@ odt ref add PROJECT FILE --embedding-model TAG ; odt ref list|remove
 odt images zip RUN --out images.zip
 odt machine hours HOST/MACHINE 22:00-07:00|always ; odt run … --at TIME
 ```
+
+Rows a person or an agent writes or reads by hand count from 1: a plan's gold, `results`, the labels file
+(`row,value`) and `odt gold`. The HTTP API's `row` and `row_idx` count from 0.
