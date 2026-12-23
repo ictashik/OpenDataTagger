@@ -276,6 +276,8 @@ class RunSummary(BaseModel):
     started_at: str | None
     finished_at: str | None
     machines: list[MachineSummary]
+    last_seq: int
+    """The newest change of the run's cells: ``events?since=`` it."""
 
 
 class RunListItem(RunSummary):
@@ -283,6 +285,20 @@ class RunListItem(RunSummary):
     sample_rows: int | None
     priority: int
     created_at: str
+
+
+class RunColumn(BaseModel):
+    id: str
+    version_id: str
+    spec: ColumnSpec
+
+
+class RunColumnsOut(BaseModel):
+    """What the run froze when it started (I2), whatever the project holds now."""
+
+    inputs: list[str]
+    """The input columns of the data the run reads."""
+    outputs: list[RunColumn]
 
 
 class RowIndexOut(BaseModel):

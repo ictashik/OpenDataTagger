@@ -51,7 +51,8 @@ async def _keep_an_engine(state: ServerState) -> None:
     while not state.stopping.is_set():
         if not engine_is_running(state.settings.data_dir):
             try:
-                await Engine(state.settings.data_dir).run_forever(state.stopping)
+                engine = Engine(state.settings.data_dir, webhook_url=state.settings.webhook_url)
+                await engine.run_forever(state.stopping)
             except EngineBusy:
                 pass
             except Exception:

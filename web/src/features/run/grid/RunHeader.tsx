@@ -28,7 +28,7 @@ export function actionLabel(action: RunAction, run: RunSummary): string {
 function pace(run: RunSummary): string {
   if (run.status !== "running") return "";
   const left = run.eta_seconds === null ? "" : ` · ~${formatDuration(run.eta_seconds)}`;
-  return `${formatCount(run.rate_per_min)} cells/min${left}`;
+  return `${formatCount(Math.round(run.rate_per_min))} cells/min${left}`;
 }
 
 export function RunHeader() {
@@ -76,7 +76,7 @@ export function RunHeader() {
         <StatusBadge kind="run" status={run.status} />
         <ProgressBar
           label="Run progress"
-          className="hidden w-28 xl:flex"
+          className="hidden w-16 xl:flex 2xl:w-28"
           total={total}
           segments={[
             { value: answered, tone: "ok" },
@@ -90,37 +90,39 @@ export function RunHeader() {
         <span className="text-muted" title="Rate and time left">
           {pace(run)}
         </span>
-        <span aria-hidden className="flex-1" />
-        {run.needs_review > 0 && (
-          <Link to="?filter=flagged" replace className="rounded-full text-attention">
-            {formatCount(run.needs_review)} to review
-          </Link>
-        )}
-        {blocked > 0 && (
-          <Link to="?filter=blocked" replace className="rounded-full text-attention">
-            {formatCount(blocked)} blocked
-          </Link>
-        )}
-        {failed > 0 && (
-          <Link to="?filter=failed" replace className="rounded-full text-failed">
-            {formatCount(failed)} failed
-          </Link>
-        )}
-        <Button size="sm" variant="ghost" onClick={() => live.setExporting(true)}>
-          Export
-        </Button>
-        {actions.map((action) => (
-          <Button
-            key={action}
-            size="sm"
-            variant={action === "stop" ? "danger" : action === "resume" ? "primary" : "default"}
-            disabled={acting}
-            kbd={action === "pause" ? "space" : undefined}
-            onClick={() => (action === "stop" ? live.setConfirmingStop(true) : act(action))}
-          >
-            {actionLabel(action, run)}
+        {/* Kept together: when the bar is full they take the next line as one. */}
+        <span className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          {run.needs_review > 0 && (
+            <Link to="?filter=flagged" replace className="rounded-full text-attention">
+              {formatCount(run.needs_review)} to review
+            </Link>
+          )}
+          {blocked > 0 && (
+            <Link to="?filter=blocked" replace className="rounded-full text-attention">
+              {formatCount(blocked)} blocked
+            </Link>
+          )}
+          {failed > 0 && (
+            <Link to="?filter=failed" replace className="rounded-full text-failed">
+              {formatCount(failed)} failed
+            </Link>
+          )}
+          <Button size="sm" variant="ghost" onClick={() => live.setExporting(true)}>
+            Export
           </Button>
-        ))}
+          {actions.map((action) => (
+            <Button
+              key={action}
+              size="sm"
+              variant={action === "stop" ? "danger" : action === "resume" ? "primary" : "default"}
+              disabled={acting}
+              kbd={action === "pause" ? "space" : undefined}
+              onClick={() => (action === "stop" ? live.setConfirmingStop(true) : act(action))}
+            >
+              {actionLabel(action, run)}
+            </Button>
+          ))}
+        </span>
       </TopBarContent>
       <StopDialog
         open={live.confirmingStop}

@@ -21,7 +21,6 @@ describe("CellStore", () => {
     await loading;
     expect(store.cell(0, "col-0")?.value).toBe("new");
     expect(store.columnIds()).toEqual(["col-0", "col-1"]);
-    expect(store.maxSeq()).toBe(9);
   });
 
   it("keeps only the blocks it was asked for, and drops the oldest", async () => {

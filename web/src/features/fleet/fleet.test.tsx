@@ -1,7 +1,8 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fakeApi, host, machine } from "@/features/projects/fakeApi";
+import { FakeEventSource } from "@/features/run/test/fakeRun";
 import { renderApp } from "@/test/renderApp";
 import { commonVersion, type Machine } from "./data";
 
@@ -76,6 +77,7 @@ describe("fleet", () => {
 
 describe("machine lanes", () => {
   it("shows each machine's slots, rate and state under the run", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
     fakeApi({
       // A whole summary: the grid and header above the lanes read it too.
       "GET /api/runs/r1": {
@@ -98,6 +100,7 @@ describe("machine lanes", () => {
         needs_review: 0,
         rate_per_min: 0,
         eta_seconds: null,
+        last_seq: 0,
         machines: [
           { id: "1", name: "alpha", state: "working", in_flight: 1, slots: 2, rate_per_min: 14 },
           { id: "2", name: "beta", state: "not_allowed", in_flight: 0, slots: 1, rate_per_min: 0 },
@@ -110,5 +113,21 @@ describe("machine lanes", () => {
     expect(alpha).toHaveTextContent("alpha14 /minworking");
     expect(within(alpha).getByRole("img", { name: "1 of 2 slots busy" })).toBeInTheDocument();
     expect(beta).toHaveTextContent("not allowed");
+
+    // The stream's summary moves the lanes with the header: no lane says
+    // "working" under a header that says finished.
+    await waitFor(() => expect(FakeEventSource.all.length).toBeGreaterThan(0));
+    const run = await (await fetch(new Request("http://localhost/api/runs/r1"))).json();
+    act(() =>
+      FakeEventSource.all.at(-1)?.emit("summary", {
+        ...run,
+        status: "finished",
+        machines: [
+          { id: "1", name: "alpha", state: "idle", in_flight: 0, slots: 2, rate_per_min: 0 },
+        ],
+      }),
+    );
+    await waitFor(() => expect(within(lanes).getAllByRole("listitem")).toHaveLength(1));
+    expect(within(lanes).getByRole("listitem")).toHaveTextContent("alpha—idle");
   });
 });
