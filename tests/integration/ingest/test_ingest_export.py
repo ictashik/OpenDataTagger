@@ -231,3 +231,31 @@ def test_an_unknown_run_or_format_is_refused(conn: sqlite3.Connection) -> None:
         export_run(conn, "nothing")
     with pytest.raises(IngestError, match="csv, xlsx, jsonl"):
         export_run(conn, "nothing", fmt="parquet")
+
+
+def test_the_sources_a_model_saw_are_exported(conn: sqlite3.Connection) -> None:
+    """§12, §23: ``name_sources`` for a column whose cells used reference data."""
+    run_id, cells = _run(conn)
+    _done(conn, run_id, cells[0, "mood"], "good")
+    repo_cells.set_sources(conn, cells[0, "mood"], ["codes.csv row 2", "=manual.pdf p. 4"])
+    _done(conn, run_id, cells[1, "mood"], "bad")
+    _done(conn, run_id, cells[0, "score"], "1")
+
+    table = read_table(export_run(conn, run_id).data)
+
+    assert table.columns[2:5] == ("mood", "mood_exp", "mood_sources")
+    assert "score_sources" not in table.columns
+    assert [row["mood_sources"] for row in table.rows][:2] == [
+        "codes.csv row 2; =manual.pdf p. 4",
+        "",
+    ]
+    assert repo_cells.rerun_cell(conn, cells[0, "mood"]) is not None  # the passages go with it
+    assert "mood_sources" not in read_table(export_run(conn, run_id).data).columns
+
+
+def test_a_source_that_looks_like_a_formula_is_guarded(conn: sqlite3.Connection) -> None:
+    run_id, cells = _run(conn)
+    _done(conn, run_id, cells[0, "mood"], "good")
+    repo_cells.set_sources(conn, cells[0, "mood"], ["=cmd.csv row 1"])
+    table = read_table(export_run(conn, run_id).data)
+    assert table.rows[0]["mood_sources"] == "'=cmd.csv row 1"
