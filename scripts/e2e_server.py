@@ -7,7 +7,8 @@ Starts ``odt serve`` on an empty data directory, two fake Ollama servers and a
 fake image server, on the port and the three after it: the first Ollama answers
 at once with the model ``tiny:1b``, the second slowly with ``slow:7b``, so that a
 run lasts long enough to be paused; the image server draws made-up pictures with
-``fake/pictures``. Stops everything, and removes the data, when told to stop.
+``fake/pictures`` and ``fake/sketches``. Stops everything, and removes the data,
+when told to stop.
 """
 
 from __future__ import annotations
@@ -31,7 +32,10 @@ def main() -> int:
     commands = [
         [*fake, "--port", str(port + 1), "--model", "tiny:1b", "--delay", "0.05"],
         [*fake, "--port", str(port + 2), "--model", "slow:7b", "--delay", "0.8"],
-        [sys.executable, "-m", "odt.testing.fake_sd", "--port", str(port + 3), "--delay", "0.1"],
+        [
+            *[sys.executable, "-m", "odt.testing.fake_sd", "--port", str(port + 3)],
+            *["--delay", "0.1", "--model", "fake/pictures", "--model", "fake/sketches"],
+        ],
         [sys.executable, "-m", "odt.cli", "serve", "--port", str(port)],
     ]
     children: list[subprocess.Popen[bytes]] = []
