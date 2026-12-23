@@ -40,6 +40,8 @@ def test_every_route_of_the_design_exists() -> None:
     GET /api/projects/1/columns
     POST /api/projects/1/columns
     PATCH /api/columns/1
+    PUT /api/columns/1/position
+    GET /api/projects/1/graph
     POST /api/projects/1/preview
     GET /api/projects/1/runs
     POST /api/projects/1/runs
