@@ -203,10 +203,13 @@ def test_i5_no_get_changes_anything(app: FastAPI, api: Api, data_dir: Path) -> N
         f"/api/projects/{project_id}/arenas",
         json={"column_id": column["id"], "contenders": [{"models": ["m"]}]},
     )
+    # A pull for the job route to report: it fails at once, nothing listening there.
+    pull = api.ok("POST", f"/api/hosts/{host['id']}/models/pull", json={"name": "m"})
     before = everything(data_dir / DB_FILENAME)
 
     ids = {"project_id": project_id, "run_id": run_id, "cell_id": str(first.id)}
     ids["arena_id"] = arena["id"]
+    ids["job"] = pull["id"]
     ids["image_id"] = "synthetic"
     queries = {
         "/api/projects/{project_id}/gold": f"?column_id={column['id']}",
