@@ -360,14 +360,14 @@ async def test_only_an_allowed_image_server_gets_rows(
     assert (asked(allowed), asked(other)) == (4, 0)
 
 
-async def test_quality_settings_and_checks_are_refused_not_ignored(
+async def test_quality_settings_and_a_broken_check_are_refused_not_ignored(
     conn: sqlite3.Connection, servers: Servers
 ) -> None:
     await servers.add()
     checked = picture(check={"model": "fake-model"})
     reviewed = replace(picture(), extra=picture().extra | {"quality": {"verify": {"by": ["m"]}}})
     for name, column, reason in (
-        ("checked", checked, "cannot check images"),
+        ("checked", checked, "image.check.model: not a key"),
         ("reviewed", reviewed, "no quality settings"),
     ):
         project = make_project(conn, [column], rows=1, name=name)
