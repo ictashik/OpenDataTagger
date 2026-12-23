@@ -1,0 +1,17 @@
+# Only what Dockerfile.v2 copies reaches the build.
+*
+!pyproject.toml
+!LICENSE
+!uv.lock
+!src
+!scripts
+!web
+web/node_modules
+web/dist
+web/coverage
+web/openapi.json
+web/src/api/schema.d.ts
+**/__pycache__
+**/.env*
+**/*.sqlite3
+**/*.csv

@@ -1,0 +1,99 @@
+/*
+ * The light behind a cell (CellLight.tsx): a wash faint enough to read through,
+ * and a line along the bottom whose bright end is what the eye follows.
+ * --light-time, --light-from and --light-strength are set on each one.
+ */
+.cell-light {
+  --light-tone: var(--working);
+  --light-wash: 10%;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: var(--light-strength);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--light-tone) calc(var(--light-wash) / 3), transparent) 55%,
+    color-mix(in srgb, var(--light-tone) var(--light-wash), transparent)
+  );
+}
+
+.cell-light::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent 8%,
+    color-mix(in srgb, var(--light-tone) 40%, transparent) 70%,
+    var(--light-tone)
+  );
+}
+
+/*
+ * On white a brighter amber reads as light, where the working text token reads
+ * as shade. The two selectors follow tokens.css: the system, then the choice.
+ */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .cell-light:not(.cell-light-answered) {
+    --light-tone: #d9a300;
+  }
+}
+:root[data-theme="light"] .cell-light:not(.cell-light-answered) {
+  --light-tone: #d9a300;
+}
+
+/* Crosses like a critically damped spring, then breathes if the call runs late. */
+.cell-light-crossing {
+  animation:
+    cell-light-cross var(--light-time) linear var(--light-from) both,
+    cell-light-breathe 1.8s ease-in-out calc(var(--light-time) + var(--light-from)) infinite;
+  animation-timing-function:
+    linear(
+      0, 0.031, 0.106, 0.203, 0.307, 0.41, 0.506, 0.595, 0.673, 0.741, 0.8, 0.85, 0.892, 0.927, 0.956,
+      0.98, 1
+    ),
+    ease-in-out;
+}
+
+/* No call has been seen yet, so there is no speed to show. */
+.cell-light-waiting {
+  animation: cell-light-breathe 1.8s ease-in-out var(--light-from) infinite;
+}
+
+.cell-light-answered {
+  --light-tone: var(--accent);
+  animation: cell-light-fade var(--light-time) ease-in var(--light-from) both;
+}
+
+@keyframes cell-light-cross {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes cell-light-breathe {
+  50% {
+    opacity: calc(var(--light-strength) * 0.45);
+  }
+}
+
+@keyframes cell-light-fade {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cell-light {
+    animation: none;
+  }
+  .cell-light-answered {
+    display: none;
+  }
+}

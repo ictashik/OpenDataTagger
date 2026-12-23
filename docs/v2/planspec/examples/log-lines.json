@@ -1,0 +1,15 @@
+{
+  "planspec": 1,
+  "name": "log-lines",
+  "data": {"lines": {"path": "./app.log"}, "limit": 2000},
+  "columns": [
+    {
+      "name": "kind",
+      "type": "category",
+      "prompt": "Classify this log line.",
+      "options": ["error", "warning", "request", "noise"],
+      "explain": false
+    }
+  ],
+  "run": {"models": ["llama3.2:1b"]}
+}

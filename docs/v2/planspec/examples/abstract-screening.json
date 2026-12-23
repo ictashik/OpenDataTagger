@@ -1,0 +1,25 @@
+{
+  "planspec": 1,
+  "name": "abstract-screening",
+  "description": "First-pass screening of abstracts for a review.",
+  "data": {"file": "./abstracts.csv"},
+  "context": ["title", "abstract"],
+  "columns": [
+    {
+      "name": "include",
+      "type": "category",
+      "prompt": "Include if the study is a randomised trial in adults. Judge only from the title and abstract.",
+      "options": ["include", "exclude"],
+      "unsure": true,
+      "think": "low"
+    },
+    {
+      "name": "exclusion_reason",
+      "type": "category",
+      "prompt": "Why was it excluded?",
+      "options": ["not a trial", "not adults", "other"],
+      "condition": {"field": "include", "op": "==", "value": "exclude", "default": "N/A", "send_context": true}
+    }
+  ],
+  "run": {"models": ["qwen3:8b"], "sample": 20}
+}

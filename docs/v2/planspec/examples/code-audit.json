@@ -1,0 +1,31 @@
+{
+  "planspec": 1,
+  "name": "code-audit",
+  "data": {"folder": {"path": "./src", "glob": "**/*.py", "max_file_bytes": 40000}},
+  "columns": [
+    {
+      "name": "concerns",
+      "type": "labels",
+      "prompt": "Which of these does the file do?",
+      "options": [
+        {"value": "auth", "means": "checks identity or permission"},
+        {"value": "io", "means": "reads or writes files or the network"},
+        {"value": "sql", "means": "builds or runs database queries"}
+      ]
+    },
+    {
+      "name": "needs_review",
+      "type": "bool",
+      "prompt": "Is there something here a careful reviewer should look at?",
+      "think": "medium"
+    },
+    {
+      "name": "summary",
+      "type": "text",
+      "prompt": "Say what the file is for.",
+      "max_words": 25,
+      "explain": false
+    }
+  ],
+  "run": {"models": ["qwen3:8b"], "machines": "this_computer"}
+}

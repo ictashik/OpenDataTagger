@@ -1,0 +1,18 @@
+{
+  "planspec": 1,
+  "name": "conversation-acts",
+  "data": {
+    "file": "./turns.jsonl",
+    "window": {"column": "utterance", "group_by": "conversation", "order_by": "turn", "before": 3, "as": "earlier"}
+  },
+  "context": ["speaker", "utterance", "earlier"],
+  "columns": [
+    {
+      "name": "act",
+      "type": "category",
+      "prompt": "What is this turn doing, given the earlier turns?",
+      "options": ["question", "answer", "request", "acknowledgement", "other"]
+    }
+  ],
+  "run": {"models": ["qwen3:8b"], "sample": 50}
+}

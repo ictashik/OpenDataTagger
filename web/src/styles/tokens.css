@@ -1,0 +1,64 @@
+/*
+ * DESIGN §13 tokens. Both dark blocks must stay identical (tokens.test.ts checks
+ * that, and WCAG AA contrast).
+ *   accent    primary action, and "ok"
+ *   working   yellow. It means working and nothing else.
+ *   attention orange, you are needed (review, waiting)
+ *   failed    red, you are needed
+ * The *-soft colours are cell and row tints behind the same tone's text.
+ */
+:root {
+  color-scheme: light;
+  --bg: #f5f7f5;
+  --panel: #ffffff;
+  --line: #dbe1dc;
+  --ink: #131a16;
+  --muted: #57635c;
+  --accent: #0b7350;
+  --working: #8a6d00;
+  --attention: #9a5300;
+  --failed: #b42318;
+  --on-accent: #ffffff;
+  --accent-soft: #e3f3ea;
+  --working-soft: #fdf8e4;
+  --attention-soft: #fcefdc;
+  --failed-soft: #fdebe9;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0a0c0b;
+    --panel: #121514;
+    --line: #242a27;
+    --ink: #e8eeea;
+    --muted: #7f8b85;
+    --accent: #3ecf8e;
+    --working: #ffd60a;
+    --attention: #ff9a00;
+    --failed: #ff4d42;
+    --on-accent: #04130c;
+    --accent-soft: #0d241a;
+    --working-soft: #262104;
+    --attention-soft: #2a1c04;
+    --failed-soft: #2b0d0b;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0a0c0b;
+  --panel: #121514;
+  --line: #242a27;
+  --ink: #e8eeea;
+  --muted: #7f8b85;
+  --accent: #3ecf8e;
+  --working: #ffd60a;
+  --attention: #ff9a00;
+  --failed: #ff4d42;
+  --on-accent: #04130c;
+  --accent-soft: #0d241a;
+  --working-soft: #262104;
+  --attention-soft: #2a1c04;
+  --failed-soft: #2b0d0b;
+}
