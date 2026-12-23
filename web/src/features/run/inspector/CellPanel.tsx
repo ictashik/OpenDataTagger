@@ -101,7 +101,10 @@ export function CellPanel({
           <p className="text-muted">The model answered: {shownValue(cell.value)}</p>
         )}
         {waiting && <p className="font-sans text-muted">{waiting}</p>}
-        {cell.error && <p className="break-words text-failed">✕ {cell.error}</p>}
+        {/* Once a person has answered, the old error is in the attempts. */}
+        {cell.error && !cell.review && (
+          <p className="break-words text-failed">✕ {cell.error}</p>
+        )}
       </div>
       {cell.explanation && <p className="font-sans break-words">{cell.explanation}</p>}
 
@@ -117,8 +120,15 @@ export function CellPanel({
       ) : (
         <>
           <div role="group" aria-label="Actions" className="flex flex-wrap gap-1.5">
+            {/* Not the filled variant: its key hint would not be readable on it. */}
             {can.accept && (
-              <Button size="sm" variant="primary" kbd="A" disabled={pending} onClick={actions.accept}>
+              <Button
+                size="sm"
+                className="border-accent text-accent"
+                kbd="A"
+                disabled={pending}
+                onClick={actions.accept}
+              >
                 Accept
               </Button>
             )}

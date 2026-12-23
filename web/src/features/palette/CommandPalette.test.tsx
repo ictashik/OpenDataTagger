@@ -35,8 +35,8 @@ describe("command palette", () => {
     const { server, user } = await open();
     await user.keyboard("{Control>}k{/Control}");
     const dialog = await palette();
-    await user.type(within(dialog).getByRole("combobox"), "pause");
-    await user.keyboard("{Enter}");
+    await waitFor(() => expect(within(dialog).getByRole("combobox")).toHaveFocus());
+    await user.keyboard("pause{Enter}");
     await waitFor(() => expect(server.posts().map((p) => p.path)).toEqual(["/api/runs/r1/pause"]));
     expect(screen.queryByRole("dialog")).toBeNull();
   });

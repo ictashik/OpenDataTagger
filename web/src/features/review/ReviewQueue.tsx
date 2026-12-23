@@ -21,7 +21,16 @@ import { useQueue } from "./useQueue";
 const BEFORE = 20;
 const AFTER = 60;
 
-export function ReviewQueue({ run, mode }: { run: RunSummary; mode: ReviewMode }) {
+export function ReviewQueue({
+  run,
+  mode,
+  onCheckAll,
+}: {
+  run: RunSummary;
+  mode: ReviewMode;
+  /** Switches to the unreviewed answers. */
+  onCheckAll: () => void;
+}) {
   useKeyHints([
     { keys: "J K", label: "next, previous" },
     { keys: "A", label: "accept" },
@@ -98,6 +107,8 @@ export function ReviewQueue({ run, mode }: { run: RunSummary; mode: ReviewMode }
       <Button onClick={queue.lookFurther}>Look further</Button>
     ) : position > 0 ? (
       <Button onClick={() => step(-1)}>Back to the last one</Button>
+    ) : mode !== "all" ? (
+      <Button onClick={onCheckAll}>Check unreviewed answers</Button>
     ) : undefined;
     return (
       <EmptyState
@@ -107,7 +118,7 @@ export function ReviewQueue({ run, mode }: { run: RunSummary; mode: ReviewMode }
         {reviewed > 0
           ? `You reviewed ${formatCount(reviewed)} ${reviewed === 1 ? "answer" : "answers"}.`
           : mode === "flagged"
-            ? "No answer of this run is flagged. Unreviewed answers can be checked anyway."
+            ? "No answer of this run is flagged."
             : mode === "failed"
               ? "No failed cell of this run is waiting for a person."
               : "No answer of this run is waiting for a review."}

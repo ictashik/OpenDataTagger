@@ -98,7 +98,15 @@ export default function ReviewPage() {
       >
         {() =>
           // The queue is rebuilt when the run or what is shown changes.
-          run && mode && <ReviewQueue key={`${run.id}:${mode}`} run={run} mode={mode} />
+          run &&
+          mode && (
+            <ReviewQueue
+              key={`${run.id}:${mode}`}
+              run={run}
+              mode={mode}
+              onCheckAll={() => show({ show: "all" })}
+            />
+          )
         }
       </QueryState>
     </div>

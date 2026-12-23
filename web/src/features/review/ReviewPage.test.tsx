@@ -59,10 +59,13 @@ describe("review queue", () => {
     expect(server.posts()).toEqual([]);
   });
 
-  it("says when nothing is flagged", async () => {
+  it("says when nothing is flagged, and offers the unreviewed answers", async () => {
     fakeRun();
+    const user = userEvent.setup();
     renderApp("/projects/p1/review?show=flagged");
     expect(await screen.findByText("Nothing to review", undefined, slow)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Check unreviewed answers" }));
+    expect(await screen.findByRole("list", { name: "Queue" }, slow)).toBeInTheDocument();
   });
 });
 
