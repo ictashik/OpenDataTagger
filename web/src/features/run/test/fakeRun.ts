@@ -97,6 +97,8 @@ export interface FakeRunOptions {
   projectChanged?: boolean;
   /** The summary's newest change; by default the highest `seq` of the cells. */
   lastSeq?: number;
+  /** What the one attempt of every cell reasoned; by default nothing. */
+  thinking?: { text: string; chars: number };
 }
 
 export function fakeRun({
@@ -106,6 +108,7 @@ export function fakeRun({
   wait_reason = null,
   projectChanged = false,
   lastSeq,
+  thinking,
 }: FakeRunOptions = {}) {
   const all =
     cells ??
@@ -221,7 +224,7 @@ export function fakeRun({
         ...found,
         run_id: "r1",
         attempts: [
-          { id: 1, host_id: "h", served_by: found.machine, model: "tiny", started_at: "2026-01-02T00:00:00+00:00", elapsed_ms: 900, outcome: "ok", error: null, prompt_tokens: 12, completion_tokens: 3 },
+          { id: 1, host_id: "h", served_by: found.machine, model: "tiny", started_at: "2026-01-02T00:00:00+00:00", elapsed_ms: 900, outcome: "ok", error: null, prompt_tokens: 12, completion_tokens: 3, thinking: thinking?.text ?? null, thinking_chars: thinking?.chars ?? null },
         ],
         prompt: {
           messages: [{ role: "user", content: `About item ${found.row_idx + 1}` }],
