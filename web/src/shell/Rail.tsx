@@ -1,6 +1,7 @@
 import { NavLink, useLocation, useParams } from "react-router";
 import { useShellSlots } from "@/components/shell-slots";
 import { cn } from "@/lib/cn";
+import { featureRail } from "./features";
 
 interface Item {
   to: string;
@@ -48,12 +49,25 @@ export function Rail() {
           <RailLink to={`/projects/${id}/columns`} label="Columns" />
           <RailLink to={`/projects/${id}/runs`} label="Runs" alsoUnder="/runs/" />
           <RailLink to={`/projects/${id}/review`} label="Review" count={project?.reviewCount} />
+          {featureRail.map(
+            (entry) =>
+              "project" in entry && (
+                <RailLink
+                  key={entry.label}
+                  to={`/projects/${id}/${entry.project}`}
+                  label={entry.label}
+                />
+              ),
+          )}
         </ul>
       )}
       <ul className="grid gap-px">
         <RailLink to="/projects" label="Projects" end />
         <RailLink to="/fleet" label="Fleet" />
         <RailLink to="/models" label="Models" />
+        {featureRail.map(
+          (entry) => "to" in entry && <RailLink key={entry.label} to={entry.to} label={entry.label} />,
+        )}
       </ul>
     </nav>
   );

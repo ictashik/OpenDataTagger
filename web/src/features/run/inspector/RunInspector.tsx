@@ -4,6 +4,7 @@ import { useCallback, useRef } from "react";
 import { useCommands, type Command } from "@/features/palette/registry";
 import { useKeyHints } from "@/components/shell-slots";
 import { EmptyState, LoadingState } from "@/components/states";
+import { InspectorPanels } from "@/shell/InspectorPanels";
 import { useRunView } from "../context";
 import { BLOCK_ROWS, blockOf, type CellView } from "../grid/cellStore";
 import { isOnControl, isShortcut } from "../grid/keyGuard";
@@ -97,6 +98,14 @@ export function RunInspector() {
             actions={actions}
             onFresh={apply}
           />
+          {summary && (
+            <InspectorPanels
+              projectId={summary.project_id}
+              runId={runId}
+              columnName={columnName}
+              cell={cell}
+            />
+          )}
         </>
       )}
     </div>
