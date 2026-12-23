@@ -7,6 +7,7 @@ answer is kept as a vote, the cell's own included.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Sequence
 from dataclasses import replace
@@ -28,6 +29,7 @@ from odt.domain.quality import (
     disagreement,
     escalates,
     first_call_additions,
+    items_flag,
     quality_of,
     tally,
     verify_messages,
@@ -53,6 +55,28 @@ def _keep(held: Vote, flag: str | None = None, vote: Ballot | None = None) -> Do
 
 def _answers(state: CellState) -> list[Vote]:
     return [vote for vote in state.votes if vote.role != "verdict"]
+
+
+def _verdicts(state: CellState) -> list[Vote]:
+    return [vote for vote in state.votes if vote.role == "verdict"]
+
+
+def _items(value: str) -> list[str]:
+    """The items of a list answer, each as compact JSON, the way the stored value
+    holds it (§20)."""
+    return [
+        json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in json.loads(value)
+    ]
+
+
+def _rejected(verdicts: Sequence[Vote | Ballot]) -> list[tuple[int, str]]:
+    """``(item, reason)`` of every item whose verdict, the items' verdicts being
+    in the order of the list, was no."""
+    return [
+        (item, verdict.explanation or "")
+        for item, verdict in enumerate(verdicts, start=1)
+        if verdict.value == "no"
+    ]
 
 
 class _QualitySteps(PlainSteps):
@@ -180,11 +204,14 @@ class VerifySteps(_QualitySteps):
         # The reviewer is another model doing another job: how it thinks, and so
         # how much it may write, is the verify setting's, not the column's (§20).
         judging = replace(spec, think=self.mode.think, max_tokens=self.mode.max_tokens)
+        proposed = held[0].value
+        if self.mode.items:  # the item after the last one with a verdict
+            proposed = _items(proposed)[len(_verdicts(state))]
         return Call(
             role="verdict",
             models=self.mode.by,
             messages=verify_messages(
-                record, context, spec.prompt, held[0].value, before_task=state.before_task
+                record, context, spec.prompt, proposed, before_task=state.before_task
             ),
             schema=dict(VERIFY_SCHEMA),
             think=judging.think,
@@ -196,16 +223,30 @@ class VerifySteps(_QualitySteps):
     def on_answer(self, state: CellState, call: Call, answer: ParsedAnswer) -> Decision:
         assert answer.value is not None
         if call.role != "verdict":
-            return Continue(vote=Ballot("answer", answer.value, answer.explanation))
+            ballot = Ballot("answer", answer.value, answer.explanation)
+            if self.mode.items and not _items(answer.value):  # nothing to ask about
+                return Done(answer.value, answer.explanation, vote=ballot)
+            return Continue(vote=ballot)
         verdict = Ballot("verdict", answer.value, answer.explanation)
-        flag = None if answer.value == "yes" else _flag(f"verify: {answer.explanation}")
-        return _keep(_answers(state)[0], flag, verdict)
+        held = _answers(state)[0]
+        if not self.mode.items:
+            flag = None if answer.value == "yes" else _flag(f"verify: {answer.explanation}")
+            return _keep(held, flag, verdict)
+        heard: list[Vote | Ballot] = [*_verdicts(state), verdict]
+        if len(heard) < len(_items(held.value)):
+            return Continue(vote=verdict)
+        return _keep(held, items_flag(_rejected(heard)), verdict)
 
     def on_given_up(self, state: CellState, call: Call, error: str) -> Done | Failed:
         held = _answers(state)
         if not held:
             return Failed(error)
-        return _keep(held[0], _flag(f"unverified: {error}"))
+        if not self.mode.items:
+            return _keep(held[0], _flag(f"unverified: {error}"))
+        heard = _verdicts(state)
+        # This item and those after it, which are not asked about.
+        left = (len(heard) + 1, len(_items(held[0].value)), error)
+        return _keep(held[0], items_flag(_rejected(heard), left))
 
 
 def steps_for(spec: ColumnSpec) -> Steps | None:

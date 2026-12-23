@@ -221,6 +221,10 @@
               "minimum": 1,
               "maximum": 200000,
               "description": "Token limit of the verdict, at least 512. Omit for automatic."
+            },
+            "items": {
+              "type": "boolean",
+              "description": "Check each item of a list answer with its own call. For labels or another array answer."
             }
           }
         },

@@ -36,6 +36,23 @@ describe("flagInWords", () => {
     );
   });
 
+  it("names the items a checker rejected, and those it never checked", () => {
+    expect(flagInWords("verify: item 2: not a fruit; item 3")).toBe(
+      "A checker rejected items of the list — item 2: not a fruit; item 3. Check them.",
+    );
+    expect(flagInWords("verify: item 1: too green; unverified: items 2 to 3: timed out")).toBe(
+      "A checker rejected items of the list — item 1: too green. " +
+        "The checker was given up on items 2 to 3 (timed out), so they went unchecked. Check them.",
+    );
+    expect(flagInWords("unverified: item 2: timed out")).toBe(
+      "The checker was given up on item 2 (timed out), so it went unchecked. Check the list.",
+    );
+    // A reason about a whole answer that happens to start like a list's.
+    expect(flagInWords("verify: item 1 is not mentioned")).toBe(
+      "A checker said the answer is wrong: item 1 is not mentioned. Check it.",
+    );
+  });
+
   it("leaves a shape it does not know as it is", () => {
     expect(flagInWords("something else entirely")).toBe("something else entirely");
   });
