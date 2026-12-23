@@ -403,6 +403,10 @@ class Attempt(BaseModel):
     error: str | None
     prompt_tokens: int | None
     completion_tokens: int | None
+    thinking: str | None
+    """The model's reasoning, at most 16384 characters of it (§27)."""
+    thinking_chars: int | None
+    """The characters the server sent, which may be more than ``thinking``."""
 
 
 class Vote(BaseModel):
