@@ -1,0 +1,17 @@
+{
+  "planspec": 1,
+  "name": "codebook-coding",
+  "description": "Code complaints against a written codebook, on this computer.",
+  "data": {"file": "./complaints.csv"},
+  "references": {"embedding_model": "nomic-embed-text:latest", "files": ["./codebook.md"]},
+  "columns": [
+    {
+      "name": "theme",
+      "type": "category",
+      "prompt": "Which theme of the reference codebook does this complaint fall under?",
+      "options": ["delivery", "billing", "quality", "other"],
+      "retrieval": {"top_k": 3}
+    }
+  ],
+  "run": {"models": ["qwen3:8b"], "machines": "this_computer"}
+}
