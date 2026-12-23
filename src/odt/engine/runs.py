@@ -45,6 +45,16 @@ from odt.domain import (
     render_prompt,
     resolve_context,
 )
+from odt.domain.quality import (
+    SAME,
+    Cascade,
+    Consensus,
+    Quality,
+    QualityError,
+    Verify,
+    first_call_additions,
+    quality_of,
+)
 
 #: The database inside ``$ODT_DATA_DIR`` (§15).
 DB_FILENAME = "odt.sqlite3"
@@ -187,6 +197,19 @@ def _fleet(conn: sqlite3.Connection) -> list[tuple[fleet.Machine, fleet.Host]]:
 
 
 @dataclass(frozen=True)
+class ModelNeed:
+    """One model a column needs, and who could answer with it now (§20)."""
+
+    column: str
+    role: str
+    """What its answer is: ``answer``, ``escalation``, ``voter`` or ``verdict``."""
+    models: tuple[str, ...]
+    """Tags treated as the same model."""
+    machines: tuple[str, ...]
+    """``HOST/MACHINE`` of those that would take the call."""
+
+
+@dataclass(frozen=True)
 class RunPreview:
     """What a run would do, before and without starting it."""
 
@@ -204,6 +227,8 @@ class RunPreview:
     """Hosts that have never answered a probe, so their machines are unknown."""
     wait_reason: str | None
     """Set when no machine would take work now."""
+    needs: tuple[ModelNeed, ...] = ()
+    """Every model each column needs, in column order."""
 
     @property
     def used(self) -> tuple[MachineChoice, ...]:
@@ -275,9 +300,14 @@ def preview_run(
     specs = [spec for _, _, spec in _columns(conn, project_id, column_ids, version_ids)]
     if not specs:
         raise InvalidRequestError("the project has no output columns; add one first")
+    modes: list[Quality | None] = []
     for spec in specs:
         if spec.type is AnswerType.CATEGORY and not spec.options:
             raise InvalidRequestError(f"column {spec.name!r} is a category with no options")
+        try:
+            modes.append(quality_of(spec))
+        except QualityError as error:
+            raise InvalidRequestError(f"column {spec.name!r}: {error}") from error
     tags = tuple(dict.fromkeys(tag.strip() for tag in models if tag.strip()))
     if not tags:
         raise InvalidRequestError("name at least one model")
@@ -317,7 +347,42 @@ def preview_run(
             host.name for host in fleet.list_hosts(conn) if host.id not in with_machines
         ),
         wait_reason=None if any(c.usable for c in choices) else describe_wait(choices),
+        needs=tuple(
+            ModelNeed(
+                spec.name,
+                role,
+                wanted,
+                tuple(
+                    choice.label
+                    for machine, host in known
+                    if (
+                        choice := assess_machine(
+                            machine,
+                            host,
+                            models=wanted,
+                            run_machines=None if machine_ids is None else set(machine_ids),
+                            project_machines=project.allowed_machines,
+                        )
+                    ).usable
+                ),
+            )
+            for spec, mode in zip(specs, modes, strict=True)
+            for role, wanted in _roles(mode, tags)
+        ),
     )
+
+
+def _roles(mode: Quality | None, tags: tuple[str, ...]) -> list[tuple[str, tuple[str, ...]]]:
+    """``(role, models)`` of every different call a column may make."""
+    wanted = [("answer", tags)]
+    match mode:
+        case Cascade():
+            wanted.append(("escalation", mode.to))
+        case Consensus():
+            wanted += [("voter", tags if v == SAME else (v,)) for v in mode.voters]
+        case Verify():
+            wanted.append(("verdict", mode.by))
+    return list(dict.fromkeys(wanted))
 
 
 def create_run(
@@ -724,7 +789,7 @@ def build_prompt(
     the frozen snapshot and the row's effective values so far. The last three
     arguments add to them: see ``build_messages`` and ``build_schema``."""
     spec = snapshot.columns[position][2]
-    record, context = _record_and_context(snapshot, position, input_columns, row, outputs)
+    record, context = record_and_context(snapshot, position, input_columns, row, outputs)
     condition_context: ConditionContext | None = None
     condition = spec.condition
     if condition is not None and condition.send_context:
@@ -734,7 +799,7 @@ def build_prompt(
             generated = cell is not None and cell.status == "done" and cell.review != "reject"
             if other.name != condition.field.strip() or cell is None or not generated:
                 continue
-            _, other_context = _record_and_context(snapshot, earlier, input_columns, row, outputs)
+            _, other_context = record_and_context(snapshot, earlier, input_columns, row, outputs)
             condition_context = ConditionContext(
                 column=other.name,
                 prompt=render_prompt(other.prompt, other_context),
@@ -756,13 +821,15 @@ def build_prompt(
     )
 
 
-def _record_and_context(
+def record_and_context(
     snapshot: RunSnapshot,
     position: int,
     input_columns: Sequence[str],
     row: Mapping[str, str],
     outputs: Mapping[str, cells.RowCell],
 ) -> tuple[list[tuple[str, str]], dict[str, str]]:
+    """The row as the column at ``position`` may see it: every value so far in
+    display order, and those in its resolved context (§7)."""
     record = [(name, row.get(name, "")) for name in input_columns]
     for column_id, _, spec in snapshot.columns[:position]:
         cell = outputs.get(column_id)
@@ -790,7 +857,8 @@ def cell_prompt(conn: sqlite3.Connection, cell_id: int) -> CellPrompt:
         i for i, (column_id, _, _) in enumerate(run.snapshot.columns) if column_id == cell.column_id
     )
     outputs = {c.column_id: c for c in cells.row_cells(conn, run.id, cell.row_idx)}
-    return build_prompt(run.snapshot, position, dataset.columns, row, outputs)
+    additions = first_call_additions(run.snapshot.columns[position][2])
+    return build_prompt(run.snapshot, position, dataset.columns, row, outputs, **additions)
 
 
 # --- RunSummary (§11), computed here and nowhere else --------------------------
