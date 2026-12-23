@@ -166,8 +166,9 @@ To tag new rows later, submit the same plan with only the new rows: same project
 
 - **A plan can only narrow where data goes (I4).** `run.machines` is intersected with what the project already
   allows. `this_computer` means machines of `ollama` hosts on a loopback address: a router passes work on to
-  other machines, so its machines never count, and a model tag ending `cloud` is refused, the models of
-  `quality` included. A plan cannot add a
+  other machines, so its machines never count, and a model tag ending `-cloud` or `:cloud` is refused, the
+  models of `quality` included (refused in every plan unless a person allowed cloud models, DESIGN §15).
+  A plan cannot add a
   host, trust a machine or widen an earlier restriction; a person does that with the CLI or the web app.
 - **Paths** are resolved, symlinks included, and must lie under the plan file's folder (CLI), the MCP server's
   working folder, or a folder listed in `ODT_PLAN_ROOTS`. `folder` skips hidden files, binary files, files over
