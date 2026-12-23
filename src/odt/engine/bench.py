@@ -296,6 +296,9 @@ async def run_bench(
         choice = assess_machine(
             machine, host, models=(model,), run_machines=None, project_machines=None
         )
+        if host.kind == "sd":
+            skipped.append(Skipped(choice.label, "an image server; bench measures chat models"))
+            continue
         if not choice.usable or machine.slots < 1:
             skipped.append(Skipped(choice.label, choice.reason or "it offers no batch slot"))
             continue

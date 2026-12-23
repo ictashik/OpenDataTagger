@@ -22,7 +22,7 @@ MachineState = Literal["working", "idle", "drained", "down", "not_allowed"]
 ReviewAction = Literal["accept", "edit", "reject"]
 RowFilter = Literal["all", "failed", "blocked", "flagged"]
 ExportFormat = Literal["csv", "xlsx", "jsonl"]
-HostKind = Literal["ollama", "router"]
+HostKind = Literal["ollama", "router", "sd"]
 ProjectMode = Literal["text", "image"]
 ConditionOp = Literal["==", "!=", "contains", "not_contains", "is_empty", "is_not_empty"]
 
@@ -237,7 +237,8 @@ class PreviewOut(Prompt):
 
 
 class RunIn(_Input):
-    models: list[str] = Field(min_length=1, max_length=50)
+    models: list[str] = Field(default_factory=list, max_length=50)
+    """The chat models. Empty only when every column makes images (§12)."""
     sample_rows: int | None = Field(default=None, ge=1)
     priority: int = Field(default=0, ge=-1000, le=1000)
 

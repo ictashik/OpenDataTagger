@@ -177,4 +177,13 @@ describe("assessMachines", () => {
     const two = [host("a", [machine("a", { models: ["z"] })]), host("b", [machine("b", { models: ["a"], trusted: false })])];
     expect(knownModels(two as Host[], null)).toEqual(["z", "a"]);
   });
+
+  it("never offers an image server's models as chat models", () => {
+    const mixed = [
+      host("a", [machine("a", { models: ["tiny:1b"] })]),
+      host("pictures", [machine("pictures", { models: ["org/image-model"] })], { kind: "sd" }),
+    ] as Host[];
+    expect(knownModels(mixed, null)).toEqual(["tiny:1b"]);
+    expect(assessMachines(mixed, ["tiny:1b"], null).map((m) => m.label)).toEqual(["a/a"]);
+  });
 });

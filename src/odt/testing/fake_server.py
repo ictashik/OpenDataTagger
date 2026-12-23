@@ -19,6 +19,10 @@ entry of ``backends``.
 Behaviour switches (plain attributes; set them on the instance before the
 request, or mutate between requests):
 
+- ``POST /api/embed`` (ollama mode): a unit vector per input, the same text
+  giving the same vector and shared words a greater similarity. A model that is
+  not in ``model_tags`` answers 404. ``fail_embeddings`` makes it answer
+  ``fail_status``.
 - ``delay_s``: sleep before answering every request (timeout tests).
   ``completion_delay_s`` delays completions only, so health probes stay quick.
 - ``fail_nth``: every Nth request fails with ``fail_status`` (default 500) and
@@ -60,8 +64,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
+import math
+import re
 import threading
 import time
 import uuid
@@ -131,6 +138,7 @@ class FakeServer:
         self.completion_delay_s: float = 0.0
         self.fail_nth: int | None = None
         self.fail_completions_only: bool = False
+        self.fail_embeddings: bool = False
         self.invalid_nth: int | None = None
         self.fail_status: int = 500
         self.fail_code: str | None = None
@@ -245,6 +253,8 @@ class FakeServer:
             return _json_response(200, {"models": listed})
         if method == "POST" and path == "/api/show":
             return _json_response(200, self._ollama_show(body))
+        if method == "POST" and path == "/api/embed":
+            return self._embed_response(body)
         return _not_found(method, path)
 
     def _respond_router(self, method: str, path: str) -> tuple[int, list[tuple[str, str]], bytes]:
@@ -284,6 +294,21 @@ class FakeServer:
         if tag not in self.remote_tags:
             return {}
         return {"remote_host": "https://cloud.invalid", "remote_model": tag}
+
+    def _embed_response(self, body: bytes) -> tuple[int, list[tuple[str, str]], bytes]:
+        if self.fail_embeddings:
+            return _json_response(self.fail_status, self._failure_body())
+        try:
+            request: Any = json.loads(body)
+            model, given = request["model"], request["input"]
+        except (ValueError, TypeError, KeyError):
+            return _json_response(400, {"error": "expected model and input"})
+        texts = [given] if isinstance(given, str) else given
+        if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
+            return _json_response(400, {"error": "input must be text"})
+        if model not in self.model_tags:
+            return _json_response(404, {"error": f"model {model!r} not found"})
+        return _json_response(200, {"model": model, "embeddings": [_embedding(t) for t in texts]})
 
     def _router_status(self) -> dict[str, Any]:
         return {
@@ -415,6 +440,19 @@ class FakeServer:
 
 
 # -- helpers -----------------------------------------------------------------
+
+
+#: The size of the fake embedding vectors.
+EMBEDDING_SIZE = 64
+
+
+def _embedding(text: str) -> list[float]:
+    """A bag of hashed words as a unit vector."""
+    found = [0.0] * EMBEDDING_SIZE
+    for word in re.findall(r"\w+", text.lower()) or [""]:
+        found[hashlib.sha256(word.encode("utf-8", "replace")).digest()[0] % EMBEDDING_SIZE] += 1.0
+    length = math.sqrt(sum(value * value for value in found))
+    return [value / length for value in found]
 
 
 def _default_backends() -> list[FakeBackend]:
