@@ -41,6 +41,18 @@ describe("inspector", () => {
     expect(within(panel).getByText("About item 1")).toBeVisible();
   });
 
+  it("test_i2_shows_the_row_and_column_the_run_started_with", async () => {
+    const { panel, user, server } = await open({ projectChanged: true });
+    await user.keyboard("j");
+    expect(await within(panel).findByText("Because.")).toBeVisible();
+    await waitFor(() => expect(panel).toHaveTextContent("item 1"));
+    expect(panel).toHaveTextContent("Row 1 · is_fruit");
+    // The column was a yes/no when the run started, so editing offers that.
+    await user.keyboard("e");
+    expect(await within(panel).findByRole("radio", { name: /yes/i })).toBeInTheDocument();
+    expect(server.sent.map((s) => s.path)).not.toContain("/api/projects/p1/columns");
+  });
+
   it("accepts with A and rejects with X", async () => {
     const { server, user, panel } = await open();
     await user.keyboard("j");

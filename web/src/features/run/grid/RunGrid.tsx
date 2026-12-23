@@ -25,7 +25,7 @@ import {
   ROWNUM_WIDTH,
 } from "./layout";
 import { useRowIndex } from "./live";
-import { columnsQuery, inputRowsQuery, projectQuery, rowsKey, type RowFilter } from "./queries";
+import { rowsKey, runColumnsQuery, runDataQuery, type RowFilter } from "./queries";
 import { RunNotices } from "./RunNotices";
 import { useThrottled } from "./useThrottled";
 
@@ -61,14 +61,8 @@ export function RunGrid() {
   const rows = index.data ?? NO_ROWS;
 
   // --- what the columns are ----------------------------------------------------
-  const project = useQuery(projectQuery(summary?.project_id));
-  const outputs = useQuery(columnsQuery(summary?.project_id));
-  const inputNames = project.data?.dataset?.columns;
-  const outputIds = store.columnIds();
-  const columns = useMemo(
-    () => gridColumns(inputNames ?? [], outputIds, outputs.data ?? []),
-    [inputNames, outputIds, outputs.data],
-  );
+  const frozen = useQuery(runColumnsQuery(runId));
+  const columns = useMemo(() => gridColumns(frozen.data), [frozen.data]);
   const outputColumns = useMemo(() => columns.filter((c) => c.kind === "output"), [columns]);
 
   // --- virtualisation ------------------------------------------------------------
@@ -126,7 +120,7 @@ export function RunGrid() {
     if (ready) for (const block of blocks) void store.load(block);
   }, [ready, blocks, store]);
   const inputData = useQueries({
-    queries: blocks.map((block) => inputRowsQuery(summary?.project_id, block, BLOCK_ROWS)),
+    queries: blocks.map((block) => runDataQuery(runId, block, BLOCK_ROWS)),
     combine: useCallback(
       (results: { data?: { rows: { idx: number; data: Record<string, string> }[] } }[]) =>
         new Map(results.flatMap((r) => r.data?.rows.map((row) => [row.idx, row.data]) ?? [])),
@@ -277,7 +271,6 @@ export function RunGrid() {
     );
   }
 
-  const replacedAt = project.data?.dataset?.created_at;
   const active =
     selected && document.getElementById(cellDomId(selected.rowIdx, selected.columnId));
 
@@ -295,14 +288,11 @@ export function RunGrid() {
         waiting={summary.status === "waiting" ? (summary.wait_reason ?? "no machine is free") : null}
         stream={ready ? live.stream : null}
         actionError={live.actionError}
-        loadError={store.error() ?? index.error ?? outputs.error ?? project.error}
+        loadError={store.error() ?? index.error ?? frozen.error}
         onRetry={() => {
           store.retryFailed();
           void queryClient.invalidateQueries({ queryKey: ["cockpit"] });
         }}
-        dataReplaced={Boolean(
-          replacedAt && summary.started_at && replacedAt > summary.started_at,
-        )}
       />
       {index.data === undefined ? (
         !index.isError && <LoadingState label="Loading rows…" />

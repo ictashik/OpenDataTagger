@@ -71,15 +71,6 @@ export class CellStore {
     return null;
   }
 
-  /** The highest `seq` held: where the event stream starts from. */
-  maxSeq(): number {
-    let max = 0;
-    for (const block of this.blocks.values())
-      for (const row of block.rows.values())
-        for (const cell of row.values()) if (cell.seq > max) max = cell.seq;
-    return max;
-  }
-
   /** The block of this row is never dropped (the selected row). */
   pin(rowIdx: number | null): void {
     this.pinned = rowIdx === null ? null : blockOf(rowIdx);

@@ -1,5 +1,5 @@
 /** Which control fits a column's answers. */
-import type { ColumnOut } from "../grid/queries";
+import type { ColumnSpec } from "../grid/queries";
 
 export type Editor =
   | { kind: "choice"; options: string[] }
@@ -14,7 +14,7 @@ export type Editor =
  */
 export function editorFor(
   schema: Record<string, unknown> | undefined,
-  spec: ColumnOut["spec"] | undefined,
+  spec: ColumnSpec | undefined,
 ): Editor {
   const properties = schema?.properties as Record<string, unknown> | undefined;
   const answer = properties?.answer as { type?: unknown; enum?: unknown } | undefined;

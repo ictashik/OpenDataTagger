@@ -3,7 +3,8 @@ import { api, unwrap, type components } from "@/api/client";
 
 export type RunSummary = components["schemas"]["RunSummary"];
 export type RowFilter = "all" | "failed" | "blocked" | "flagged";
-export type ColumnOut = components["schemas"]["ColumnOut"];
+export type ColumnSpec = components["schemas"]["ColumnSpec"];
+export type RunColumns = components["schemas"]["RunColumnsOut"];
 
 /** The most row numbers one request returns. */
 const INDEX_PAGE = 100_000;
@@ -54,32 +55,25 @@ export function projectQuery(projectId: string | undefined) {
   };
 }
 
-export function columnsQuery(projectId: string | undefined) {
+/** What the run froze when it started (I2), not what the project holds now. */
+export function runColumnsQuery(runId: string) {
   return {
-    queryKey: ["cockpit", "columns", projectId],
-    enabled: projectId !== undefined,
+    queryKey: ["cockpit", "columns", runId],
+    staleTime: Infinity,
     queryFn: () =>
-      unwrap(
-        api.GET("/api/projects/{project_id}/columns", {
-          params: { path: { project_id: projectId! } },
-        }),
-      ),
+      unwrap(api.GET("/api/runs/{run_id}/columns", { params: { path: { run_id: runId } } })),
   };
 }
 
-/** One block of the input data, in dataset row order. */
-export function inputRowsQuery(projectId: string | undefined, block: number, size: number) {
+/** One block of the input data the run reads, in row order. */
+export function runDataQuery(runId: string, block: number, size: number) {
   return {
-    queryKey: ["cockpit", "data", projectId, block],
-    enabled: projectId !== undefined,
+    queryKey: ["cockpit", "data", runId, block],
     staleTime: Infinity,
     queryFn: () =>
       unwrap(
-        api.GET("/api/projects/{project_id}/rows", {
-          params: {
-            path: { project_id: projectId! },
-            query: { offset: block * size, limit: size },
-          },
+        api.GET("/api/runs/{run_id}/data", {
+          params: { path: { run_id: runId }, query: { offset: block * size, limit: size } },
         }),
       ),
   };
