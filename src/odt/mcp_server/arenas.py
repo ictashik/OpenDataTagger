@@ -14,6 +14,7 @@ from typing import Any
 
 from odt.config import is_cloud_model
 from odt.db import repo_columns, repo_projects, write
+from odt.domain.extra import ExtraError, image_of
 from odt.domain.quality import calls_of, quality_of
 from odt.engine.arena import Contender, create_arena, report
 from odt.mcp_server import jobs, reads
@@ -48,9 +49,15 @@ def _refuse_cloud(
     tags = list(models)
     for column in repo_columns.list_columns(conn, project.id):
         version = repo_columns.latest_version(conn, column.id)
-        if version is not None:  # and the models its quality settings name
+        if version is not None:  # and the models its settings name
             calls = calls_of(quality_of(version.spec), ())
             tags += [tag for _role, named in calls for tag in named]
+            try:  # an arena's column may depend on a checked image column
+                image = image_of(version.spec)
+            except ExtraError:  # such a run is refused when it is created
+                image = None
+            if image is not None and image.check is not None:
+                tags += image.check.models
     for tag in tags:
         if is_cloud_model(tag):
             raise jobs.JobError(
