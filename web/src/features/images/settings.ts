@@ -137,8 +137,8 @@ export function errorsOf(draft: ImageDraft): ImageErrors {
 
 /**
  * The column's `extra` as saving the draft leaves it. Other settings are kept,
- * except quality, which an image column cannot have. Call it only when
- * `errorsOf` found nothing.
+ * except quality and reference lookups, which an image column cannot have. Call
+ * it only when `errorsOf` found nothing.
  */
 export function extraFrom(extra: Extra, draft: ImageDraft): Extra {
   const next: Extra = { ...extra };
@@ -149,6 +149,8 @@ export function extraFrom(extra: Extra, draft: ImageDraft): Extra {
     return next;
   }
   delete next["quality"];
+  delete next["retrieval"];
+  delete next["RetrievalConfig"];
   next["image"] = {
     model: draft.model.trim(),
     negative_prompt: draft.negativePrompt,
