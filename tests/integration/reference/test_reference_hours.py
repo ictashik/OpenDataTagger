@@ -13,7 +13,7 @@ from reference_helpers import EMBED, attach, embed_inputs, looking, make_rows, s
 
 from odt.db import repo_fleet, repo_reference
 from odt.domain import schedule
-from odt.engine import create_run, run_summary, runs
+from odt.engine import create_run, preview_run, run_summary, runs
 
 NIGHT = schedule.encode_hours([schedule.parse_window("22:00-07:00")])
 
@@ -37,6 +37,9 @@ async def test_vectors_are_made_only_inside_a_machines_hours(
     repo_fleet.set_hours(conn, fleet.machine("vectors").id, NIGHT)
     project = make_rows(conn, [looking()])
     reference = attach(conn, data_dir, project)
+    # Said before the run is started, too: which machine, and when it opens.
+    warned = preview_run(conn, project, models=[MODEL]).wait_reason or ""
+    assert f"vectors/vectors: {closed(at(5, 22))}" in warned
     first = create_run(conn, project, models=[MODEL])
 
     def indexed() -> bool:
