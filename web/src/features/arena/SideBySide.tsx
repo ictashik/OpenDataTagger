@@ -17,13 +17,24 @@ function Given({ answer, alt }: { answer: Answer | undefined; alt: string }) {
   if (!answer) return <span className="text-muted">—</span>;
   const { status, value, correct, flag } = answer;
   if (status === "failed") return <span className="text-failed">✕ failed</span>;
-  if (status === "leased") return <span className="text-working">● working</span>;
+  if (status === "leased")
+    return <span className="text-working">● working</span>;
   if (status !== "done" && status !== "skipped") {
-    return <span className="text-muted">○ {status === "pending" ? "queued" : status}</span>;
+    return (
+      <span className="text-muted">
+        ○ {status === "pending" ? "queued" : status}
+      </span>
+    );
   }
   const picture = imageUrl(value);
   if (picture) {
-    return <Picture src={picture} alt={alt} className="size-40 min-w-24 object-contain" />;
+    return (
+      <Picture
+        src={picture}
+        alt={alt}
+        className="size-40 min-w-24 object-contain"
+      />
+    );
   }
   return (
     <div className="flex items-start gap-1.5">
@@ -35,7 +46,9 @@ function Given({ answer, alt }: { answer: Answer | undefined; alt: string }) {
       )}
       <span className={clamp}>
         {value ?? (
-          <span className="text-muted">{status === "skipped" ? "skipped" : "no answer"}</span>
+          <span className="text-muted">
+            {status === "skipped" ? "skipped" : "no answer"}
+          </span>
         )}
       </span>
       {flag !== null && <span className="text-attention">flagged</span>}
@@ -43,18 +56,35 @@ function Given({ answer, alt }: { answer: Answer | undefined; alt: string }) {
   );
 }
 
-function Detail({ row, report }: { row: Row; report: Report }) {
+function Detail({
+  row,
+  report,
+  pictures,
+}: {
+  row: Row;
+  report: Report;
+  pictures: boolean;
+}) {
   return (
-    <div className="grid gap-3 lg:grid-cols-2">
+    // Pictures sit beside each other under the row's data; text answers beside it.
+    <div className={pictures ? "grid gap-3" : "grid gap-3 lg:grid-cols-2"}>
       <dl className="grid content-start gap-2">
         {Object.entries(row.data).map(([name, value]) => (
           <div key={name}>
             <dt className="text-[11px] text-muted">{name}</dt>
-            <dd className="font-sans break-words whitespace-pre-wrap">{value || "(empty)"}</dd>
+            <dd className="font-sans break-words whitespace-pre-wrap">
+              {value || "(empty)"}
+            </dd>
           </div>
         ))}
       </dl>
-      <dl className="grid content-start gap-2">
+      <dl
+        className={
+          pictures
+            ? "grid grid-cols-[repeat(auto-fit,minmax(18rem,1fr))] items-start gap-3"
+            : "grid content-start gap-2"
+        }
+      >
         {report.contenders.map((contender) => {
           const answer = row.answers.find((a) => a.run_id === contender.run_id);
           const picture = imageUrl(answer?.value);
@@ -91,7 +121,10 @@ export function SideBySide({ report }: { report: Report }) {
     queryFn: () =>
       unwrap(
         api.GET("/api/arenas/{arena_id}/rows", {
-          params: { path: { arena_id: report.id }, query: { offset, limit: PAGE } },
+          params: {
+            path: { arena_id: report.id },
+            query: { offset, limit: PAGE },
+          },
         }),
       ),
     placeholderData: keepPreviousData,
@@ -132,12 +165,16 @@ export function SideBySide({ report }: { report: Report }) {
                         <button
                           type="button"
                           aria-expanded={open === row.row}
-                          onClick={() => setOpen(open === row.row ? null : row.row)}
+                          onClick={() =>
+                            setOpen(open === row.row ? null : row.row)
+                          }
                           className="rounded whitespace-nowrap underline underline-offset-2 tabular-nums"
                         >
                           {formatCount(row.row + 1)}
                         </button>
-                        {row.differs && <span className="block text-attention">differs</span>}
+                        {row.differs && (
+                          <span className="block text-attention">differs</span>
+                        )}
                       </Td>
                       <Td>
                         <span className={`${clamp} font-sans`}>
@@ -152,14 +189,18 @@ export function SideBySide({ report }: { report: Report }) {
                             <span className={clamp}>{row.gold}</span>
                           )}
                           {row.source === "agent" && (
-                            <span className="block text-attention">agent label</span>
+                            <span className="block text-attention">
+                              agent label
+                            </span>
                           )}
                         </Td>
                       )}
                       {report.contenders.map((contender) => (
                         <Td key={contender.run_id}>
                           <Given
-                            answer={row.answers.find((a) => a.run_id === contender.run_id)}
+                            answer={row.answers.find(
+                              (a) => a.run_id === contender.run_id,
+                            )}
                             alt={`Row ${row.row + 1}, ${contender.label}`}
                           />
                         </Td>
@@ -168,7 +209,11 @@ export function SideBySide({ report }: { report: Report }) {
                     {open === row.row && (
                       <Tr>
                         <Td colSpan={span} className="bg-panel">
-                          <Detail row={row} report={report} />
+                          <Detail
+                            row={row}
+                            report={report}
+                            pictures={pictures}
+                          />
                         </Td>
                       </Tr>
                     )}
@@ -186,7 +231,8 @@ export function SideBySide({ report }: { report: Report }) {
                   Previous
                 </Button>
                 <span className="text-muted">
-                  {formatCount(offset + 1)}–{formatCount(Math.min(offset + PAGE, total))} of{" "}
+                  {formatCount(offset + 1)}–
+                  {formatCount(Math.min(offset + PAGE, total))} of{" "}
                   {formatCount(total)}
                 </span>
                 <Button
