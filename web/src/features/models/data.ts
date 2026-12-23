@@ -11,6 +11,7 @@ export type Activity = components["schemas"]["ActivityOut"];
 export type DownloadKind = components["schemas"]["PullIn"]["kind"];
 
 const modelsKey = (hostId: string) => ["models", hostId] as const;
+const jobKey = (hostId: string, id: string) => ["model-job", hostId, id] as const;
 
 export const isActive = (job: PullJob) => job.state === "queued" || job.state === "downloading";
 
@@ -23,6 +24,23 @@ export function useHostModels(hostId: string) {
   });
 }
 
+const fetchJob = (hostId: string, id: string) =>
+  unwrap(
+    api.GET("/api/hosts/{host_id}/models/pull/{job}", {
+      params: { path: { host_id: hostId, job: id } },
+    }),
+  );
+
+/** The latest of a download `useJob` is following; asks nothing itself. */
+export function useJobSeen(hostId: string, listed: PullJob): PullJob {
+  return useQuery({
+    queryKey: jobKey(hostId, listed.id),
+    queryFn: () => fetchJob(hostId, listed.id),
+    initialData: listed,
+    enabled: false,
+  }).data;
+}
+
 /**
  * One download, followed until it ends. When it does, the host is asked again
  * for what it has.
@@ -30,13 +48,8 @@ export function useHostModels(hostId: string) {
 export function useJob(hostId: string, listed: PullJob) {
   const queryClient = useQueryClient();
   const query = useQuery({
-    queryKey: ["model-job", hostId, listed.id],
-    queryFn: () =>
-      unwrap(
-        api.GET("/api/hosts/{host_id}/models/pull/{job}", {
-          params: { path: { host_id: hostId, job: listed.id } },
-        }),
-      ),
+    queryKey: jobKey(hostId, listed.id),
+    queryFn: () => fetchJob(hostId, listed.id),
     initialData: listed,
     refetchInterval: (q) => (q.state.data && isActive(q.state.data) ? 1_000 : false),
   });
