@@ -36,6 +36,8 @@ from typing import Any
 
 import httpx
 
+from odt.testing.fake_sd import MODEL as SD_MODEL
+from odt.testing.fake_sd import FakeSdServer
 from odt.testing.fake_server import FakeServer, LoopbackServer
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -350,6 +352,70 @@ def take(client: httpx.Client, url: str, token: str, machines: dict[str, Machine
             },
         ],
     )
+
+    m4(client, url, token, project, machines)
+
+
+def m4(
+    client: httpx.Client, url: str, token: str, project: str, machines: dict[str, Machine]
+) -> None:
+    """The M4 pictures: an image column against the fake image server, run, and
+    then the gallery of its pictures and the graph of the project's columns."""
+    sd = LoopbackServer(FakeSdServer())
+    sd_url = sd.start()
+    try:
+        host = checked(
+            client.post(
+                "/api/hosts",
+                json={"name": "studio", "kind": "sd", "base_url": sd_url, "max_concurrency": 2},
+            )
+        )
+        checked(client.post(f"/api/hosts/{host['id']}/probe"))
+        checked(
+            client.post(
+                f"/api/projects/{project}/columns",
+                json={
+                    "name": "picture",
+                    "prompt": "{message}",
+                    "explain": False,
+                    "extra": {
+                        "image": {"model": SD_MODEL, "width": 512, "height": 512, "steps": 1}
+                    },
+                },
+            )
+        )
+        for machine in machines.values():
+            machine.delay = 0.05
+        rows = len(tickets())
+        checked(client.post(f"/api/projects/{project}/runs", json={"models": [RUN_MODEL]}))
+        wait_for(
+            "the pictures",
+            lambda: checked(client.get(f"/api/images?project_id={project}"))["total"] >= rows,
+        )
+        browser(
+            url,
+            token,
+            [
+                {
+                    "name": "gallery",
+                    "path": f"/projects/{project}/gallery",
+                    "see": "Row 1",
+                    "width": 900,
+                    "height": 640,
+                    "scale": 1,
+                },
+                {
+                    "name": "graph",
+                    "path": f"/projects/{project}/columns/graph",
+                    "see": "category",
+                    "width": 900,
+                    "height": 640,
+                    "scale": 1,
+                },
+            ],
+        )
+    finally:
+        sd.stop()
 
 
 def main() -> int:

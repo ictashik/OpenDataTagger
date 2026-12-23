@@ -3,7 +3,14 @@
 Fills columns of a CSV (or TSV, JSONL, XLSX) using language models on your own machines: a web app, an
 engine that works through the rows, and a command line. Rows are sent only to machines you trust.
 
-v2 is not released. It is built from this repository, on the `v2` branch.
+v2 is the current version. It replaces the v1 Django app, which still lives in [`AthensMT/`](../../AthensMT/README.md)
+until the operator retires it; bringing v1's projects over is one command, [UPGRADE.md](UPGRADE.md).
+
+> [!NOTE]
+> How far to trust it: one trial of an earlier build (text columns, 12 synthetic rows) ran on real Ollama
+> servers without failures. Image generation, reference lookups and the router have only run against the fake
+> servers of the tests. The [demo](../../demo/README.md) and the screenshots use made-up data and stand-in
+> servers; speeds, times and scores there measure nothing.
 
 ## Install
 
@@ -93,3 +100,11 @@ docker logs odt        # the admin token, once
   On Linux, add `--add-host=host.docker.internal:host-gateway` to `docker run`, and have Ollama listen where
   the container can reach it (`OLLAMA_HOST`), without opening it to your network.
 - **Update:** build again, `docker rm -f odt`, run again. The volume keeps your projects.
+
+## More
+
+- [UPGRADE.md](UPGRADE.md): bringing v1's projects into v2, and upgrading a v2 folder.
+- [The demo](../../demo/README.md): a synthetic dataset and a job file, run end to end without Ollama.
+- [CONTRIBUTING.md](../../CONTRIBUTING.md): setting up the repository, the checks, and changing a contract.
+- [PLANSPEC.md](PLANSPEC.md) and [MCP.md](MCP.md): the job file and the MCP server, for a coding agent.
+- [DESIGN.md](DESIGN.md): what is being built, and the invariants (I1–I8).
