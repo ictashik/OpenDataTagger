@@ -9,17 +9,21 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import logging
+import pkgutil
 import sqlite3
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib.metadata import version
+from types import ModuleType
 
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.gzip import GZipMiddleware
 
+import odt.api
 from odt.api import routes_auth, routes_cells, routes_hosts, routes_projects, routes_runs
 from odt.api.deps import signed_in
 from odt.api.guard import Guard
@@ -96,6 +100,19 @@ async def _refused(request: Request, error: Exception) -> JSONResponse:
     return JSONResponse({"detail": str(error)}, status_code=status.get(type(error), 400))
 
 
+def _route_modules() -> list[ModuleType]:
+    """Every ``odt.api.routes_*`` module: a new one needs no line here. The
+    first five keep their order, which the generated web types follow."""
+    first = [routes_auth, routes_projects, routes_runs, routes_cells, routes_hosts]
+    known = {module.__name__ for module in first}
+    names = sorted(
+        f"odt.api.{info.name}"
+        for info in pkgutil.iter_modules(odt.api.__path__)
+        if info.name.startswith("routes_")
+    )
+    return first + [importlib.import_module(name) for name in names if name not in known]
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
         title="OpenDataTagger",
@@ -116,7 +133,7 @@ def create_app() -> FastAPI:
     api = APIRouter(prefix="/api")
     api.include_router(routes_auth.public)
     private = APIRouter(dependencies=[Depends(signed_in)])
-    for module in (routes_auth, routes_projects, routes_runs, routes_cells, routes_hosts):
+    for module in _route_modules():
         private.include_router(module.router)
     api.include_router(private)
     app.include_router(api)

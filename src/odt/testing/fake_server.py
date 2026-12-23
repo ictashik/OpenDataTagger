@@ -30,6 +30,11 @@ request, or mutate between requests):
 - ``malformed_body``: answer completions with 200 and an invalid JSON body.
 - ``finish_reason``, ``reply_content``, ``thinking_text``, ``thinking_field``,
   ``prompt_tokens``, ``completion_tokens``: the completion payload.
+- ``script``: ``script(model, request_body)`` chooses the answer of one
+  completion, so that models can disagree or be wrong: a ``str`` is the content,
+  a ``dict`` or ``list`` is sent as JSON, None leaves the switches below to it.
+  ``model`` is the tag that answers. ``replies`` (model -> content) is the same
+  by model alone, and the CLI's ``--reply``.
 - ``honour_schema``: answer completions with a minimal JSON instance of the
   request's ``response_format`` schema (T15 and T18 validate answers against
   what they asked for).
@@ -68,6 +73,7 @@ from typing import Any, Literal, Self
 import uvicorn
 
 Mode = Literal["ollama", "router"]
+Script = Callable[[str, dict[str, Any]], "str | dict[str, Any] | list[Any] | None"]
 
 #: Seconds to wait for the uvicorn thread to bind before giving up.
 STARTUP_TIMEOUT_S = 10.0
@@ -129,6 +135,8 @@ class FakeServer:
         self.failure_message: str = "fake failure"
         self.malformed_body: bool = False
         self.honour_schema: bool = False
+        self.script: Script | None = None
+        self.replies: dict[str, str] = {}
         self.finish_reason: str = "stop"
         self.reply_content: str = '{"ok": true}'
         self.thinking_text: str | None = None
@@ -313,7 +321,8 @@ class FakeServer:
                 headers.append(("x-router-backend", backend_name))
             if not self.omit_model_header:
                 headers.append(("x-router-model", model_tag))
-        content = "not json" if invalid else self._reply_content(request)
+        answering = dict(headers).get("x-router-model") or str(requested_model or "")
+        content = "not json" if invalid else self._reply_content(request, answering)
         message: dict[str, Any] = {"role": "assistant", "content": content}
         if self.thinking_text is not None:
             message[self.thinking_field] = self.thinking_text
@@ -329,9 +338,16 @@ class FakeServer:
         }
         return 200, headers, json.dumps(payload).encode()
 
-    def _reply_content(self, request: Any) -> str:
-        """The answer content: ``reply_content``, or a minimal instance of the
-        requested schema when ``honour_schema`` is set."""
+    def _reply_content(self, request: Any, model: str) -> str:
+        """The answer content: what ``script`` or ``replies`` say for ``model``,
+        else a minimal instance of the requested schema when ``honour_schema``
+        is set, else ``reply_content``."""
+        if self.script is not None and isinstance(request, dict):
+            said = self.script(model, request)
+            if said is not None:
+                return said if isinstance(said, str) else json.dumps(said)
+        if model in self.replies:
+            return self.replies[model]
         if self.honour_schema:
             schema = _requested_schema(request)
             if schema is not None:
@@ -657,6 +673,14 @@ def _positive(value: str) -> int:
     return number
 
 
+def _reply(spec: str) -> tuple[str, str]:
+    """``MODEL=CONTENT``, split at the first ``=``."""
+    model, separator, content = spec.partition("=")
+    if not separator or not model:
+        raise argparse.ArgumentTypeError(f"expected MODEL=CONTENT, got {spec!r}")
+    return model, content
+
+
 def _backend(spec: str) -> dict[str, Any]:
     """``name=N[,model=TAG][,context=N][,slots=N]`` → FakeBackend arguments."""
     keys = {"name": "name", "model": "model", "context": "context", "slots": "batch_slots"}
@@ -696,6 +720,13 @@ def _parser() -> argparse.ArgumentParser:
         help="router: one machine; repeat for several (default: alpha and beta)",
     )
     add("--honour-schema", action="store_true", help="answer to match the requested schema")
+    add(
+        "--reply",
+        action="append",
+        type=_reply,
+        metavar="MODEL=CONTENT",
+        help="what one model answers, whatever it is asked; repeatable",
+    )
     add("--delay", type=float, default=0.0, help="seconds before each completion is answered")
     add("--fail-nth", type=_positive, help="fail every Nth completion (discovery is unaffected)")
     add("--fail-status", type=int, default=500, help="HTTP status of those failures")
@@ -727,6 +758,7 @@ def build_server(args: argparse.Namespace) -> FakeServer:
             unnamed["context"] = args.context
         server.backends = [FakeBackend(**{**unnamed, **fields}) for fields in args.backend]
     server.honour_schema = args.honour_schema
+    server.replies = dict(args.reply or ())
     server.completion_delay_s = args.delay
     server.fail_nth = args.fail_nth
     server.fail_completions_only = True
