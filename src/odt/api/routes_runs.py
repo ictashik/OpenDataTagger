@@ -65,6 +65,52 @@ def create_run(project_id: str, body: models.RunIn, state: State) -> models.RunS
         return summary_model(engine.run_summary(conn, created.run_id))
 
 
+@router.post("/projects/{project_id}/runs/preview")
+def preview_run(project_id: str, body: models.RunIn, state: State) -> models.RunPreviewOut:
+    """What a run would do, checked and stated. Writes nothing (I5)."""
+    with state.db(readonly=True) as conn:
+        preview = engine.preview_run(
+            conn,
+            project_id,
+            models=body.models,
+            sample_rows=body.sample_rows,
+            priority=body.priority,
+        )
+    # Built field by field: dataclasses.asdict would leave out MachineChoice.label.
+    return models.RunPreviewOut(
+        project_id=preview.project_id,
+        dataset_id=preview.dataset_id,
+        columns=list(preview.columns),
+        rows=preview.rows,
+        cells=preview.cells,
+        models=list(preview.models),
+        sample_rows=preview.sample_rows,
+        priority=preview.priority,
+        machines=[
+            models.MachineChoiceOut(
+                machine_id=choice.machine_id,
+                host_name=choice.host_name,
+                name=choice.name,
+                allowed=choice.allowed,
+                reason=choice.reason,
+                label=choice.label,
+            )
+            for choice in preview.machines
+        ],
+        unprobed_hosts=list(preview.unprobed_hosts),
+        wait_reason=preview.wait_reason,
+        needs=[
+            models.ModelNeedOut(
+                column=need.column,
+                role=need.role,
+                models=list(need.models),
+                machines=list(need.machines),
+            )
+            for need in preview.needs
+        ],
+    )
+
+
 @router.get("/runs/{run_id}")
 def get_run(run_id: str, state: State) -> models.RunSummary:
     with state.db(readonly=True) as conn:
