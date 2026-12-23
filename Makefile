@@ -47,7 +47,7 @@ web-check: api-types  ## lint, type-check, test and build the web app
 
 dist: web-build  ## build the wheel, web app included, into dist/
 	rm -f dist/odt-*.whl
-	uv build --wheel --out-dir dist
+	uv run --locked uv build --wheel --out-dir dist
 
 dist-check: dist  ## install that wheel in an empty environment and reach the login page
 	uv run --locked python scripts/check_wheel.py dist
