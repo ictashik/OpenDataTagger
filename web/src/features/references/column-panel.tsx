@@ -11,7 +11,7 @@ import { api, unwrap } from "@/api/client";
 import { InlineError } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
-import { Checkbox, Input } from "@/components/ui/input";
+import { Checkbox, Input, Textarea } from "@/components/ui/input";
 import type { Column } from "@/features/columns/form";
 import { keys } from "@/features/projects/data";
 import type { ColumnPanelProps } from "@/shell/features";
@@ -30,8 +30,19 @@ export default function ReferencesColumnPanel({ projectId, column }: ColumnPanel
   const references = useQuery(referencesQuery(projectId));
 
   const saved = draftOf(extra);
-  const dirty = draft.on !== saved.on || (draft.on && draft.topK !== saved.topK);
+  const dirty =
+    draft.on !== saved.on ||
+    (draft.on && (draft.topK !== saved.topK || draft.from.trim() !== saved.from));
   const lookup = lookupOf(draft, extra);
+
+  const list = column.spec.type === "category";
+  const looked = lookup.retrieval?.["options_from"] !== undefined;
+  // A list column that stops taking its options from the files needs its own again.
+  const needsOptions = list && !looked && column.spec.options.length === 0;
+  const options = draft.options
+    .split("\n")
+    .map((option) => option.trim())
+    .filter(Boolean);
 
   const save = useMutation({
     mutationFn: () => {
@@ -43,7 +54,11 @@ export default function ReferencesColumnPanel({ projectId, column }: ColumnPanel
       return unwrap(
         api.PATCH("/api/columns/{column_id}", {
           params: { path: { column_id: column.id } },
-          body: { extra: next },
+          body: {
+            extra: next,
+            // One request: a list column has its own options or the files', not both.
+            ...(looked ? { options: [] } : needsOptions ? { options } : {}),
+          },
         }),
       );
     },
@@ -88,6 +103,20 @@ export default function ReferencesColumnPanel({ projectId, column }: ColumnPanel
               />
             )}
           </Field>
+          {list && (
+            <Field
+              label="Take the options from a reference column"
+              hint="For a code list too long to type: the answers offered for a row are that column's values in the passages found. Leave empty to keep your own options."
+            >
+              {(control) => (
+                <Input
+                  {...control}
+                  value={draft.from}
+                  onChange={(e) => change({ ...draft, from: e.target.value })}
+                />
+              )}
+            </Field>
+          )}
           {files?.length === 0 && (
             <p className="text-attention">
               The project has no reference files, so a run cannot start.
@@ -103,11 +132,28 @@ export default function ReferencesColumnPanel({ projectId, column }: ColumnPanel
         </div>
       )}
 
+      {needsOptions && dirty && (
+        <Field label="Options of this column" hint="One per line.">
+          {(control) => (
+            <Textarea
+              {...control}
+              rows={4}
+              value={draft.options}
+              onChange={(e) => change({ ...draft, options: e.target.value })}
+            />
+          )}
+        </Field>
+      )}
       <InlineError error={save.error} />
       <div className="flex flex-wrap items-center gap-2">
         <Button
           variant="primary"
-          disabled={save.isPending || !dirty || lookup.error !== undefined}
+          disabled={
+            save.isPending ||
+            !dirty ||
+            lookup.error !== undefined ||
+            (needsOptions && options.length === 0)
+          }
           onClick={() => save.mutate()}
         >
           {save.isPending ? "Saving…" : "Save reference data"}
