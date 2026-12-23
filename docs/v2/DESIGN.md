@@ -233,12 +233,15 @@ A project's current dataset is its newest one. Runs keep pointing at the dataset
 
 **Sampling.** `runs.sample_rows` says how many rows a run takes, not which ones. `sample_mode` chooses:
 `first` (the default) takes rows 0…N-1, as before; `random` takes N of them, drawn once at creation as
-`sorted(random.Random(seed).sample(range(row_count), N))`, where `seed` is the request's `sample_seed`,
-or one the engine draws (a non-negative integer below 2³¹) and stores in `runs.sample_seed`. Two runs of
-a project made with the same `sample_seed` on the same dataset take the same rows, so two models can be
-compared on them; the cells record their `row_idx`, which is the record of the rows used. A run whose
-creation was interrupted completes on the same rows when it is resumed. A full run (`sample_rows` unset)
-takes every row in order, and keeps `sample_seed` NULL.
+`sorted(random.Random(seed).sample(range(row_count), min(N, row_count)))`, where `seed` is the request's
+`sample_seed`, or one the engine draws (a non-negative integer below 2³¹) and stores in `runs.sample_seed`.
+Two runs of a project made with the same `sample_seed` and `sample_rows` on the same dataset take the same
+rows, so two models can be compared on them; a different `sample_rows` draws different rows. The cells
+record their `row_idx`, which is the record of the rows used, and `GET /api/projects/{id}/runs` gives each
+run's `sample_seed` (null unless random), which is what a later run names. `random` without `sample_rows`,
+and `sample_seed` without `random`, are refused. A run whose creation was interrupted completes on the same
+rows when it is resumed. A full run (`sample_rows` unset) takes every row in order, and keeps `sample_seed`
+NULL. PlanSpec and MCP samples are `first`, and a plan applied again never takes a random run for its own.
 
 **The database is the only state.** A data or config CSV is read once, at upload or import, into these
 tables, and the file is not kept. Nothing reads it again, no `_tagged.csv` is written while a run goes, and
@@ -705,7 +708,7 @@ migrations or contract fields gets the new names added to its list, which does n
 |---|---|---|
 | 5 | Migration `0004`: tables `votes`, `gold`, `arenas`; columns `cells.escalated`, `runs.arena_id`, `runs.arena_label`; triggers (§19, §21) | T32 |
 | 5 | Migrations `0005`–`0007`: tables `images`, `node_positions`, `reference_files`, `reference_chunks`; columns `cells.seed`, `cells.sources`, `runs.seeds_from`, `runs.start_after`, `machines.hours`; `hosts.kind` also allows `sd` (§22–§24) | T40 |
-| 5 | Migration `0008`: column `runs.sample_seed`; the run-start body gains `sample_mode?`, `sample_seed?`, `odt run` gains `--sample-mode`, `--sample-seed` (§5 Sampling) | issue #92 |
+| 5 | Migration `0008`: column `runs.sample_seed`; the run-start body gains `sample_mode?`, `sample_seed?`, the run list's items gain `sample_seed`, `odt run` gains `--sample-mode`, `--sample-seed` (§5 Sampling) | issue #92 |
 | 6 | A leased cell that needs another call returns to `pending` with `tries` 0 (§19) | T32 |
 | 6 | A run is also `waiting` when it is scheduled for later or its machines are outside their hours (§24) | T40, T48 |
 | 7 | Optional `sure` property and line, verify and check messages, `Reference data:` block. A column without `quality` or retrieval sends exactly what it sends today | T34, T43, T44 |
@@ -1151,6 +1154,7 @@ M4  GET      /api/images?project_id&filter&offset&limit     GET /api/images/{id}
     DELETE   /api/hosts/{id}/models?name=
     PATCH    /api/machines/{id}               also {hours?}
     POST     /api/projects/{id}/runs          also {seeds_from?, start_after?}; also {sample_mode?, sample_seed?}
+    GET      /api/projects/{id}/runs          items also {sample_seed}
 ```
 
 The gold POST's ``dataset_id?`` pins the labels to the data they are of; ``from_run`` takes none — a run's labels are of the run's own data.
