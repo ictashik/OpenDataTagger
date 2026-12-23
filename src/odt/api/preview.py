@@ -16,6 +16,7 @@ from odt.api import models
 from odt.contracts import RunSnapshot
 from odt.db import repo_cells, repo_columns, repo_datasets, repo_projects, repo_runs
 from odt.domain import column_dependencies, evaluate_condition
+from odt.domain.quality import first_call_additions
 from odt.engine.runs import build_prompt
 
 
@@ -74,6 +75,7 @@ def preview_cell(
         dataset.columns,
         row,
         outputs,
+        **first_call_additions(spec),
     )
     would_skip = None
     if spec.condition is None:
