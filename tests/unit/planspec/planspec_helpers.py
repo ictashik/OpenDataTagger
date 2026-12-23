@@ -51,9 +51,15 @@ class Runs:
         models: tuple[str, ...],
         sample_rows: int | None,
         priority: int,
+        start_after: str | None,
     ) -> str:
         self.calls.append(
-            {"models": models, "sample_rows": sample_rows, "priority": priority}
+            {
+                "models": models,
+                "sample_rows": sample_rows,
+                "priority": priority,
+                "start_after": start_after,
+            }
         )
         project = repo_projects.get(conn, project_id)
         assert project is not None
@@ -84,6 +90,7 @@ class Runs:
             status="running",
             priority=priority,
             sample_rows=sample_rows,
+            start_after=start_after,
         ).id
 
 

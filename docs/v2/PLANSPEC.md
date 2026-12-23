@@ -59,6 +59,12 @@ Applied in this order: `keep` (drop other columns), `split`, `window`, `limit`.
 - `window`: column `as` holds the values of `column` from the `before` earlier and `after` later rows of the
   same `group_by` value, ordered by `order_by` (as numbers if all are numbers), one per line, marked `[-1]`,
   `[+1]` and so on.
+- `images`: data columns, as they are after those steps, whose values are image files: PNG or JPEG, each at
+  most 10 MB and 40 million pixels, 2 GB together. A relative path starts at the plan's folder; an empty value
+  is a row without a picture. `validate` checks every file the data names and `submit` copies each into the
+  project, whatever `run.sample` is; the stored data holds the copy's name, which follows from its content,
+  not the path. A column sends the pictures with its own `images` (§3); leave the data column out of
+  `context`.
 
 ### Column types
 
@@ -70,6 +76,8 @@ Applied in this order: `keep` (drop other columns), `split`, `window`, `limit`.
 | `number` | a number, checked against `minimum` / `maximum` | shortest decimal |
 | `text` | free text | the text |
 | `json` | `fields` (or a full `json_schema`); `list: true` for many items | compact JSON |
+
+A `text` column with `image` makes a picture instead (§3); its value is the stored file.
 
 ## 3. Compile rules
 
@@ -145,7 +153,73 @@ which no model is shown and which the Arena scores against.
 Checks beyond the schema: output names are unique and collide with no input column or `<name>_exp`;
 the plan's `context` names input columns; a column's `context` and `condition.field` name an input column or an
 **earlier** output; options are unique ignoring case; an example's `answer` is valid for its column (a `bool`
-answer may be written `true` or `false`); every `keep`, `split` and `window` column exists.
+answer may be written `true` or `false`); every `keep`, `split`, `window` and `data.images` column exists.
+
+### `references` and `retrieval`: looking things up
+
+```json
+"references": { "embedding_model": "<an embedding tag>", "files": ["./codebook.pdf"] },
+"columns": [
+  { "name": "theme", "type": "category", "prompt": "Which theme of the codebook is this?",
+    "options": ["delivery", "billing", "other"], "retrieval": { "top_k": 3 } }
+]
+```
+
+- `retrieval` compiles to the column's `extra.retrieval` (DESIGN §23): before the model answers, the `top_k`
+  passages (3 when omitted, at most 100) closest to the column's context are added to the message. `validate`
+  makes no vectors, so its messages show a placeholder for them.
+- `files`: `.csv` (a passage per row), `.pdf`, `.txt` or `.md`, at most 50 MB each and 20,000 passages in a
+  project. `submit` copies them in; the engine makes their vectors with `embedding_model` on `ollama` machines
+  the project allows, and the run waits until it has.
+- `options_from`: a `category` column without `options`, whose answers are the values of that column in the
+  CSV rows found. It is for code lists too long to write out.
+- A plan may leave `references` out when its project has the files already. A project has one embedding model.
+- Submitting never removes or replaces a file. A file with the name of one attached already and other content
+  is refused (give it another name, and both are looked up, or a person runs `odt ref remove PROJECT FILE`).
+  A file attached earlier that `references` leaves out is still looked up, and `submit` warns. `references`
+  that no column reads are refused.
+
+### `image`: a column that makes pictures
+
+```json
+{ "name": "card", "type": "text", "prompt": "A simple illustration of a {word}",
+  "image": { "model": "<an image model>", "width": 512, "height": 512, "name_from": "word",
+             "check": { "models": ["<a vision tag>"], "prompt": "Does it show a {word}?" } } }
+```
+
+- `image` compiles to `extra.image`, with the keys and defaults of DESIGN §22. The column's `type` is `text`
+  and `explain` is off; `max_words`, `examples`, `think`, `temperature`, `max_tokens`, `quality`, `retrieval`
+  and `images` do not apply.
+- The rendered prompt is all an image server is sent. The image model and the check models are named on the
+  column, so `run.models` may be left out when every column makes pictures.
+- `check`: a vision model is asked `prompt` about each picture, and a rejected one is made again, up to
+  `max_attempts` generations (3 when omitted, at most 20).
+- `name_from`, a data column or another output, names the files of an export.
+- The model is one a host of kind `sd` lists (the `models` tool; a person adds the host with
+  `odt host add NAME URL --kind sd`). No key holds a Hugging Face token: the image server has its own.
+
+### `images`: pictures sent with a call
+
+```json
+{ "name": "caption", "type": "text", "prompt": "Describe the picture.", "context": [], "images": ["card"] }
+```
+
+It compiles to `extra.images`: the pictures of those columns go with every call of this one. Each name is an
+earlier image column or a column of `data.images`. The model must be able to see, which ODT cannot tell from
+its tag. A row without a picture for a named column is not asked about: its cell fails, unless a `condition`
+(such as `is_not_empty`) skips it.
+
+### `run.schedule`: a run that starts later
+
+```json
+"run": { "models": ["<tag>"], "schedule": { "start_after": "2026-12-24T22:00:00+01:00" } }
+```
+
+The run is `waiting` from creation and takes no work until `start_after` (DESIGN §24); `status` says until
+when. It is an ISO-8601 time **with an offset**, so it means one instant; one that has passed starts the run
+at once. A different start time makes a different run: submitting the same plan with and without the schedule
+does not reuse one run for the other. Machine hours are a person's ( `odt machine hours`, the Fleet page);
+no plan key sets them, and a plan never widens where its rows may go (§5).
 
 ## 4. Submitting
 
@@ -156,8 +230,10 @@ A plan is applied, not just run, so submitting twice is safe (agents retry).
 | `name` | the project of that name, created if missing |
 | columns | a changed spec becomes a new column version; a missing one is archived, and `validate` and `submit` name it; nothing is deleted |
 | data | same content → same dataset; otherwise a new dataset. Earlier runs keep theirs |
+| `data.images` | the files are copied into the project before anything else changes; a refused plan leaves no copy |
+| `references` | the files are attached; one attached already, with the same content, is left as it is |
 | `quality.gold` | its labels are set on that dataset. A changed `quality` mode is a new column version; changed labels are not |
-| `run` | if an identical run (specs, dataset, models, sample) exists and is not stopped, it is returned with `existing: true`; `force_new_run` starts another. A `sample` of every row is the full run, and an unfinished run none of whose machines is still allowed is not reused |
+| `run` | if an identical run (specs, dataset, models, sample, the reference files if a column looks things up, and the start time) exists and is not stopped, it is returned with `existing: true`; `force_new_run` starts another. A `sample` of every row is the full run, and an unfinished run none of whose machines is still allowed is not reused |
 | no `run` | the project is set up and nothing is called |
 
 To tag new rows later, submit the same plan with only the new rows: same project, new dataset, new run.
@@ -165,15 +241,24 @@ To tag new rows later, submit the same plan with only the new rows: same project
 ## 5. Safety
 
 - **A plan can only narrow where data goes (I4).** `run.machines` is intersected with what the project already
-  allows. `this_computer` means machines of `ollama` hosts on a loopback address: a router passes work on to
-  other machines, so its machines never count, and a model tag ending `-cloud` or `:cloud` is refused, the
-  models of `quality` included (refused in every plan unless a person allowed cloud models, DESIGN §15).
-  A plan cannot add a
-  host, trust a machine or widen an earlier restriction; a person does that with the CLI or the web app.
+  allows. `this_computer` means machines of `ollama` and `sd` hosts on a loopback address: a router passes
+  work on to other machines, so its machines never count, and a model tag ending `-cloud` or `:cloud` is
+  refused, the models of `quality` and of `image.check` included (refused in every plan unless a person
+  allowed cloud models, DESIGN §15). A plan cannot add a host, trust a machine or widen an earlier
+  restriction; a person does that with the CLI or the web app.
+- A plan that narrows the machines so far that none is left for a kind of request it makes (chat, images, or
+  the vectors of a lookup) is refused: its run would wait for good.
+- Reference files and pictures are project data, like rows: their vectors are made, and they are sent, only
+  on machines the project allows. `submit` narrows the machines in the same step as it attaches the files. A
+  plan without `run` has no `machines`: the project keeps the ones it has.
 - **Paths** are resolved, symlinks included, and must lie under the plan file's folder (CLI), the MCP server's
   working folder, or a folder listed in `ODT_PLAN_ROOTS`. `folder` skips hidden files, binary files, files over
   `max_file_bytes`, and `.env*`, `*.pem`, `*.key`, `id_*`. Skipped files are listed. `file` and `lines` refuse
-  `.env*`, `*.pem`, `*.key` and SSH keys too, and no source reads inside `ODT_DATA_DIR`.
+  `.env*`, `*.pem`, `*.key` and SSH keys too, and no source reads inside `ODT_DATA_DIR`. `references.files`
+  and the files `data.images` names follow the same rules. A path the data holds is followed only when a plan
+  is validated or submitted, never while it runs, and a refusal names the row and column, not the path. Under
+  an MCP server started in the home folder or above, a plan given inline needs absolute paths, the data's
+  included.
 - **What the agent reads leaves ODT.** If the agent's own model is a cloud model, anything a tool returns goes
   to that provider. So results give row numbers and outputs by default; input values only with
   `include_inputs: true`. Outputs can still quote the data.
@@ -181,16 +266,20 @@ To tag new rows later, submit the same plan with only the new rows: same project
 
 ## 6. What the agent gets back
 
-- `summary(run)`: per column, counts per value (top 30; `labels` counted per label), min/mean/max for numbers,
-  and counts of failed, blocked, skipped, unsure and pending cells.
+- `summary(run)`: per column, counts per value (top 30; `labels` counted per label; none for image columns),
+  min/mean/max for numbers, and counts of failed, blocked, skipped, unsure and pending cells.
+- An export names the pictures of an image column; the files themselves come from the gallery or
+  `odt images zip`.
+- `validate` counts the calls at most, tries again and the requests for vectors not included: a checked image
+  column takes up to `max_attempts` × (1 + `num_images`) per row.
 - `results(run, filter, offset, limit, columns, include_inputs)`: `filter` is `all`, `failed`, `blocked`,
   `flagged` or `unsure`.
 
 ## 7. Uses
 
-**v1** works on the M1 engine. **M3** (built) adds `quality` and the Arena; **M4** needs its milestone. Keys
-are added to the schema with the feature; until then the compiler rejects them, and `capabilities` says what
-this build supports.
+**v1** works on the M1 engine. **M3** adds `quality` and the Arena, **M4** reference files, images and
+`run.schedule`; all are built. Keys are added to the schema with the feature; until then the compiler rejects
+them, and `capabilities` says what this build supports.
 
 | Someone wants to | How | When |
 |---|---|---|
@@ -225,10 +314,11 @@ this build supports.
 | Second model checks the first | `quality.verify` | M3 |
 | Cheap model first, strong one for hard rows | `quality.cascade` | M3 |
 | Measure accuracy and choose a model | `quality.gold`, then the `arena` and `arena_report` tools | M3 |
-| Huge code lists (thousands of options) | retrieval over the list | M4 |
-| Tag against a policy or codebook document | references | M4 |
-| Caption or classify images; make-and-check | image input and output | M4 |
-| Run overnight | scheduling | M4 |
+| Huge code lists (thousands of options) | `references` with a CSV, `retrieval.options_from` | M4 |
+| Tag against a policy or codebook document | `references`, `retrieval` | M4 |
+| Caption, read or classify pictures | `data.images`, `images` | M4 |
+| Make pictures, keep those that pass a test | `image`, `image.check` | M4 |
+| Run overnight | `run.schedule` | M4 |
 
 ### Not planned
 
@@ -245,4 +335,6 @@ lookup per row; audio and video.
 - `think: off` first. Raise it only if the sample shows wrong answers.
 - Always validate, then sample. Look at the value counts before the full run.
 - `quality` costs extra calls. Use it on the judgement that matters, after a sample shows why.
+- Files in `references` are read only by columns with `retrieval`.
+- Leave an image column of the data out of `context`; send the picture with `images`.
 - Never put personal data into `examples`.
