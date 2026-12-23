@@ -341,6 +341,13 @@ Parsing: strip whitespace and Markdown code fences, `json.loads`, validate with 
 JSON with whitespace, so tolerate it. Any failure, or `finish_reason == "length"`, is outcome `invalid`.
 Reasoning text is never part of the answer.
 
+A reply is **cut off** when it is invalid and either `finish_reason == "length"` or its `completion_tokens`
+reach the call's `max_tokens` (thinking counts towards both). The outcome stays `invalid`; the message says
+what happened and what to change, exactly:
+`cut off at the token limit (<completion_tokens> tokens, max_tokens <limit>): raise max_tokens or lower
+thinking, then start a new run` — without `or lower thinking` when the call does not think. §10 says what
+happens next.
+
 ## 8. Python contracts (`src/odt/contracts.py`)
 
 ```python
@@ -533,10 +540,15 @@ It re-reads run status every tick, so pause or stop issued by another process ta
 |---|---|---|---|
 | ok | +1 | done | |
 | invalid, timeout, server_error | +1 | pending, or failed at `max_tries` | avoid that machine |
+| invalid, cut off (§7) | +1 | failed: the call is given up (§19) | the machine is not at fault: neither avoided nor rested |
 | bad_request | +1 | failed | 3 different cells in a row → pause the run with the message |
 | unreachable | 0 | pending | machine unhealthy until a probe succeeds |
 | no_capacity | 0 | pending | back off that target, 2 s doubling to 30 s |
 | no_eligible_machine | 0 | pending | run → `waiting` |
+
+A cut-off reply is never asked for again with the same request: the run's settings are frozen (I2), so it
+would be the same request. At temperature 0 it gets the same reply; above 0 it could differ, but every try
+costs a whole token limit of a machine's time. A person can still retry the cells.
 
 Lease = `timeout_s + 30`. On start-up every `leased` cell returns to `pending` (one server process).
 Health probe every 10 s. Every write to a cell sets a new `seq`.
@@ -575,6 +587,7 @@ GET    /api/status                          small payload for the phone: active 
 RunSummary = {id, project_id, project_name, number, status, wait_reason,
   counts: {total, pending, leased, done, skipped, failed, blocked, cancelled},
   needs_review, rate_per_min, eta_seconds, started_at, finished_at, last_seq,
+  cut_off: [{column, cells}],
   machines: [{id, name, state: "working"|"idle"|"drained"|"down"|"not_allowed", in_flight, slots, rate_per_min}]}
 CellView = {id, row_idx, column_id, status, blocked, value, effective_value, explanation,
   machine, model, prompt_tokens, completion_tokens, elapsed_ms, tries, error, seq,
@@ -586,6 +599,9 @@ message) when cells changed since `since`; the SSE `id` is that `seq`, and the c
 `last_seq` is the highest `seq` of the run's cells (0 for none): a client reads the summary, then opens the
 stream with `since=last_seq`, then loads rows, and misses nothing.
 `needs_review` counts cells with a `flag` and no review. It stays 0, and hidden, until M3.
+`cut_off` counts, per column by position, the cells with no review that are `failed` because a reply was cut
+off (§7), or that were finished and flagged for it; columns with none are left out. The run view shows it,
+saying that raising `max_tokens` or lowering thinking is the fix.
 TypeScript types are generated from the server's OpenAPI document. Do not write them by hand.
 
 ## 12. CLI and v1 compatibility
@@ -779,8 +795,9 @@ implementation. M3 and M4 add others without editing the dispatcher.
 **Provenance (I3).** A `done` cell carries the machine, model, tokens and time of the call whose answer it
 stores. Every call is in `attempts`; every valid answer is in `votes`.
 
-**Giving up.** A call is given up when `tries` reaches `max_tries`, or on `bad_request`. A cell that already
-holds an answer (a vote, or an image) is finished with it and flagged. A cell with none fails (I1).
+**Giving up.** A call is given up when `tries` reaches `max_tries`, on `bad_request`, or on a cut-off reply
+(§10). A cell that already holds an answer (a vote, or an image) is finished with it and flagged. A cell with
+none fails (I1).
 
 **Sticky model.** When an `ollama` target has nothing in flight, the dispatcher still passes the model it ran
 last as `busy_model`, while a ready cell that may use that target needs it and no ready cell for that target
@@ -926,6 +943,9 @@ Without `items`, the whole list is one call, as above.
 **Flags after giving up** (§19): `escalation failed: …`, `only 2 of 3 answered`, `unverified: …` (naming
 the items, above, when a list is verified item by item). A flagged
 cell is `done`: dependent columns use it, and it counts in `needs_review` until someone reviews it.
+When the
+call given up was cut off (§7), `only 2 of 3 answered` is followed by `: ` and that message, so every such
+flag says what to change.
 
 A model that no allowed machine serves leaves the run `waiting`, naming the model. The start dialog and
 `odt run` list every model each column needs and the machines that have it. Invalid: two modes at once,
