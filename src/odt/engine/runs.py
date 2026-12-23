@@ -46,7 +46,14 @@ from odt.domain import (
     render_prompt,
     resolve_context,
 )
-from odt.domain.chunking import lookup_of, pending_block, reference_block
+from odt.domain.chunking import (
+    lookup_of,
+    options_in,
+    options_source,
+    pending_block,
+    reference_block,
+    value_in,
+)
 from odt.domain.extra import ExtraError, ImageSettings, image_of, is_image
 from odt.domain.quality import (
     Quality,
@@ -326,7 +333,7 @@ def preview_run(
     modes: list[Quality | None] = []
     images: list[ImageSettings | None] = []
     for spec in specs:
-        if spec.type is AnswerType.CATEGORY and not spec.options:
+        if spec.type is AnswerType.CATEGORY and not spec.options and not options_source(spec):
             raise InvalidRequestError(f"column {spec.name!r} is a category with no options")
         try:
             modes.append(quality_of(spec))
@@ -449,13 +456,36 @@ def preview_run(
     )
 
 
+def csv_files_with(
+    conn: sqlite3.Connection,
+    files: Sequence[repo_reference.ReferenceFile],
+    column: str,
+) -> tuple[str, ...]:
+    """The ids of the CSV files among ``files`` that have this column."""
+    tables = [f.id for f in files if f.filename.lower().endswith(".csv")]
+    if not tables:
+        return ()
+    first = repo_reference.first_texts(conn, tables)
+    return tuple(i for i in tables if value_in(first.get(i, ""), column) is not None)
+
+
+def with_options(snapshot: RunSnapshot, position: int, options: tuple[str, ...]) -> RunSnapshot:
+    """The snapshot with these options for the column at ``position``: what one
+    cell's ``options_from`` found."""
+    columns = list(snapshot.columns)
+    column_id, version_id, spec = columns[position]
+    columns[position] = (column_id, version_id, replace(spec, options=options))
+    return replace(snapshot, columns=tuple(columns))
+
+
 def _lookup_model(
     conn: sqlite3.Connection, project_id: str, specs: Sequence[ColumnSpec]
 ) -> str | None:
     """The embedding model a run of these columns looks things up with, None
     when none of them does (§23). A run that could never start is refused."""
     try:
-        wanting = [spec.name for spec in specs if lookup_of(spec) is not None]
+        found_lookups = ((spec.name, lookup_of(spec)) for spec in specs)
+        wanting = {name: wanted for name, wanted in found_lookups if wanted is not None}
     except ExtraError as error:
         raise InvalidRequestError(str(error)) from error
     if not wanting:
@@ -463,8 +493,15 @@ def _lookup_model(
     files = repo_reference.list_files(conn, project_id)
     if not files:
         raise InvalidRequestError(
-            f"column {wanting[0]!r} looks things up; add a reference file first"
+            f"column {next(iter(wanting))!r} looks things up; add a reference file first"
         )
+    for name, wanted in wanting.items():
+        source = wanted.options_from
+        if source is not None and not csv_files_with(conn, files, source):
+            raise InvalidRequestError(
+                f"column {name!r} takes its options from {source!r}, and no reference CSV of"
+                " the project has such a column"
+            )
     failed = next((found for found in files if found.status == "failed"), None)
     if failed is not None:
         raise InvalidRequestError(
@@ -841,6 +878,11 @@ def reopen_if_ready(conn: sqlite3.Connection, run_id: str) -> bool:
 def canonical_value(spec: ColumnSpec, value: str) -> str:
     """A person's answer, checked and written the way a model's would be (§7)."""
     answer: Any = value
+    if spec.type is AnswerType.CATEGORY and not spec.options and options_source(spec):
+        # Which values the row's passages offered is not known here (§23).
+        if not value.strip():
+            raise InvalidRequestError("the answer is empty")
+        return value.strip()
     if spec.type in (AnswerType.BOOL, AnswerType.CATEGORY):
         options = ("yes", "no") if spec.type is AnswerType.BOOL else spec.options
         wanted = value.strip().casefold()
@@ -1009,6 +1051,10 @@ def cell_prompt(conn: sqlite3.Connection, cell_id: int) -> CellPrompt:
         )
         block = reference_block(found) if found else pending_block(wanted.top_k)
         additions["before_task"] = (block,)
+        if wanted.options_from is not None:
+            options = options_in((text for _, text in found), wanted.options_from)
+            snapshot = with_options(run.snapshot, position, options)
+            return build_prompt(snapshot, position, dataset.columns, row, outputs, **additions)
     return build_prompt(run.snapshot, position, dataset.columns, row, outputs, **additions)
 
 

@@ -13,9 +13,11 @@ from odt.domain.chunking import (
     CHUNK_SIZE,
     block_reserve,
     lookup_of,
+    options_in,
     pending_block,
     query_text,
     reference_block,
+    value_in,
     window_chunks,
 )
 from odt.ingest import IngestError
@@ -154,3 +156,17 @@ def test_which_columns_look_things_up() -> None:
     old = spec(RetrievalConfig='{"enabled": true, "top_k": 5}')  # as v1 wrote it
     assert lookup_of(old).top_k == 5  # type: ignore[union-attr]
     assert lookup_of(spec(retrieval={"top_k": 2}, image={"model": "m"})) is None
+
+
+def test_each_line_of_a_row_is_one_column() -> None:
+    [chunk] = read_chunks("a.csv", b'term,code\n"two\nlines",S52\n')
+
+    assert chunk.text == "term: two lines\ncode: S52"
+    assert value_in(chunk.text, "code") == "S52"
+    assert value_in(chunk.text, "lines") is None
+
+
+def test_options_are_the_values_found_each_once() -> None:
+    passages = ["code: S52", "term: x\ncode: E11", "code: S52", "code: ", "other: 1"]
+
+    assert options_in(passages, "code") == ("S52", "E11")

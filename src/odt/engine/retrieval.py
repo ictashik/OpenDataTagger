@@ -39,9 +39,23 @@ from odt.db import repo_fleet as fleet
 from odt.db import repo_projects as projects
 from odt.db import repo_reference as reference
 from odt.db import repo_runs as runs
-from odt.domain.chunking import block_reserve, lookup_of, query_text, reference_block
+from odt.domain.chunking import (
+    block_reserve,
+    lookup_of,
+    options_in,
+    query_text,
+    reference_block,
+)
 from odt.domain.extra import ExtraError, Retrieval
-from odt.engine.runs import CHAT, MachineChoice, assess_machine, database_path, record_and_context
+from odt.engine.runs import (
+    CHAT,
+    MachineChoice,
+    assess_machine,
+    csv_files_with,
+    database_path,
+    record_and_context,
+    with_options,
+)
 from odt.engine.steps import Call, CellState, PrepareError, Steps
 
 log = logging.getLogger("odt.engine")
@@ -194,6 +208,8 @@ class Lookups:
         self._failures: dict[str, int] = {}  # file id -> in a row
         self._rests: dict[str, float] = {}  # file or machine id -> until
         self._reserves: dict[tuple[tuple[str, ...], int], int] = {}
+        #: (files of a run, column) -> those of them that are tables with it
+        self._tables: dict[tuple[tuple[str, ...], str], tuple[str, ...]] = {}
         self._stored: dict[str, int] = {}  # file id -> the last passage given its vector
         self._indexes: OrderedDict[tuple[str, ...], _Index] = OrderedDict()
 
@@ -271,6 +287,17 @@ class Lookups:
                 f"column {state.spec.name!r} cannot look things up: {no_embedder(choices, model)}"
             )
         file_ids = tuple(f.id for f in files)
+        source = wanted.options_from
+        if source is not None:  # only rows of a table with that column can offer answers
+            key_ = (file_ids, source)
+            if key_ not in self._tables:
+                self._tables[key_] = csv_files_with(conn, files, source)
+            file_ids = self._tables[key_]
+            if not file_ids:
+                return (
+                    f"column {state.spec.name!r} takes its options from {source!r}, which no"
+                    " reference CSV of this run has"
+                )
         _record, context = record_and_context(
             state.snapshot, state.position, state.input_columns, state.row, state.outputs
         )
@@ -304,6 +331,17 @@ class Lookups:
         vector = await self._query_vector(lookup)
         found = await asyncio.to_thread(self._search, lookup.file_ids, vector, lookup.wanted.top_k)
         state = replace(lookup.state, before_task=(reference_block(found),))
+        source = lookup.wanted.options_from
+        if source is not None:
+            options = options_in((text for _, text in found), source)
+            if not options:
+                raise PrepareError(
+                    Outcome.BAD_REQUEST,
+                    f"the passages found for this cell hold no value of {source!r}",
+                    systemic=False,
+                )
+            snapshot = with_options(state.snapshot, state.position, options)
+            state = replace(state, snapshot=snapshot)
         call = lookup.steps.next_call(state)
         if call.prepare is not None:
             call = await call.prepare()
