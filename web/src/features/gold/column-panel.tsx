@@ -2,6 +2,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { InlineError } from "@/components/states";
+import { isImageSpec } from "@/features/images/spec";
 import { projectQuery } from "@/features/projects/data";
 import { formatCount } from "@/lib/format";
 import type { ColumnPanelProps } from "@/shell/features";
@@ -10,7 +11,8 @@ import { bySource, goldQuery } from "./data";
 export default function GoldColumnPanel({ projectId, column }: ColumnPanelProps) {
   const project = useQuery(projectQuery(projectId));
   const gold = useQuery({ ...goldQuery(projectId, column.id), enabled: !!project.data?.dataset });
-  if (!project.data?.dataset) return null;
+  // Gold is for answers that can be compared; a picture has no right answer.
+  if (!project.data?.dataset || isImageSpec(column.spec)) return null;
   const { human, agent } = bySource(gold.data?.labels ?? []);
   return (
     <section aria-label="Accuracy" className="mt-4 grid gap-1 border-t border-line pt-3">

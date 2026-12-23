@@ -8,6 +8,7 @@ import { EmptyState, InlineError, QueryState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { ViewSwitch } from "@/features/graph/ViewSwitch";
+import { isImageSpec } from "@/features/images/spec";
 import { keys, useProjectScreen, type Project } from "@/features/projects/data";
 import { StartRunDialog } from "@/features/projects/StartRunDialog";
 import { ColumnPanels } from "@/shell/ColumnPanels";
@@ -20,6 +21,22 @@ import { PreviewPane } from "./PreviewPane";
 
 const NEW = "new";
 const HINTS = [{ keys: "⌘↵", label: "save column" }];
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * `saved` for every field the person has not changed since `before`. Options a
+ * panel saved replace typed ones: a list column has its own or the files' (§23).
+ */
+function caughtUp(draft: Draft, before: Draft, saved: Draft): Draft {
+  const next = { ...saved };
+  const replaced = before.options !== saved.options;
+  for (const key of Object.keys(draft) as (keyof Draft)[]) {
+    if (key === "options" && replaced) continue;
+    if (!same(draft[key], before[key])) Object.assign(next, { [key]: draft[key] });
+  }
+  return next;
+}
 
 /** The editor of one column, or of a new one. Remounted when the choice changes. */
 function Editing({
@@ -44,14 +61,15 @@ function Editing({
   const saved = column ? draftFrom(column.spec) : EMPTY_DRAFT;
   const [draft, setDraft] = useState<Draft>(saved);
   const [tried, setTried] = useState(false);
-  // A panel may change the saved options (§23): the editor's copy follows.
-  const [seenOptions, setSeenOptions] = useState(saved.options);
-  if (saved.options !== seenOptions) {
-    setSeenOptions(saved.options);
-    setDraft({ ...draft, options: saved.options });
+  // A panel under the editor may save the column too (images changes its type,
+  // references its options): the editor's copy follows.
+  const [before, setBefore] = useState(saved);
+  if (!same(before, saved)) {
+    setBefore(saved);
+    setDraft(caughtUp(draft, before, saved));
   }
   const queryClient = useQueryClient();
-  const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  const dirty = !same(draft, saved);
   const optionsFrom = column ? optionsSource(column.spec.extra) : "";
   const { errors } = toSpec(draft, optionsFrom !== "");
 
@@ -116,6 +134,7 @@ function Editing({
           saving={save.isPending}
           saveError={save.error}
           isNew={!column}
+          image={isImageSpec(column?.spec)}
           optionsFrom={optionsFrom}
           onSave={submit}
           onRevert={() => {

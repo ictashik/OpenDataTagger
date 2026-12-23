@@ -1,4 +1,6 @@
 export const ROW_HEIGHT = 28;
+/** A run with an image column: tall enough to see what a picture shows. */
+export const IMAGE_ROW_HEIGHT = 56;
 export const HEADER_HEIGHT = 28;
 export const ROWNUM_WIDTH = 64;
 export const INPUT_WIDTH = 160;
