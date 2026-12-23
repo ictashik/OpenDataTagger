@@ -114,8 +114,8 @@ function Status({ run }: { run: Summary }) {
         <div role="alert" className="grid gap-1 rounded-[10px] border border-attention p-3">
           <p className="break-words text-attention">{run.wait_reason ?? "Waiting."}</p>
           <p>
-            It carries on by itself once a machine can take the work. To trust, resume or add a
-            machine, open Fleet on a computer.
+            It carries on by itself once it may start and a machine can take the work. To trust,
+            resume or add a machine, or to change its hours, open Fleet on a computer.
           </p>
         </div>
       )}

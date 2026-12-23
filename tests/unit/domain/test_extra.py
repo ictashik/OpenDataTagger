@@ -1,5 +1,6 @@
 """The settings kept in ``ColumnSpec.extra`` (DESIGN §22, §23, §24), what the
-v1 import stored among them, and the stub of the schedule (§24). Synthetic."""
+v1 import stored among them, and the two questions of the schedule (§24; the rest
+is in test_schedule.py). Synthetic."""
 
 from __future__ import annotations
 
@@ -207,10 +208,13 @@ def test_v1_node_positions_are_read() -> None:
         assert position_of(column(**extra)) is None
 
 
-def test_every_machine_is_open_until_night_shift_is_built() -> None:
+def test_a_machine_is_closed_outside_its_hours() -> None:
     noon = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
-    assert machine_closed(None, noon) is None
-    assert machine_closed('[{"from": "22:00", "to": "07:00"}]', noon) is None
+    hours = '[{"from": "22:00", "to": "07:00"}]'
+    assert machine_closed(None, noon, timezone.utc) is None
+    assert machine_closed(hours, noon.replace(hour=23), timezone.utc) is None
+    said = "outside its hours until 2026-01-02T22:00+00:00"
+    assert machine_closed(hours, noon, timezone.utc) == said
 
 
 def test_a_run_waits_for_its_start_time() -> None:
