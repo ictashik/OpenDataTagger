@@ -86,7 +86,6 @@ The build is paused. Read [HANDOFF.md](HANDOFF.md) first: it says what is stacke
 
 | What | Needed for |
 |---|---|
-| Licence decision (DESIGN D5) | M5; the README says "licence pending" until then |
 | Router batch lane (a separate private plan) | T19 through the router; not needed to build or test ODT |
 | Set `ODT_ALLOWED_HOSTS` on the v1 server before pulling | T05 |
 | Add the MCP server to opencode and try it (steps in the T30 PR) | T30 |
