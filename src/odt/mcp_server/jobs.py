@@ -126,14 +126,20 @@ def read_plan(path: Path) -> Any:
         raise JobError(f"the plan file is not JSON{where}; fix it and try again") from None
 
 
-def _data_paths(plan: Any) -> list[str]:
-    data = plan.get("data") if isinstance(plan, dict) else None
-    if not isinstance(data, dict):
+def _plan_paths(plan: Any) -> list[str]:
+    """The files and folders a plan names, not those its data does."""
+    if not isinstance(plan, dict):
         return []
-    found = [data.get("file")]
-    for source in ("folder", "lines"):
-        if isinstance(data.get(source), dict):
-            found.append(data[source].get("path"))
+    found: list[Any] = []
+    data = plan.get("data")
+    if isinstance(data, dict):
+        found.append(data.get("file"))
+        for source in ("folder", "lines"):
+            if isinstance(data.get(source), dict):
+                found.append(data[source].get("path"))
+    references = plan.get("references")
+    if isinstance(references, dict) and isinstance(references.get("files"), list):
+        found += references["files"]
     return [path for path in found if isinstance(path, str)]
 
 
@@ -142,8 +148,8 @@ def mcp_plan(place: Place, plan: Any, path: str | None) -> tuple[Any, Path]:
     if (plan is None) == (path is None):
         raise JobError("give exactly one of `plan` (the plan itself) or `path` (a .json file)")
     if path is None:
-        for data_path in _data_paths(plan):
-            absolute(place, data_path)  # refused if relative and there is no boundary
+        for named in _plan_paths(plan):
+            absolute(place, named)  # refused if relative and there is no boundary
         return plan, place.base
     if Path(path).suffix.lower() != ".json":
         raise JobError("a plan file ends in .json")
@@ -183,10 +189,15 @@ def _need_json(need: planspec.Need) -> dict[str, Any]:
     }
 
 
-def validate(plan: Any, base: Path, roots: Sequence[Path] | None) -> dict[str, Any]:
-    """Every problem of a plan, or what it would do. Changes nothing."""
+def validate(
+    plan: Any, base: Path, roots: Sequence[Path] | None, *, relative_images: bool = True
+) -> dict[str, Any]:
+    """Every problem of a plan, or what it would do. Changes nothing.
+    ``relative_images``: see ``planspec.check``."""
     with database() as conn:
-        found = planspec.preview(plan, base, conn, roots=roots)
+        found = planspec.preview(
+            plan, base, conn, roots=roots, relative_images=relative_images
+        )
     preview = None
     if found.columns:
         preview = {
@@ -213,11 +224,17 @@ def _create_run(
     models: tuple[str, ...],
     sample_rows: int | None,
     priority: int,
+    start_after: str | None,
 ) -> str:
     """``planspec.CreateRun``: the engine runs the project's current dataset,
     which ``apply`` has just made ``dataset_id``."""
     created = create_run(
-        conn, project_id, models=models, sample_rows=sample_rows, priority=priority
+        conn,
+        project_id,
+        models=models,
+        sample_rows=sample_rows,
+        priority=priority,
+        start_after=start_after,
     )
     assert created.preview.dataset_id == dataset_id
     return created.run_id
@@ -244,9 +261,10 @@ def submit(
     *,
     force_new_run: bool = False,
     gold_source: str | None = None,
+    relative_images: bool = True,
 ) -> dict[str, Any]:
     """Apply a plan (PLANSPEC §4). Raises ``PlanError`` and changes nothing.
-    ``gold_source``: see ``planspec.apply``."""
+    ``gold_source`` and ``relative_images``: see ``planspec.apply``."""
     with database() as conn:
         applied = planspec.apply(
             plan,
@@ -256,6 +274,7 @@ def submit(
             force_new_run=force_new_run,
             roots=roots,
             gold_source=gold_source,
+            relative_images=relative_images,
         )
         project = repo_projects.get(conn, applied.project_id)
         run = None if applied.run_id is None else run_summary(conn, applied.run_id)
@@ -276,6 +295,8 @@ def submit(
         "skipped_files": [asdict(skipped) for skipped in applied.skipped_files],
         "warnings": list(applied.warnings),
         "gold": [_gold_json(labelled) for labelled in applied.gold],
+        "references": [asdict(reference) for reference in applied.references],
+        "image_files": applied.image_files,
         "machines": _machines_json(applied.machines),
         "engine": engine_state(),
     }
