@@ -229,7 +229,7 @@ def _host_add(args: argparse.Namespace) -> int:
         raise CliError("a host name must not be empty or contain '/'")
     url = _check_url(args.url)
     if args.slots is not None and args.kind == "router":
-        raise CliError("--slots is for ollama hosts; a router reports its own")
+        raise CliError("--slots is for ollama and sd hosts; a router reports its own")
     settings = {} if args.slots is None else {"max_concurrency": args.slots}
     with _database() as conn:
         with write(conn):
@@ -394,9 +394,11 @@ def _print_preview(preview: RunPreview, out: TextIO) -> None:
     sample = f", a sample of {preview.sample_rows}" if preview.sample_rows is not None else ""
     count = len(preview.columns)
     columns = f"{count} column{'' if count == 1 else 's'}"
+    # A run of image columns only names none: its columns name their own.
+    tags = preview.models or tuple(dict.fromkeys(m for n in preview.needs for m in n.models))
     print(
         f"{preview.project_name}: {preview.rows} rows{sample} x {columns}"
-        f" = {preview.cells} cells, with {', '.join(preview.models)}.",
+        f" = {preview.cells} cells, with {', '.join(tags)}.",
         file=out,
     )
     for choice in preview.machines:
@@ -737,7 +739,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("name")
     add.add_argument("url", help="for example http://127.0.0.1:11434")
     add.add_argument("--kind", required=True, choices=("ollama", "router", "sd"))
-    add.add_argument("--slots", type=_positive, help="requests at once (ollama only)")
+    add.add_argument("--slots", type=_positive, help="requests at once (ollama and sd)")
     _command(hosts, "list", _host_list, "list hosts and their machines")
     probe = _command(hosts, "probe", _host_probe, "ask a host what it has")
     probe.add_argument("name")
