@@ -834,7 +834,7 @@ ALTER TABLE runs ADD COLUMN arena_label TEXT;
 ```json
 {"cascade":   {"to": ["<tag>"], "values": ["unsure"], "not_sure": true}}
 {"consensus": {"voters": ["<tag>", "same"], "min_agree": 3}}
-{"verify":    {"by": ["<tag>"], "think": "low", "max_tokens": 2048}}
+{"verify":    {"by": ["<tag>"], "think": "low", "max_tokens": 2048, "items": true}}
 ```
 
 The run's models give the first answer in all three. `to` and `by` are tags treated as the same model, like
@@ -881,12 +881,29 @@ it is 1024 when the verdict does not think and 8000 when it does. Either way the
 512, the least a verdict of `ok` and a reason can answer with. The column's `think` and `max_tokens` never
 reach the verdict call: the reviewer is another model doing another job.
 
-**Flags after giving up** (§19): `escalation failed: …`, `only 2 of 3 answered`, `unverified: …`. A flagged
+**Verify, item by item.** `items` is a boolean of the `verify` mode, false when absent. It is for a `json`
+column whose schema is an array; the server refuses it on any other column. Each item of the answer is then
+verified with its own call: the same messages and schema as above, with `Proposed answer:` the one item, as
+compact JSON, the way the stored value holds it. The calls follow the answer in the order of the list, one at
+a time, and a restart continues where it stopped: which item comes next is read from the verdict votes the
+cell holds, never from memory. The stored value is still the generator's (verify only flags). An empty list
+makes no verdict call and is never flagged. A verdict `ok: false` rejects its item; when every item has one,
+the cell is flagged `verify: item 2: <reason>` — every rejected item, in order, `; ` apart. A verdict call
+given up leaves its item unverified, and the items after it are not asked about: the cell is done and flagged
+`unverified: item 2: <error>` (`items 2 to 3` when more follow), behind the items already rejected:
+`verify: item 1: <reason>; unverified: items 2 to 3: <error>`. The flag is 200 characters at most; the
+reasons and the error are shortened first, so that the items stay named. A preview counts one verdict for each
+item up to the schema's `maxItems`; a list without one counts as one item, so the run can make more calls.
+Without `items`, the whole list is one call, as above.
+
+**Flags after giving up** (§19): `escalation failed: …`, `only 2 of 3 answered`, `unverified: …` (naming
+the items, above, when a list is verified item by item). A flagged
 cell is `done`: dependent columns use it, and it counts in `needs_review` until someone reviews it.
 
 A model that no allowed machine serves leaves the run `waiting`, naming the model. The start dialog and
 `odt run` list every model each column needs and the machines that have it. Invalid: two modes at once,
-consensus on free text, `values` on other types, `quality` on an image column.
+consensus on free text, `values` on other types, `items` on anything but a json array column, `quality` on an
+image column.
 
 ## 21. Gold set and Arena (M3)
 
