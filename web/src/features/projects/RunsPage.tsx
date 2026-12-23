@@ -110,8 +110,13 @@ export default function RunsPage() {
                 {
                   id: "rows",
                   header: "Rows",
-                  cell: (run) =>
-                    run.sample_rows ? `sample of ${formatCount(run.sample_rows)}` : "all",
+                  cell: (run) => {
+                    if (!run.sample_rows) return "all";
+                    const count = formatCount(run.sample_rows);
+                    return run.sample_seed === null
+                      ? `sample of ${count}`
+                      : `random sample of ${count}, seed ${run.sample_seed}`;
+                  },
                 },
                 // A run whose columns all make images names no chat model.
                 { id: "models", header: "Models", cell: (run) => run.models.join(", ") || "—" },

@@ -15,6 +15,8 @@ import { keys, type Host, type Project } from "./data";
 import { knownModels } from "./machines";
 
 const DEFAULT_SAMPLE = 10;
+/** The largest seed the server takes (§5 Sampling). */
+const MAX_SEED = 2 ** 31 - 1;
 
 function Choices({
   project,
@@ -41,6 +43,8 @@ function Choices({
   );
   const [sample, setSample] = useState(startAsSample);
   const [rows, setRows] = useState(String(sampleRows ?? DEFAULT_SAMPLE));
+  const [random, setRandom] = useState(false);
+  const [seed, setSeed] = useState("");
   const [at, setAt] = useState<string | null>(null);
   const when = startAfter(at);
   const later = when.start ? { start_after: when.start } : {};
@@ -65,6 +69,22 @@ function Choices({
   const total = project.dataset?.row_count ?? 0;
   const wanted = Number(rows);
   const rowsValid = !sample || (Number.isInteger(wanted) && wanted >= 1);
+  const givenSeed = seed.trim();
+  const seedValid =
+    !sample ||
+    !random ||
+    givenSeed === "" ||
+    (/^\d+$/.test(givenSeed) && Number(givenSeed) <= MAX_SEED);
+  // Without a seed the server draws one and the run keeps it (§5 Sampling).
+  const whichRows = {
+    sample_rows: sample ? wanted : null,
+    ...(sample && random
+      ? {
+          sample_mode: "random" as const,
+          ...(givenSeed && { sample_seed: Number(givenSeed) }),
+        }
+      : {}),
+  };
   const runRows = sample ? Math.min(wanted || 0, total) : total;
   const blocker = !project.dataset
     ? "The project has no data yet."
@@ -76,22 +96,16 @@ function Choices({
   // engine's alone now (I4), so the dialog asks instead of repeating it. Under
   // keys.project, so saving a column's quality (which invalidates it) refreshes.
   const preview = useQuery({
-    queryKey: [
-      ...keys.project(project.id),
-      "run-preview",
-      models.join(","),
-      sample ? wanted : null,
-      when.start,
-    ],
+    queryKey: [...keys.project(project.id), "run-preview", models.join(","), whichRows, when.start],
     queryFn: () =>
       unwrap(
         api.POST("/api/projects/{project_id}/runs/preview", {
           params: { path: { project_id: project.id } },
-          body: { models, sample_rows: sample ? wanted : null, priority: 0, ...later },
+          body: { models, ...whichRows, priority: 0, ...later },
         }),
       ),
     placeholderData: keepPreviousData,
-    enabled: chosen && rowsValid && !blocker && !when.problem,
+    enabled: chosen && rowsValid && seedValid && !blocker && !when.problem,
   });
 
   const start = useMutation({
@@ -99,7 +113,7 @@ function Choices({
       unwrap(
         api.POST("/api/projects/{project_id}/runs", {
           params: { path: { project_id: project.id } },
-          body: { models, sample_rows: sample ? wanted : null, priority: 0, ...later },
+          body: { models, ...whichRows, priority: 0, ...later },
         }),
       ),
     onSuccess: async (run) => {
@@ -112,7 +126,7 @@ function Choices({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!blocker && chosen && rowsValid && !when.problem) start.mutate();
+    if (!blocker && chosen && rowsValid && seedValid && !when.problem) start.mutate();
   };
 
   return (
@@ -124,8 +138,8 @@ function Choices({
           All {formatCount(total)} rows
         </label>
         <label className="flex items-center gap-2">
-          <input type="radio" name="rows" checked={sample} onChange={() => setSample(true)} />A
-          sample of the first
+          <input type="radio" name="rows" checked={sample} onChange={() => setSample(true)} />
+          A sample of
           <Input
             type="number"
             min={1}
@@ -138,6 +152,48 @@ function Choices({
           />
           rows
         </label>
+        {sample && (
+          <div role="group" aria-label="Which rows" className="grid gap-1 pl-5">
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="which-rows"
+                checked={!random}
+                onChange={() => setRandom(false)}
+              />
+              The first rows
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="which-rows"
+                checked={random}
+                onChange={() => setRandom(true)}
+              />
+              Rows picked at random
+            </label>
+            {random && (
+              <>
+                <label className="flex items-center gap-2 pl-5">
+                  Seed
+                  <Input
+                    inputMode="numeric"
+                    aria-invalid={!seedValid || undefined}
+                    aria-describedby="seed-help"
+                    className="w-32"
+                    value={seed}
+                    onChange={(e) => setSeed(e.target.value)}
+                  />
+                </label>
+                <p id="seed-help" className="pl-5 text-muted">
+                  {seedValid
+                    ? "Leave empty for new rows. An earlier run’s seed and row count take its rows again."
+                    : `A seed is a whole number from 0 to ${MAX_SEED}.`}
+                </p>
+              </>
+            )}
+          </div>
+        )}
       </fieldset>
 
       {onlyImages ? (
@@ -252,7 +308,9 @@ function Choices({
         <Button
           type="submit"
           variant="primary"
-          disabled={!!blocker || !chosen || !rowsValid || !!when.problem || start.isPending}
+          disabled={
+            !!blocker || !chosen || !rowsValid || !seedValid || !!when.problem || start.isPending
+          }
         >
           {start.isPending
             ? "Starting…"
