@@ -68,6 +68,19 @@ describe("projects", () => {
     expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/projects/p1")).toBe(true);
   });
 
+  it("says there is no machine yet, and starts nothing", async () => {
+    const user = userEvent.setup();
+    fakeApi({
+      "GET /api/projects/p1": { ...project, column_count: 1 },
+      "GET /api/projects/p1/runs": [],
+      "GET /api/hosts": [],
+    });
+    renderApp("/projects/p1/runs");
+    await user.click(await screen.findByRole("button", { name: "Start a run…" }));
+    expect(await screen.findByRole("region", { name: "Machines" })).toHaveTextContent("None yet.");
+    expect(screen.getByRole("button", { name: "Start the run" })).toBeDisabled();
+  });
+
   it("says why a machine is left out, and sends the sample size", async () => {
     const user = userEvent.setup();
     const calls = fakeApi({

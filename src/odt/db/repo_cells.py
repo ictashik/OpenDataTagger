@@ -631,6 +631,16 @@ def get_cell(conn: sqlite3.Connection, cell_id: int) -> Cell:
     return _cell_from_row(row)
 
 
+def last_seq(conn: sqlite3.Connection, run_id: str) -> int:
+    """The newest change of the run, 0 when it has no cells: a change feed that
+    starts here misses nothing that happens from now on."""
+    row = conn.execute(
+        "SELECT COALESCE(MAX(seq), 0) FROM cells INDEXED BY cells_run_seq WHERE run_id = ?",
+        (run_id,),
+    ).fetchone()
+    return int(row[0])
+
+
 def changes_since(
     conn: sqlite3.Connection, run_id: str, since_seq: int, limit: int = 500
 ) -> list[CellView]:

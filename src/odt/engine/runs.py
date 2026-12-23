@@ -904,12 +904,16 @@ class RunSummary:
     started_at: str | None
     finished_at: str | None
     machines: tuple[MachineSummary, ...]
+    last_seq: int
+    """The newest change of the run's cells; where an event stream starts."""
 
 
 def run_summary(conn: sqlite3.Connection, run_id: str) -> RunSummary:
     """The §11 RunSummary. ``dataclasses.asdict`` gives its JSON shape."""
     run = _require_run(conn, run_id)
     project = projects.get(conn, run.project_id)
+    # Read before the counts: a change in between is then replayed, not lost.
+    last_seq = cells.last_seq(conn, run_id)
     found = cells.status_counts(conn, run_id)
     blocked = len(cells.blocked_pending_cell_ids(conn, run_id)) if found.get("pending") else 0
     counts = RunCounts(
@@ -987,4 +991,5 @@ def run_summary(conn: sqlite3.Connection, run_id: str) -> RunSummary:
         started_at=run.started_at,
         finished_at=run.finished_at,
         machines=tuple(machines),
+        last_seq=last_seq,
     )

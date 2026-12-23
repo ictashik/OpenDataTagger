@@ -7,7 +7,7 @@ import { useCommands } from "@/features/palette/registry";
 import { describeCell } from "@/features/run/grid/cellDisplay";
 import { BLOCK_ROWS, blockOf, type CellView } from "@/features/run/grid/cellStore";
 import { isShortcut } from "@/features/run/grid/keyGuard";
-import { columnsQuery, inputRowsQuery, runKey, type RunSummary } from "@/features/run/grid/queries";
+import { runColumnsQuery, runDataQuery, runKey, type RunSummary } from "@/features/run/grid/queries";
 import { CellPanel } from "@/features/run/inspector/CellPanel";
 import { useCellActions } from "@/features/run/inspector/useCellActions";
 import { useCellKeys } from "@/features/run/inspector/useCellKeys";
@@ -46,10 +46,11 @@ export function ReviewQueue({
 
   const item = items[position];
   const cell = item && store.cell(item.rowIdx, item.columnId);
-  const columns = useQuery(columnsQuery(run.project_id));
-  const nameOf = (id: string) => columns.data?.find((c) => c.id === id)?.name ?? "removed column";
+  const columns = useQuery(runColumnsQuery(run.id));
+  const specOf = (id: string) => columns.data?.outputs.find((c) => c.id === id)?.spec;
+  const nameOf = (id: string) => specOf(id)?.name ?? "…";
   const inputs = useQuery({
-    ...inputRowsQuery(run.project_id, blockOf(item?.rowIdx ?? 0), BLOCK_ROWS),
+    ...runDataQuery(run.id, blockOf(item?.rowIdx ?? 0), BLOCK_ROWS),
     enabled: item !== undefined,
   });
   const record = inputs.data?.rows.find((row) => row.idx === item?.rowIdx)?.data;
@@ -191,7 +192,7 @@ export function ReviewQueue({
               key={cell.id}
               cell={cell}
               columnName={nameOf(item.columnId)}
-              spec={columns.data?.find((c) => c.id === item.columnId)?.spec}
+              spec={specOf(item.columnId)}
               actions={actions}
               onFresh={apply}
               heading={false}

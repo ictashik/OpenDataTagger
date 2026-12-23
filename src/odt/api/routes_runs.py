@@ -7,19 +7,26 @@ from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from odt import engine, ingest
 from odt.api import models
 from odt.api.deps import State
 from odt.api.sse import stream
 from odt.api.views import project_or_404, run_or_404
-from odt.db import repo_cells, repo_projects, repo_runs
+from odt.db import repo_cells, repo_datasets, repo_projects, repo_runs
 
 router = APIRouter(tags=["runs"])
 
 #: The most rows one request for cells may cover.
 ROWS_PER_REQUEST = 1000
+
+
+class EventStream(JSONResponse):
+    """Only describes the events route in the OpenAPI document, which would
+    call any other kind of response a string as well as the event it names."""
+
+    media_type = "text/event-stream"
 
 
 def summary_model(summary: engine.RunSummary) -> models.RunSummary:
@@ -103,6 +110,45 @@ def run_rows(
     return models.RowIndexOut(total=total, row_idx=indices)
 
 
+@router.get("/runs/{run_id}/columns")
+def run_columns(run_id: str, state: State) -> models.RunColumnsOut:
+    """The columns as they were when the run started."""
+    with state.db(readonly=True) as conn:
+        run = run_or_404(conn, run_id)
+        dataset = repo_datasets.get_dataset(conn, run.dataset_id)
+    return models.RunColumnsOut.model_validate(
+        {
+            "inputs": list(dataset.columns) if dataset else [],
+            "outputs": [
+                {"id": column_id, "version_id": version_id, "spec": asdict(spec)}
+                for column_id, version_id, spec in run.snapshot.columns
+            ],
+        }
+    )
+
+
+@router.get("/runs/{run_id}/data")
+def run_data(
+    run_id: str,
+    state: State,
+    offset: Annotated[int, Query(ge=0, le=2**62)] = 0,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+) -> models.RowsOut:
+    """The input rows the run reads: its own upload, whatever came after it."""
+    with state.db(readonly=True) as conn:
+        run = run_or_404(conn, run_id)
+        dataset = repo_datasets.get_dataset(conn, run.dataset_id)
+        if dataset is None:  # pragma: no cover — a run's data goes only with its project
+            raise HTTPException(404, "the run's data is gone")
+        rows = repo_datasets.get_rows(conn, dataset.id, offset, limit)
+    return models.RowsOut(
+        total=dataset.row_count,
+        offset=offset,
+        columns=list(dataset.columns),
+        rows=[models.RowOut(idx=idx, data=data) for idx, data in rows],
+    )
+
+
 @router.get("/runs/{run_id}/cells")
 def run_cells(
     run_id: str,
@@ -182,8 +228,13 @@ def status(state: State) -> models.StatusOut:
 
 @router.get(
     "/runs/{run_id}/events",
-    response_class=Response,
-    responses={200: {"content": {"text/event-stream": {}}, "description": "Server-sent events."}},
+    response_class=EventStream,
+    responses={
+        200: {
+            "model": models.CellsEvent,
+            "description": "Server-sent events: `summary` (a RunSummary) and `cells` (this).",
+        }
+    },
 )
 def run_events(
     run_id: str,

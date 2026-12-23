@@ -20,3 +20,41 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: make check
         run: make check
+
+  # The two ways to install (docs/v2/README.md), each up to the login page.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: wheel in an empty environment
+        run: make dist-check
+      - name: container
+        run: |
+          docker build -f Dockerfile.v2 -t odt:ci .
+          export ODT_ADMIN_TOKEN="$(openssl rand -hex 24)"
+          docker run -d --name odt -p 127.0.0.1:8600:8600 -v odt-data:/data -e ODT_ADMIN_TOKEN odt:ci
+          python3 scripts/check_wheel.py --url http://127.0.0.1:8600 || { docker logs odt; exit 1; }
+
+  # The whole job in a browser, computer and phone, against fake machines (T28).
+  web-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: browser
+        run: |
+          make setup
+          cd web && npx playwright install --with-deps chromium
+      - name: make web-e2e
+        run: make web-e2e
