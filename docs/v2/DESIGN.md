@@ -259,6 +259,18 @@ A pending cell is **ready** when every cell it depends on in the same row is `do
 A column depends on **earlier** output columns only (by `position`): those in its resolved context (§7),
 plus `condition.field`. With `context: null` that is every earlier column (v1 behaviour).
 
+**A run of some columns.** The run-start and preview bodies take `column_ids?`: ids of columns of the
+project. Omitted or `null` means every column, as before; an empty list or an unknown id is refused. A run of
+some columns also takes every column a chosen one depends on, directly or through another, so a chosen cell
+is asked what it would be asked in a run of every column. Nothing else is added. The preview's reply names
+what was added and which columns of the run depend on it, `added: [{column_id, column, needed_by: [name]}]`,
+and the start dialog and `odt run` show it before the run starts. Only the run's columns are frozen (I2), get
+cells and are exported, and only they ask for models and reference files. `odt run --column NAME`, once for
+each column, chooses them by name.
+
+With `context: null` a column depends on every earlier one, so it cannot run without them: to leave a column
+out, leave out the columns that see it too, or give them a `context` list.
+
 **Run**: `draft` (cells being created) `→ running`; `running ⇄ paused`; `running ⇄ waiting` (automatic: no
 eligible machine); `running → finished` (all done or skipped) or `finished_with_errors` (nothing ready or
 leased, and some cell failed or blocked); `running|paused|waiting → stopped`; `stopped → running` (resume);
@@ -705,6 +717,7 @@ migrations or contract fields gets the new names added to its list, which does n
 | 11 | New routes (§26). `GET /api/cells/{id}` gains `votes` and `sources`. Run and re-run bodies gain optional fields | with each feature |
 | 11 | The attempts of `GET /api/cells/{id}` gain `thinking` and `thinking_chars` (§27) | issue #88 |
 | 12 | New commands (§26). Export adds `name_flag` (with provenance, when any cell is flagged), `name_sources`, image names. `--model` is optional when every column makes images | T32, T40, T41 |
+| 6, 11, 12 | A run may take some of the columns: `column_ids?` on the run-start and preview bodies, `added` in the preview's reply, `odt run --column` (§6) | issue #91 |
 
 Invariants apply to everything new: `votes` and `images` for I1 and I3, embedding, image and check calls for
 I4, every new `GET` for I5.
