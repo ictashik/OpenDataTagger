@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from odt.contracts import ColumnSpec
+from odt.contracts import AnswerType, ColumnSpec
 
 #: A seed is what a 32-bit generator takes.
 MAX_SEED = 2**32 - 1
@@ -92,6 +92,8 @@ def image_of(spec: ColumnSpec) -> ImageSettings | None:
     """The image settings of a column, None for a column that makes text."""
     if not is_image(spec):
         return None
+    if spec.type is not AnswerType.TEXT:  # its value is the path of a file
+        raise ExtraError("image", "an image column is of type text")
     raw = spec.extra.get("image")
     if raw is not None:
         if not isinstance(raw, Mapping):
@@ -129,7 +131,7 @@ def _image(raw: Mapping[str, Any], field: str) -> ImageSettings:
         steps=_whole(given, "steps", field, base.steps, 1, 500),
         guidance=_number(given.get("guidance", base.guidance), f"{field}.guidance", 0, 100),
         seed=None if seed < 0 else seed,
-        num_images=_whole(given, "num_images", field, 1, 1, 8),
+        num_images=_whole(given, "num_images", field, 1, 1, 16),
         loras=_loras(given.get("loras", []), f"{field}.loras"),
         scheduler=_text(given, "scheduler", field, base.scheduler).strip() or base.scheduler,
         name_from=name_from or None,
@@ -164,7 +166,7 @@ def _whole(
     value = given.get(key, default)
     if isinstance(value, str):
         value = value.strip()
-        if value.removeprefix("-").isdigit():
+        if value.removeprefix("-").isdecimal():
             value = int(value)
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
         raise ExtraError(f"{field}.{key}", f"must be a whole number from {low} to {high}")
