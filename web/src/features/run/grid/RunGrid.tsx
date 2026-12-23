@@ -319,7 +319,7 @@ export function RunGrid() {
           aria-activedescendant={active?.id}
           tabIndex={0}
           onScroll={rememberTop}
-          className="relative min-h-0 flex-1 overflow-auto"
+          className="relative min-h-0 flex-1 overflow-auto focus-visible:-outline-offset-2"
         >
           <div
             role="row"
