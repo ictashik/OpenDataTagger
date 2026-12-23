@@ -1,0 +1,43 @@
+{
+  "planspec": 1,
+  "name": "ticket-triage",
+  "description": "Topic, urgency and follow-up for support messages.",
+  "data": {
+    "records": [
+      {"id": "1", "message": "I was charged twice this month."},
+      {"id": "2", "message": "The export button does nothing when I click it."}
+    ]
+  },
+  "context": ["message"],
+  "columns": [
+    {
+      "name": "topic",
+      "type": "category",
+      "prompt": "What is this message about?",
+      "options": [
+        {"value": "billing", "means": "charges, refunds, invoices"},
+        {"value": "bug", "means": "something does not work"},
+        {"value": "other"}
+      ],
+      "unsure": true,
+      "examples": [
+        {"input": {"message": "Where is my invoice?"}, "answer": "billing"}
+      ]
+    },
+    {
+      "name": "urgency",
+      "type": "number",
+      "prompt": "How urgent is it?",
+      "minimum": 1,
+      "maximum": 3,
+      "anchors": {"1": "can wait", "2": "this week", "3": "today"}
+    },
+    {
+      "name": "refund_due",
+      "type": "bool",
+      "prompt": "Does the customer appear to be owed money?",
+      "condition": {"field": "topic", "op": "==", "value": "billing", "default": "no"}
+    }
+  ],
+  "run": {"models": ["llama3.2:1b"], "sample": 2, "machines": "this_computer"}
+}

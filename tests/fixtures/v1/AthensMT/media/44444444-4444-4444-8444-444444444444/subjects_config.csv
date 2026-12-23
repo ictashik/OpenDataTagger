@@ -1,0 +1,2 @@
+OutputColumn,PromptTemplate,ConditionField,ConditionOp,ConditionValue,DefaultValue,SendContext,InputColumns,ImageParams,RetrievalConfig,NodeX,NodeY
+picture,A drawing of {subject},,==,,,,,"{""width"": 512}",,,

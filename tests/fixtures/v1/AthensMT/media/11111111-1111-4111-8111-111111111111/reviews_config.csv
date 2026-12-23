@@ -1,0 +1,4 @@
+OutputColumn,PromptTemplate,ConditionField,ConditionOp,ConditionValue,DefaultValue,SendContext,InputColumns,ImageParams,RetrievalConfig,NodeX,NodeY
+sentiment,What is the mood of {review}?,,==,,,,"review,stars",,,120,40
+complaint,What is wrong?,sentiment,==,negative,none,1,,,,,
+follow_up,Should we reply?,stars,!=,5,,0,__NONE__,,"{""enabled"": true, ""top_k"": 2}",,

@@ -1,0 +1,4 @@
+INFO GET /health 200
+
+WARN disk is nearly full
+ERROR could not open the queue
