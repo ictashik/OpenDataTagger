@@ -49,6 +49,16 @@
             <div id="bulk-retry-status" class="mt-2 text-xs text-gray-400 hidden"></div>
             {% endif %}
 
+            {% if mode != 'image' and failed_cell_count %}
+            <!-- T01: a failed text-mode call leaves its cell empty (never an
+                 error string); this refills only the empty cells. -->
+            <div class="mt-6 flex flex-wrap items-center justify-between gap-3">
+                <span class="text-xs text-red-400">{{ failed_cell_count }} cell{{ failed_cell_count|pluralize }} failed (left empty)</span>
+                <button type="button" id="retry-failed-btn" class="text-xs px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium">&#8635; Retry failed</button>
+            </div>
+            <div id="retry-failed-status" class="mt-2 text-xs text-gray-400 hidden"></div>
+            {% endif %}
+
             <!-- Preview Table -->
             <div class="mt-6">
                 <h4 class="text-lg font-semibold text-blue-300">Preview</h4>
@@ -367,6 +377,55 @@ if (bulkRetryBtn) {
             if (!d.success) { bulkRetryStatus.textContent = 'Error: ' + (d.error || 'unknown error'); bulkRetryBtn.disabled = false; return; }
             pollBulkRetry(d.job_key);
         }).catch(function(e) { bulkRetryStatus.textContent = 'Error: ' + e; bulkRetryBtn.disabled = false; });
+    });
+}
+
+/* ═══ T01: retry failed text-mode cells ═══════════════════════════ */
+var retryFailedBtn    = document.getElementById('retry-failed-btn');
+var retryFailedStatus = document.getElementById('retry-failed-status');
+
+// The retry run reuses the tagging progress endpoint — it fills only the
+// empty cells and never re-calls finished ones.
+function pollTextRetry() {
+    fetch("{% url 'tagging_progress' %}?since=0")
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+            if (d.error) {
+                // The retry thread hasn't registered its progress yet — keep polling.
+                setTimeout(pollTextRetry, 1000);
+                return;
+            }
+            var statusText = String(d.status || '');
+            var failed = d.failed_cells || 0;
+            if (statusText === 'finished') {
+                retryFailedStatus.textContent = failed > 0
+                    ? 'Retry finished — still ' + failed + ' failed cell' + (failed === 1 ? '' : 's') + '. Reloading…'
+                    : 'Retry finished — all cells filled. Reloading…';
+                setTimeout(function() { window.location.reload(); }, 800);
+            } else if (statusText.indexOf('error') === 0 || statusText === 'cancelled') {
+                retryFailedStatus.textContent = statusText;
+            } else {
+                retryFailedStatus.textContent = 'Retrying failed cells… ' + (d.done || 0) + '/' + (d.total || 0);
+                setTimeout(pollTextRetry, 1000);
+            }
+        })
+        .catch(function(e) {
+            retryFailedStatus.textContent = 'Error polling status: ' + e;
+            setTimeout(pollTextRetry, 2000);
+        });
+}
+
+if (retryFailedBtn) {
+    retryFailedBtn.addEventListener('click', function() {
+        retryFailedBtn.disabled = true;
+        retryFailedStatus.classList.remove('hidden');
+        retryFailedStatus.textContent = 'Starting retry…';
+        fetch("{% url 'retry_failed' %}", {
+            method: 'POST', headers: {'X-CSRFToken': getCookieR('csrftoken')},
+        }).then(function(r) { return r.json(); }).then(function(d) {
+            if (!d.success) { retryFailedStatus.textContent = 'Error: ' + (d.error || 'unknown error'); retryFailedBtn.disabled = false; return; }
+            pollTextRetry();
+        }).catch(function(e) { retryFailedStatus.textContent = 'Error: ' + e; retryFailedBtn.disabled = false; });
     });
 }
 </script>
