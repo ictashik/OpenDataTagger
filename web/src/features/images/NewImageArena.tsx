@@ -71,6 +71,7 @@ function Form({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const own = draftFrom(column.spec.extra).model;
+  const checked = Boolean((column.spec.extra["image"] as { check?: unknown } | undefined)?.check);
   const ids = options.models.map((model) => model.id);
   const [picked, setPicked] = useState<string[] | null>(null);
   // The column's own model and one other, to start with.
@@ -205,6 +206,7 @@ function Form({
       <p className="text-muted">
         One picture per model and row, with this column’s own size, steps, guidance, seed and
         add-ons. Nothing is scored, and the column is not changed.
+        {checked && " The column’s picture check is not run."}
       </p>
 
       <InlineError error={start.error} />
