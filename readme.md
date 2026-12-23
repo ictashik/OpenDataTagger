@@ -181,12 +181,12 @@ OpenDataTagger/
     ├── Dockerfile
     ├── requirements.txt
     ├── manage.py
-    ├── db.sqlite3                # Django sessions only — no domain models
-    ├── projects.csv               # project registry
+    ├── db.sqlite3                # Django sessions only (not in git, created when missing)
+    ├── projects.csv               # project registry (not in git, created when missing)
     ├── connections.csv            # Ollama connection history
     ├── image_connections.csv      # SD server connection history
     ├── rag_projects.json          # retrieval: reference files + index state per project
-    ├── stats.csv                  # per-call token/latency log
+    ├── stats.csv                  # per-call token/latency log (not in git, created when missing)
     ├── media/                     # uploads, tagged output, generated images
     ├── AthensMT/
     │   ├── __init__.py
@@ -218,14 +218,25 @@ OpenDataTagger/
 
 ## Configuration
 
-- **Django Settings:**
-  All configuration lives in `AthensMT/AthensMT/settings.py`. Update `ALLOWED_HOSTS`, `DEBUG`, `SD_SERVER_DEFAULT`, and other settings as necessary for your deployment environment.
+- **Server settings (environment):**
+  Security-relevant settings are read from the environment (`AthensMT/AthensMT/settings.py`):
+  - `ODT_SECRET_KEY` — Django's secret key. If unset, a random key is generated once into `AthensMT/.secret_key` (gitignored, mode 0600). Never commit either.
+  - `ODT_DEBUG` — set to `1` to turn Django debug mode on. Default: off.
+  - `ODT_ALLOWED_HOSTS` — comma-separated host names/addresses this server answers for. Default: `localhost,127.0.0.1`. Set this before exposing the server beyond the local machine.
+  - `ODT_TRUSTED_ORIGINS` — comma-separated origins trusted for CSRF checks (e.g. when a reverse proxy serves HTTPS). Default: empty.
+  - `ODT_LLM_REASONING_EFFORT` — the `reasoning_effort` sent with every text-tagging call. Default: `none`, which stops thinking models writing hidden reasoning before each answer. Set it to `low`, `medium` or `high` to let them think, or to an empty value to send nothing (the model server's own behaviour). A server that rejects the field is asked again without it.
+
+  **Native runs** read an optional `.env` file at the repository root: `settings.py` parses it itself (no extra dependency), and real environment variables win over `.env` values.
+
+  **Docker runs** never see that file — only `./AthensMT` is mounted into the app container (at `/app`), so the repository root is not in it. The two compose files that run the app (`docker-compose.yml` and `docker-compose.app.yml`) pass the `ODT_*` variables above through to the container, and Docker Compose interpolates `${ODT_*}` from the root `.env` or your shell environment — so a root `.env` configures Docker runs too. The compose file defaults (`ODT_ALLOWED_HOSTS` = `localhost,127.0.0.1`) also cover an explicitly empty value: an empty `ODT_ALLOWED_HOSTS` would allow *no* host at all. (`docker-compose.server.yml` runs only the SD server, which uses none of these.)
+
+  Everything else (SD server default, database, caches, …) still lives in `AthensMT/AthensMT/settings.py`.
 
 - **Media Files:**
   Uploaded CSVs and generated outputs (tagged CSV, logs, and generated images) are stored under `AthensMT/media/`.
 
 - **LLM Integration:**
-  Text tagging talks to Ollama via `tagger_app/utils.py`, using the most-recently-used entry in `connections.csv`. Manage this from the Connections & Models page — there's no env var to set.
+  Text tagging talks to Ollama via `tagger_app/utils.py`, using the most-recently-used entry in `connections.csv`. Manage this from the Connections & Models page — there's no env var to set. Until a connection is saved there, the app uses `localhost:11434`; inside Docker, save `host.docker.internal` to reach Ollama on the host.
 
 - **LLM Model Catalog:**
   The curated chat/embedding model list lives in `tagger_app/llm_catalog.json` (mirrors `sd_server/catalog.json`'s shape — id, approximate size, VRAM need). Downloads go straight through Ollama's native `/api/pull`/`/api/delete`, no extra service. VRAM/RAM capability is detected on the machine running ODT itself (no `torch` dependency — `platform`/`sysctl`/`nvidia-smi`), and free disk space is checked against `OLLAMA_MODELS` (or `~/.ollama/models`) before a download starts; both are best-effort if Ollama runs on a different host, since its API has no way to report a remote box's hardware.
