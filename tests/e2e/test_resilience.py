@@ -115,6 +115,7 @@ def test_i1_i3_i6_a_large_run_survives_a_dead_machine_and_a_killed_engine(
     assert 0 < len(before) < TOTAL, "the engine was not killed during the run"
     assert repo_cells.status_counts(conn, run_id).get("leased", 0) > 0, "nothing was in flight"
 
+    restarted_at = time.time()
     world.start_engine()
 
     def finished() -> bool:
@@ -128,6 +129,8 @@ def test_i1_i3_i6_a_large_run_survives_a_dead_machine_and_a_killed_engine(
     assert repo_cells.status_counts(conn, run_id) == {"done": TOTAL}
     cells = cells_of(conn, run_id)
     asked = world.asked()
+    # Only the engine that was killed may have left a request half sent.
+    assert all(when < restarted_at for when in world.cut_short), world.cut_short
     assert_nothing_invented(cells, asked)
     used = {cell.machine for cell in cells.values()}
     assert used == {"one", "two", "alpha", "beta"}
