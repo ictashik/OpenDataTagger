@@ -675,14 +675,14 @@ focus; WCAG AA contrast; tabular numerals; 100,000 rows scroll smoothly.
 | D2 | FastAPI, React, SQLite | accepted 2026-12-22 |
 | D3 | New projects use trusted machines only | accepted 2026-12-22 |
 | D4 | Pipeline graph view returns in M4 | accepted 2026-12-22 |
-| D5 | Licence (proposed Apache-2.0) | **open**: operator to confirm who holds rights in the code |
-| D6 | "Uncertain" is what the model says (an `unsure` answer, or `"sure": false`) or what another model disputes. No self-scoring from probabilities. One quality mode per column | proposed |
-| D7 | When a later call is given up, the answer already held is kept and flagged; a consensus tie takes the first answer | proposed |
-| D8 | Gold labels carry their source. Labels sent through MCP are `agent`, which never replaces `human` | proposed |
-| D9 | The Arena counts a row without an answer as wrong | proposed |
-| D10 | A retrieval failure fails the call (v1 answered without the references). No numpy; 20,000 chunks per project | proposed |
-| D11 | Images: no Hugging Face token in column specs; v1's estimate and compare screens become a sample run and an Arena | proposed |
-| D12 | MCP makes no network requests and has no tool for hosts, trust, hours or deletion | proposed |
+| D5 | Licence: Apache-2.0 | accepted 2026-12-23: the operator holds the rights |
+| D6 | "Uncertain" is what the model says (an `unsure` answer, or `"sure": false`) or what another model disputes. No self-scoring from probabilities. One quality mode per column | accepted 2026-12-23 |
+| D7 | When a later call is given up, the answer already held is kept and flagged; a consensus tie takes the first answer | accepted 2026-12-23 |
+| D8 | Gold labels carry their source. Labels sent through MCP are `agent`, which never replaces `human` | accepted 2026-12-23 |
+| D9 | The Arena counts a row without an answer as wrong | accepted 2026-12-23 |
+| D10 | A retrieval failure fails the call (v1 answered without the references). No numpy; 20,000 chunks per project | accepted 2026-12-23 |
+| D11 | Images: no Hugging Face token in column specs; v1's estimate and compare screens become a sample run and an Arena | accepted 2026-12-23 |
+| D12 | MCP makes no network requests and has no tool for hosts, trust, hours or deletion | accepted 2026-12-23 |
 
 ---
 
