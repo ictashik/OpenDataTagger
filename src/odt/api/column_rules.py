@@ -9,6 +9,7 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 
 from odt.contracts import AnswerType, ColumnSpec
+from odt.domain.extra import ExtraError, is_image, retrieval_of
 from odt.domain.quality import QualityError, quality_of
 
 
@@ -42,6 +43,12 @@ def check_spec(spec: ColumnSpec) -> None:
         quality_of(spec)
     except QualityError as error:
         raise _invalid(str(error)) from error
+    try:
+        retrieval_of(spec)
+    except ExtraError as error:
+        raise _invalid(str(error)) from error
+    if spec.extra.get("retrieval") is not None and is_image(spec):
+        raise _invalid("an image column cannot look things up")
 
 
 def check_name(name: str, others: Sequence[str], input_columns: Sequence[str]) -> None:
