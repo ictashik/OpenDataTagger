@@ -3,6 +3,7 @@ import { lazy, Suspense, useState } from "react";
 import { Link } from "react-router";
 import { useShellSlots } from "@/components/shell-slots";
 import { Button } from "@/components/ui/button";
+import { NotifyButton } from "@/features/notify/NotifyButton";
 import { ThemeSwitch } from "@/theme/ThemeSwitch";
 import { useScreenTitle } from "./useScreenTitle";
 
@@ -22,7 +23,11 @@ export function TopBar() {
       <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5">
         {project && (
           <>
-            <Link to={`/projects/${project.id}/data`} className="truncate rounded font-semibold">
+            <Link
+              to={`/projects/${project.id}/data`}
+              title={project.name}
+              className="max-w-[22ch] truncate rounded font-semibold"
+            >
               {project.name ?? project.id.slice(0, 8)}
             </Link>
             <span aria-hidden className="text-muted">
@@ -33,11 +38,12 @@ export function TopBar() {
         <span className="text-muted">{title}</span>
       </nav>
       {/* Screens portal into this with <TopBarContent>. When it does not fit it
-          scrolls, so a button is never cut off out of reach. */}
+          takes another line, so a button is never cut off. */}
       <div
         ref={slots?.setTopBarNode}
-        className="flex min-w-0 flex-1 items-center gap-3 overflow-x-auto p-1 [scrollbar-width:none] *:shrink-0"
+        className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 p-1 *:shrink-0"
       />
+      <NotifyButton />
       <Button
         variant="ghost"
         size="sm"

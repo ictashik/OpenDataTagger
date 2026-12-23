@@ -53,6 +53,18 @@ describe("review queue", () => {
     expect(server.posts()).toHaveLength(2);
   });
 
+  it("test_i2_shows_the_row_and_column_the_run_started_with", async () => {
+    const { current, queue, server } = await open({
+      rows: 1,
+      cells: [cell(0, 0), cell(0, 1)],
+      projectChanged: true,
+    });
+    expect(await within(current).findByText("item 1")).toBeVisible();
+    await waitFor(() => expect(current).toHaveTextContent("Row 1 · is_fruit"));
+    expect(queue).not.toHaveTextContent("renamed_since");
+    expect(server.sent.map((s) => s.path)).not.toContain("/api/projects/p1/rows");
+  });
+
   it("test_i5_looking_at_the_queue_only_reads", async () => {
     const { server, user } = await open();
     await user.keyboard("jjk");

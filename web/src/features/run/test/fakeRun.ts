@@ -93,9 +93,20 @@ export interface FakeRunOptions {
   cells?: Cell[];
   status?: Run["status"];
   wait_reason?: string | null;
+  /** The project got a new upload and new columns after the run started. */
+  projectChanged?: boolean;
+  /** The summary's newest change; by default the highest `seq` of the cells. */
+  lastSeq?: number;
 }
 
-export function fakeRun({ rows = 3, cells, status = "running", wait_reason = null }: FakeRunOptions = {}) {
+export function fakeRun({
+  rows = 3,
+  cells,
+  status = "running",
+  wait_reason = null,
+  projectChanged = false,
+  lastSeq,
+}: FakeRunOptions = {}) {
   const all =
     cells ??
     Array.from({ length: rows }, (_, row) => [cell(row, 0), cell(row, 1, { value: "low", effective_value: "low" })]).flat();
@@ -123,6 +134,7 @@ export function fakeRun({ rows = 3, cells, status = "running", wait_reason = nul
     started_at: "2026-01-02T00:00:00+00:00",
     finished_at: null,
     machines: [],
+    last_seq: lastSeq ?? Math.max(0, ...all.map((c) => c.seq)),
   });
   const columns = [column(0, "is_fruit", "bool"), column(1, "size", "category")];
   const sent: Sent[] = [];
@@ -134,6 +146,15 @@ export function fakeRun({ rows = 3, cells, status = "running", wait_reason = nul
     );
     return [...new Set(wanted.map((c) => c.row_idx))].sort((a, b) => a - b);
   };
+  const inputRows = (query: URLSearchParams, name: string, value: (row: number) => string) => {
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    const found = Array.from({ length: Math.max(0, Math.min(limit, rows - offset)) }, (_, i) => ({
+      idx: offset + i,
+      data: { [name]: value(offset + i) },
+    }));
+    return { total: rows, offset, columns: [name], rows: found };
+  };
   const change = (id: number, over: Partial<Cell>) => {
     const index = all.findIndex((c) => c.id === id);
     all[index] = { ...all[index], ...over, seq: ++seq };
@@ -143,6 +164,12 @@ export function fakeRun({ rows = 3, cells, status = "running", wait_reason = nul
   function reply(path: string, query: URLSearchParams, body: unknown): unknown {
     let match;
     if (path === "/api/runs/r1") return summary();
+    if (path === "/api/runs/r1/columns")
+      return {
+        inputs: ["name"],
+        outputs: columns.map(({ id, version_id, spec }) => ({ id, version_id, spec })),
+      };
+    if (path === "/api/runs/r1/data") return inputRows(query, "name", (row) => `item ${row + 1}`);
     if (path === "/api/runs/r1/rows") {
       const found = rowsOf(query.get("filter") ?? "all");
       const from = Number(query.get("offset"));
@@ -166,21 +193,24 @@ export function fakeRun({ rows = 3, cells, status = "running", wait_reason = nul
         allowed_machines: null,
         created_at: "",
         updated_at: "",
-        dataset: { id: "d1", filename: "f.csv", columns: ["name"], row_count: rows, sha256: "", created_at: "2026-01-01T00:00:00+00:00" },
+        dataset: {
+          id: projectChanged ? "d2" : "d1",
+          filename: "f.csv",
+          columns: [projectChanged ? "title" : "name"],
+          row_count: rows,
+          sha256: "",
+          created_at: "2026-01-01T00:00:00+00:00",
+        },
         column_count: 2,
         run_count: 1,
         latest_run: null,
       };
-    if (path === "/api/projects/p1/columns") return columns;
-    if (path === "/api/projects/p1/rows") {
-      const offset = Number(query.get("offset"));
-      const limit = Number(query.get("limit"));
-      const found = Array.from({ length: Math.max(0, Math.min(limit, rows - offset)) }, (_, i) => ({
-        idx: offset + i,
-        data: { name: `item ${offset + i + 1}` },
-      }));
-      return { total: rows, offset, columns: ["name"], rows: found };
-    }
+    if (path === "/api/projects/p1/columns")
+      return projectChanged ? [column(0, "renamed_since", "text")] : columns;
+    if (path === "/api/projects/p1/rows")
+      return projectChanged
+        ? inputRows(query, "title", (row) => `newer upload ${row + 1}`)
+        : inputRows(query, "name", (row) => `item ${row + 1}`);
     if (path === "/api/projects/p1/runs")
       return [{ ...summary(), models: ["tiny"], sample_rows: null, priority: 0, created_at: "" }];
     if (path === "/api/projects") return [];

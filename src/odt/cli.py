@@ -406,6 +406,18 @@ def _print_preview(preview: RunPreview, out: TextIO) -> None:
         print(f"  {host}: excluded: the host has never answered", file=out)
     if preview.wait_reason:
         print(f"The run will wait: {preview.wait_reason}", file=out)
+    _print_needs(preview, out)
+
+
+def _print_needs(preview: RunPreview, out: TextIO) -> None:
+    """What each column needs, when quality settings ask for more than the
+    run's models: an escalation that no machine can give is better known now."""
+    if all(need.role == "answer" for need in preview.needs):
+        return
+    print("Models each column needs:", file=out)
+    for need in preview.needs:
+        said = ", ".join(need.machines) or "no machine has it; the run will wait"
+        print(f"  {need.column}, {need.role}: {' or '.join(need.models)}: {said}", file=out)
 
 
 def _summary_text(summary: RunSummary, out: TextIO) -> None:

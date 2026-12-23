@@ -276,6 +276,8 @@ class RunSummary(BaseModel):
     started_at: str | None
     finished_at: str | None
     machines: list[MachineSummary]
+    last_seq: int
+    """The newest change of the run's cells: ``events?since=`` it."""
 
 
 class RunListItem(RunSummary):
@@ -283,6 +285,20 @@ class RunListItem(RunSummary):
     sample_rows: int | None
     priority: int
     created_at: str
+
+
+class RunColumn(BaseModel):
+    id: str
+    version_id: str
+    spec: ColumnSpec
+
+
+class RunColumnsOut(BaseModel):
+    """What the run froze when it started (I2), whatever the project holds now."""
+
+    inputs: list[str]
+    """The input columns of the data the run reads."""
+    outputs: list[RunColumn]
 
 
 class RowIndexOut(BaseModel):
@@ -329,9 +345,26 @@ class Attempt(BaseModel):
     completion_tokens: int | None
 
 
+class Vote(BaseModel):
+    """One valid answer the cell collected, and who gave it (§19)."""
+
+    id: int
+    role: str
+    value: str
+    explanation: str | None
+    sure: bool | None
+    machine: str
+    model: str
+    prompt_tokens: int
+    completion_tokens: int
+    elapsed_ms: int
+    created_at: str
+
+
 class CellDetail(CellView):
     run_id: str
     attempts: list[Attempt]
+    votes: list[Vote]
     prompt: Prompt | None
 
 

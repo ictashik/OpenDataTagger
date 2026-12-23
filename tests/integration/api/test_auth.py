@@ -49,6 +49,8 @@ def test_every_route_of_the_design_exists() -> None:
     POST /api/runs/1/stop
     POST /api/runs/1/retry-failed
     GET /api/runs/1/rows
+    GET /api/runs/1/columns
+    GET /api/runs/1/data
     GET /api/runs/1/cells
     GET /api/cells/1
     POST /api/cells/1/rerun

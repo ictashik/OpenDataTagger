@@ -1,11 +1,9 @@
 /**
- * Who is doing what: a lane per machine under the grid. It polls the run's
- * summary rather than opening one more event stream: a browser allows only a
- * few per server, and the grid holds one.
+ * Who is doing what: a lane per machine under the grid, from the same live
+ * summary as the header, so the two never disagree about the run.
  */
-import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
-import { api, unwrap, type components } from "@/api/client";
+import type { components } from "@/api/client";
 import { QueryState } from "@/components/states";
 import { statusInfo } from "@/components/status";
 import { TONE_TEXT } from "@/components/tone";
@@ -50,16 +48,18 @@ function Lane({ machine }: { machine: Machine }) {
 }
 
 export function RunLanes() {
-  const { runId } = useRunView();
-  const run = useQuery({
-    queryKey: ["runs", runId, "lanes"],
-    queryFn: () => unwrap(api.GET("/api/runs/{run_id}", { params: { path: { run_id: runId } } })),
-    refetchInterval: (query) =>
-      ["running", "draft"].includes(query.state.data?.status ?? "") ? 1_500 : 5_000,
-  });
+  const { live } = useRunView();
+  const { summary, summaryError, refetchSummary } = live;
   return (
     <div className="max-h-[28vh] overflow-auto px-3 py-2 text-[11px]">
-      <QueryState query={run}>
+      <QueryState
+        query={{
+          data: summary,
+          error: summaryError,
+          isError: summaryError !== null,
+          refetch: refetchSummary,
+        }}
+      >
         {({ machines }) =>
           machines.length === 0 ? (
             <p className="text-muted">
