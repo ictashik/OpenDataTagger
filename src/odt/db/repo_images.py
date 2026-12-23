@@ -164,6 +164,16 @@ def add(
         )
 
 
+def judge(conn: sqlite3.Connection, *, image_id: str, accepted: bool, reason: str) -> None:
+    """What the check of make-and-check said about one image (§22); part of the
+    write that keeps the verdict."""
+    with write(conn):
+        conn.execute(
+            "UPDATE images SET verdict = ?, verdict_reason = ? WHERE id = ?",
+            ("accepted" if accepted else "rejected", reason, image_id),
+        )
+
+
 def get(conn: sqlite3.Connection, image_id: str) -> Image | None:
     row = conn.execute(
         f"SELECT {_IMAGE_COLUMNS} FROM images i WHERE i.id = ?", (image_id,)

@@ -26,6 +26,7 @@ from odt.db import (
     write,
 )
 from odt.domain import column_dependencies, resolve_context
+from odt.domain.extra import images_waited_for
 from odt.engine.runs import InvalidRequestError, NotFoundError, canonical_value
 from odt.ingest.tables import read_table
 
@@ -144,6 +145,7 @@ def needed_columns(
             input_columns,
             [other.name for _, other in specs[:i]],
             spec.condition.field if spec.condition is not None else "",
+            images_waited_for(spec),
         )
         wanted.update(by_name[name] for name in names)
     return {cid: spec for i, (cid, spec) in enumerate(specs) if i in wanted}
