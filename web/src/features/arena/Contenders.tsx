@@ -87,8 +87,13 @@ function Progress({ report, contender }: { report: Report; contender: Contender 
   );
 }
 
+/**
+ * Shown once the contender is over: until then the rows still to come would
+ * count as wrong.
+ */
 function Scored({ score, early }: { score: Score | null; early: boolean }) {
   if (!score) return <span className="text-muted">—</span>;
+  if (early) return <span className="text-muted">when it finishes</span>;
   return (
     <div className="grid gap-px">
       <span className="text-sm font-semibold">{percentage(score.accuracy)}</span>
@@ -106,8 +111,6 @@ function Scored({ score, early }: { score: Score | null; early: boolean }) {
           {formatCount(score.flagged)} flagged; {percentage(score.accuracy_unflagged)} on the rest
         </span>
       )}
-      {/* A row without an answer yet counts as wrong. */}
-      {early && <span className="text-muted">so far</span>}
     </div>
   );
 }
@@ -160,6 +163,13 @@ export function Contenders({
             <Tr key={contender.run_id}>
               <Td>
                 <span className="font-semibold">{contender.label}</span>
+                <Link
+                  to={`/runs/${contender.run_id}`}
+                  aria-label={`Cells of ${contender.label}`}
+                  className="ml-2 rounded text-muted underline underline-offset-2"
+                >
+                  cells
+                </Link>
                 {contender.label !== contender.models.join("+") && (
                   <span className="block text-muted">{contender.models.join(", ")}</span>
                 )}

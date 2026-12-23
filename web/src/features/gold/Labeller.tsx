@@ -34,6 +34,8 @@ export function Labeller({ project, column }: { project: Project; column: Column
   ]);
 
   useKeydown((event) => {
+    // Never label a row that is not on screen (still loading, or an error shows instead).
+    if (!gold.data || !current) return;
     if (!isShortcut(event) || event.repeat) return;
     const key = event.key.toLowerCase();
     const choice = choices.find((c) => c.keys.includes(key));
