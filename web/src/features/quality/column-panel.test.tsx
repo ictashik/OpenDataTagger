@@ -103,6 +103,28 @@ describe("the quality column panel", () => {
     );
   });
 
+  it("sends the checker's own thinking and token limit, whatever the column thinks", async () => {
+    const { calls, user } = await openColumn({ think: "off" });
+    await user.click(screen.getByRole("radio", { name: /verify/i }));
+    await user.type(screen.getByRole("textbox", { name: "Checked by" }), "checker");
+    const thinking = within(screen.getByRole("region", { name: "Quality" })).getByRole("combobox", {
+      name: "Checker's thinking",
+    });
+    expect(thinking).toHaveValue("low");
+    await user.selectOptions(thinking, "medium");
+    await user.type(screen.getByRole("textbox", { name: "Checker's max tokens" }), "2048");
+    await user.click(screen.getByRole("button", { name: "Save quality" }));
+    await waitFor(
+      () =>
+        expect(patched(calls)).toEqual({
+          extra: { quality: { verify: { by: ["checker"], think: "medium", max_tokens: 2048 } } },
+        }),
+      slow,
+    );
+    expect(await screen.findByText("Quality saved", undefined, slow)).toBeInTheDocument();
+    expect(thinking).toHaveValue("medium");
+  });
+
   it("shows the server's refusal and keeps the user's edits", async () => {
     const user = userEvent.setup();
     fakeApi({
