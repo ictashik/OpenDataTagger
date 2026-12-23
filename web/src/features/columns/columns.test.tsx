@@ -33,7 +33,7 @@ describe("toSpec", () => {
     expect(toSpec({ ...filled, type: "number", minimum: "3", maximum: "1" }).errors.maximum).toBeTruthy();
     expect(toSpec({ ...filled, type: "json", jsonSchema: "[1]" }).errors.jsonSchema).toBeTruthy();
     expect(toSpec({ ...filled, temperature: "3" }).errors.temperature).toBeTruthy();
-    expect(toSpec({ ...filled, maxTokens: "1.5" }).errors.maxTokens).toBeTruthy();
+    expect(toSpec({ ...filled, answerLimit: "1.5" }).errors.answerLimit).toBeTruthy();
     expect(toSpec({ ...filled, conditionOn: true }).errors.field).toBeTruthy();
   });
 
