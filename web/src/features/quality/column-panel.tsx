@@ -19,6 +19,7 @@ import type { ColumnPanelProps } from "@/shell/features";
 import {
   buildQuality,
   draftOf,
+  isList,
   maxCallsOf,
   same,
   tagsOf,
@@ -203,11 +204,23 @@ export default function QualityColumnPanel({ projectId, column }: ColumnPanelPro
               <Input {...control} value={draft.by} onChange={(e) => change({ ...draft, by: e.target.value })} />
             )}
           </Field>
+          {/* Also while ticked, so it can be unticked when the column is no list. */}
+          {(isList(column.spec) || draft.items) && (
+            <label className="flex items-center gap-2">
+              <Checkbox
+                checked={draft.items}
+                onChange={(e) => change({ ...draft, items: e.target.checked })}
+              />
+              Check each item of the list with its own call
+            </label>
+          )}
         </div>
       )}
 
       <p className="text-muted tabular-nums">
-        Up to {calls} {calls === 1 ? "call" : "calls"} for one cell
+        {draft.mode === "verify" && draft.items
+          ? "For one cell: a call for the answer, then one for each item of the list"
+          : `Up to ${calls} ${calls === 1 ? "call" : "calls"} for one cell`}
       </p>
       {warnings.map((warning) => (
         <p key={warning} className="text-attention">
