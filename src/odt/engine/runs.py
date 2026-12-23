@@ -39,6 +39,7 @@ from odt.db import repo_runs as runs
 from odt.db import repo_votes as votes
 from odt.db._common import now
 from odt.domain import (
+    CUT_OFF,
     ConditionContext,
     build_messages,
     build_schema,
@@ -1260,6 +1261,15 @@ class MachineSummary:
 
 
 @dataclass(frozen=True)
+class CutOffColumn:
+    """A column's cells left without an answer, or flagged, because a reply was
+    cut off at the token limit."""
+
+    column: str
+    cells: int
+
+
+@dataclass(frozen=True)
 class RunSummary:
     id: str
     project_id: str
@@ -1276,6 +1286,8 @@ class RunSummary:
     machines: tuple[MachineSummary, ...]
     last_seq: int
     """The newest change of the run's cells; where an event stream starts."""
+    cut_off: tuple[CutOffColumn, ...] = ()
+    """By position; a column with no such cell is left out."""
 
 
 def run_summary(conn: sqlite3.Connection, run_id: str) -> RunSummary:
@@ -1286,6 +1298,7 @@ def run_summary(conn: sqlite3.Connection, run_id: str) -> RunSummary:
     last_seq = cells.last_seq(conn, run_id)
     found = cells.status_counts(conn, run_id)
     blocked = len(cells.blocked_pending_cell_ids(conn, run_id)) if found.get("pending") else 0
+    cut = cells.count_by_reason(conn, run_id, CUT_OFF)
     counts = RunCounts(
         total=sum(found.values()),
         pending=found.get("pending", 0) - blocked,
@@ -1365,4 +1378,9 @@ def run_summary(conn: sqlite3.Connection, run_id: str) -> RunSummary:
         finished_at=run.finished_at,
         machines=tuple(machines),
         last_seq=last_seq,
+        cut_off=tuple(
+            CutOffColumn(spec.name, cut[column_id])
+            for column_id, _version, spec in run.snapshot.columns
+            if column_id in cut
+        ),
     )

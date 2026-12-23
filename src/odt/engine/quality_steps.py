@@ -15,7 +15,7 @@ from typing import Any
 
 from odt.contracts import ColumnSpec, CompletionResult, Outcome
 from odt.db.repo_votes import Ballot, Vote
-from odt.domain import ParsedAnswer, parse_completion, parse_reply
+from odt.domain import CUT_OFF, ParsedAnswer, parse_completion, parse_reply
 from odt.domain.quality import (
     FLAG_LIMIT,
     SAME,
@@ -130,6 +130,8 @@ class ConsensusSteps(_QualitySteps):
             return Failed(error)
         answers = [vote.value for vote in held]
         missing = f"only {len(answers)} of {self.mode.calls} answered"
+        if error.startswith(CUT_OFF):  # say what to change (§20)
+            missing = _flag(f"{missing}: {error}")
         return self._decide(state, held, answers, flag=missing)
 
     def _decide(

@@ -313,6 +313,14 @@ class MachineSummary(BaseModel):
     rate_per_min: float
 
 
+class CutOffColumn(BaseModel):
+    """A column's cells left without an answer, or flagged, because a reply was
+    cut off at the token limit: raise max_tokens or lower thinking."""
+
+    column: str
+    cells: int
+
+
 class RunSummary(BaseModel):
     id: str
     project_id: str
@@ -322,6 +330,7 @@ class RunSummary(BaseModel):
     wait_reason: str | None
     counts: RunCounts
     needs_review: int
+    cut_off: list[CutOffColumn]
     rate_per_min: float
     eta_seconds: int | None
     started_at: str | None

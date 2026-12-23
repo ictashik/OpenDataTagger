@@ -26,7 +26,14 @@ from engine_helpers import (
 
 from odt.contracts import AnswerType, ColumnSpec
 from odt.db import repo_attempts, repo_cells, repo_fleet, repo_projects, repo_runs, repo_votes
-from odt.engine import InvalidRequestError, create_run, preview_run, rerun_cell, run_summary
+from odt.engine import (
+    InvalidRequestError,
+    create_run,
+    preview_run,
+    rerun_cell,
+    review_cell,
+    run_summary,
+)
 from odt.testing import FakeServer
 
 SMALL, BIG, THIRD = "small-model", "big-model", "third-model"
@@ -551,3 +558,66 @@ def test_a_run_of_a_column_with_unusable_settings_is_refused(conn: sqlite3.Conne
 
     with pytest.raises(InvalidRequestError, match="'a': quality.consensus.voters"):
         create_run(conn, project, models=[SMALL])
+
+
+# --- replies cut off at the token limit (§7) ----------------------------------
+
+CUT = (
+    "cut off at the token limit (7 tokens, max_tokens 1024):"
+    " raise max_tokens, then start a new run"
+)
+
+
+def cuts_off(server: FakeServer, model: str) -> FakeServer:
+    """``server``, whose replies from ``model`` stop at the token limit."""
+    speaks = server.script
+    assert speaks is not None
+
+    def script(asked: str, request: dict[str, Any]) -> Says:
+        server.finish_reason = "length" if asked == model else "stop"
+        return "" if asked == model else speaks(asked, request)
+
+    server.script = script
+    return server
+
+
+@pytest.mark.parametrize(
+    ("quality", "first", "flag"),
+    [
+        (CASCADE, reply("unsure", sure=True), f"escalation failed: {CUT}"),
+        ({"verify": {"by": [BIG]}}, reply("unsure"), "unverified: cut off at the token limit"),
+        ({"consensus": {"voters": [BIG]}}, reply("unsure"), f"only 1 of 2 answered: {CUT}"),
+    ],
+    ids=["cascade", "verify", "consensus"],
+)
+async def test_i1_a_cut_off_later_call_is_not_repeated_and_the_flag_says_why(
+    conn: sqlite3.Connection,
+    data_dir: Path,
+    fleet: Fleet,
+    quality: dict[str, Any],
+    first: dict[str, Any],
+    flag: str,
+) -> None:
+    server = cuts_off(speaking(SMALL, BIG, small=first, big=None), BIG)
+    run_id, view, _ = await one_cell(conn, data_dir, fleet, server, category(quality=quality))
+
+    assert (view.status, view.value, view.model) == ("done", "unsure", SMALL)
+    assert view.flag is not None and view.flag.startswith(flag)
+    assert "raise max_tokens" in view.flag
+    assert calls(server) == [SMALL, BIG]
+    [found] = run_summary(conn, run_id).cut_off
+    assert (found.column, found.cells) == ("a", 1)
+
+    review_cell(conn, view.id, "accept")  # a person has seen to it
+    assert run_summary(conn, run_id).cut_off == ()
+
+
+async def test_a_cut_off_first_answer_escalates_at_once_and_is_not_counted(
+    conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
+) -> None:
+    server = cuts_off(speaking(SMALL, BIG, small=None, big=reply("bad")), SMALL)
+    run_id, view, _ = await one_cell(conn, data_dir, fleet, server, category(quality=CASCADE))
+
+    assert (view.status, view.value, view.model, view.flag) == ("done", "bad", BIG, None)
+    assert calls(server) == [SMALL, BIG]
+    assert run_summary(conn, run_id).cut_off == ()
