@@ -1,6 +1,9 @@
 name: CI
 
 on:
+  # The tests badge of readme.md shows the last run on main.
+  push:
+    branches: [main]
   pull_request:
     branches: [v2]
 
