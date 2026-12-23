@@ -4,10 +4,13 @@
  */
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
+import { Link } from "react-router";
 import { api, unwrap, type components } from "@/api/client";
 import { InlineError, QueryState } from "@/components/states";
+import { isImageSpec } from "@/features/images/spec";
 import { useCommands } from "@/features/palette/registry";
 import { useRunView } from "@/features/run/context";
+import { runColumnsQuery } from "@/features/run/grid/queries";
 import { useThrottled } from "@/features/run/grid/useThrottled";
 import { formatCount, percent } from "@/lib/format";
 
@@ -54,6 +57,20 @@ function Values({ column }: { column: Column }) {
   );
 }
 
+/** A picture's value is its file's name: they are counted, never listed. */
+function Pictures({ column, to }: { column: Column; to: string | null }) {
+  return (
+    <p className="text-muted">
+      {column.answered === 0 ? "No pictures yet." : `${formatCount(column.answered)} pictures.`}{" "}
+      {column.answered > 0 && to && (
+        <Link to={to} className="underline">
+          See them in the gallery
+        </Link>
+      )}
+    </p>
+  );
+}
+
 /** The cells that have no value to count, in words. */
 function without(column: Column): string {
   const parts: [number, string][] = [
@@ -71,11 +88,19 @@ function without(column: Column): string {
 
 function Counts() {
   const { runId, live } = useRunView();
+  // Which columns make pictures: what the run froze.
+  const frozen = useQuery(runColumnsQuery(runId));
+  const pictured = new Set(
+    frozen.data?.outputs.filter((c) => isImageSpec(c.spec)).map((c) => c.id),
+  );
+  const project = live.summary?.project_id;
+  const gallery = project ? `/projects/${project}/gallery?run=${runId}` : null;
   // Every change to a cell of the run, a review included, moves `last_seq`.
   const seq = useThrottled(live.summary?.last_seq, REFRESH_MS);
   const counts = useQuery({
     queryKey: ["analytics", "counts", runId, seq],
-    enabled: seq !== undefined,
+    // Not before it is known which columns hold file names.
+    enabled: seq !== undefined && frozen.data !== undefined,
     queryFn: () =>
       unwrap(api.GET("/api/runs/{run_id}/counts", { params: { path: { run_id: runId } } })),
     placeholderData: keepPreviousData,
@@ -93,7 +118,11 @@ function Counts() {
                   {formatCount(column.answered)} answered
                 </span>
               </h3>
-              <Values column={column} />
+              {pictured.has(column.column_id) ? (
+                <Pictures column={column} to={gallery} />
+              ) : (
+                <Values column={column} />
+              )}
               <p className="text-muted tabular-nums">{without(column)}</p>
             </li>
           ))}
