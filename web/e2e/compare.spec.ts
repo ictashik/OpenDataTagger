@@ -118,14 +118,18 @@ test("on a computer: two image models on the same rows, side by side", async ({
   await expect(page.getByText("2 models on 3 rows · finished")).toBeVisible({ timeout: 60_000 });
   const rows = page.getByRole("table", { name: "Answers by row" });
   await expect(rows.getByRole("img")).toHaveCount(6);
-  await expect(rows.getByRole("img", { name: "Row 1, fake/sketches" })).toBeVisible();
+  // Which three of the four rows are compared is the server's draw.
+  const first = rows.getByRole("button", { name: /^\d+$/ }).first();
+  const number = (await first.innerText()).trim();
+  await expect(rows.getByRole("img", { name: `Row ${number}, fake/sketches` })).toBeVisible();
   await expect(rows).not.toContainText("files/");
   await expect(page.getByRole("button", { name: "Use this model" })).toHaveCount(0);
   await shot(page, "c02-side-by-side");
 
-  await rows.getByRole("button", { name: "1", exact: true }).press("Enter");
-  const large = rows.getByRole("img", { name: "Row 1, fake/pictures, large" });
+  await first.press("Enter");
+  const large = rows.getByRole("img", { name: `Row ${number}, fake/pictures, large` });
   await large.scrollIntoViewIfNeeded();
+  await expect(large).toBeVisible();
   await shot(page, "c03-row-large");
 
   // The column is what it was: no new version, no other model.
