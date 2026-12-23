@@ -11,6 +11,7 @@ import pytest
 
 from odt.contracts import AnswerType, ColumnSpec
 from odt.domain.extra import (
+    Check,
     ExtraError,
     ImageSettings,
     Lora,
@@ -109,7 +110,24 @@ def test_every_key_of_an_image_column() -> None:
     }
     found = image_of(column(image=raw))
     assert found is not None
-    assert (found.seed, found.guidance, found.check) == (4294967295, 0.0, raw["check"])
+    assert (found.seed, found.guidance) == (4294967295, 0.0)
+    assert found.check == Check(("see:1b",), "Is it a thing?", 3)
+
+
+def test_a_check_takes_three_attempts_unless_it_says_and_none_when_empty() -> None:
+    given = {"models": [" see:1b ", "see:1b"], "prompt": "Is it a thing?"}
+    found = image_of(column(image={"check": given}))
+    assert found is not None and found.check == Check(("see:1b",), "Is it a thing?", 3)
+    for none in ({}, None, ""):
+        found = image_of(column(image={"check": none}))
+        assert found is not None and found.check is None
+
+
+_CHECK = {"models": ["see:1b"], "prompt": "Is it a thing?"}
+
+
+def test_image_inputs_are_named_once_each() -> None:
+    assert image_inputs_of(column(images=["a", "b", "a"])) == ("a", "b")
 
 
 @pytest.mark.parametrize(
@@ -129,6 +147,13 @@ def test_every_key_of_an_image_column() -> None:
         ({"format": "gif"}, "image.format"),
         ({"model": 3}, "image.model"),
         ({"check": "yes"}, "image.check"),
+        ({"check": {"model": "m"}}, "image.check.model"),
+        ({"check": {"prompt": "p"}}, "image.check.models"),
+        ({"check": _CHECK | {"models": "see:1b"}}, "image.check.models"),
+        ({"check": _CHECK | {"models": [" "]}}, "image.check.models"),
+        ({"check": _CHECK | {"prompt": " "}}, "image.check.prompt"),
+        ({"check": _CHECK | {"max_attempts": 0}}, "image.check.max_attempts"),
+        ({"check": _CHECK | {"max_attempts": 21}}, "image.check.max_attempts"),
     ],
 )
 def test_a_bad_image_setting_names_its_key(raw: object, field: str) -> None:

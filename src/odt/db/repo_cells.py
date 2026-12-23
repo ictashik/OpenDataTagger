@@ -12,7 +12,8 @@ flag of ``cells_by_row_range``): a pending cell is **ready** when every cell
 it depends on in the same row is done, skipped, or has an ``edit`` review, and
 **blocked** when one of them is failed without an edit. A cell depends on
 earlier output columns of the same row by position: those in its resolved
-context (§7), plus ``condition.field`` when that names an earlier output column.
+context (§7), plus ``condition.field`` when that names an earlier output column,
+plus the image columns whose images it sends (§22).
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from odt.contracts import ColumnSpec
 from odt.db._common import now
 from odt.db.connection import write
 from odt.db.repo_counters import CELL_SEQ, next_value
+from odt.domain.extra import images_waited_for
 
 #: Cell statuses, in the §6 state machine's order.
 STATUSES = ("pending", "leased", "done", "skipped", "failed", "cancelled")
@@ -792,7 +794,7 @@ def _dependency_column_ids(
 
     A column depends on earlier output columns only (by position): those in its
     resolved context (§7), plus ``condition.field`` when that names an earlier
-    output column.
+    output column, plus those whose images it sends (§22).
     """
     by_position = sorted(snapshot_columns.items(), key=lambda item: item[1][0])
     earlier: list[tuple[str, str]] = []  # (column_id, name) of earlier output columns
@@ -800,6 +802,7 @@ def _dependency_column_ids(
     for column_id, (_position, spec) in by_position:
         deps: set[str] = set()
         names = _resolved_context_names(spec, earlier, input_names)
+        names = names.union(images_waited_for(spec))
         for earlier_id, earlier_name in earlier:
             if earlier_name in names:
                 deps.add(earlier_id)
