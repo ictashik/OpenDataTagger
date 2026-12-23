@@ -9,6 +9,7 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 
 from odt.contracts import AnswerType, ColumnSpec
+from odt.domain.quality import QualityError, quality_of
 
 
 def _invalid(message: str) -> HTTPException:
@@ -37,6 +38,10 @@ def check_spec(spec: ColumnSpec) -> None:
             raise _invalid(f"json_schema is not a valid schema: {error.message[:300]}") from error
         except Exception as error:  # a "$schema" that is not a string, say
             raise _invalid("json_schema is not a valid schema") from error
+    try:
+        quality_of(spec)
+    except QualityError as error:
+        raise _invalid(str(error)) from error
 
 
 def check_name(name: str, others: Sequence[str], input_columns: Sequence[str]) -> None:

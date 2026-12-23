@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 
 from odt.api import models
 from odt.api.deps import State
-from odt.db import repo_attempts, repo_cells
+from odt.db import repo_attempts, repo_cells, repo_votes
 from odt.engine import cell_prompt
 from odt.engine import rerun_cell as run_again
 from odt.engine import review_cell as review
@@ -31,18 +31,26 @@ def _cell_view(view: repo_cells.CellView) -> models.CellView:
     return models.CellView.model_validate(asdict(view))
 
 
+def _vote(vote: repo_votes.Vote) -> models.Vote:
+    return models.Vote.model_validate(
+        {**asdict(vote), "machine": vote.machine_name, "model": vote.served_model}
+    )
+
+
 @router.get("/cells/{cell_id}")
 def get_cell(cell_id: int, state: State) -> models.CellDetail:
     with state.db(readonly=True) as conn:
         view = _view_or_404(conn, cell_id)
         cell = repo_cells.get_cell(conn, cell_id)
         attempts = repo_attempts.list_for_cell(conn, cell_id)
+        votes = repo_votes.list_for_cell(conn, cell_id)
         prompt = cell_prompt(conn, cell_id)
     return models.CellDetail.model_validate(
         {
             **asdict(view),
             "run_id": cell.run_id,
             "attempts": [asdict(attempt) for attempt in attempts],
+            "votes": [_vote(vote) for vote in votes],
             "prompt": {"messages": list(prompt.messages), "schema": prompt.schema},
         }
     )

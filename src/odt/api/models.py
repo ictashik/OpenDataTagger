@@ -329,9 +329,26 @@ class Attempt(BaseModel):
     completion_tokens: int | None
 
 
+class Vote(BaseModel):
+    """One valid answer the cell collected, and who gave it (§19)."""
+
+    id: int
+    role: str
+    value: str
+    explanation: str | None
+    sure: bool | None
+    machine: str
+    model: str
+    prompt_tokens: int
+    completion_tokens: int
+    elapsed_ms: int
+    created_at: str
+
+
 class CellDetail(CellView):
     run_id: str
     attempts: list[Attempt]
+    votes: list[Vote]
     prompt: Prompt | None
 
 
