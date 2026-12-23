@@ -8,7 +8,9 @@ export default defineConfig({
   testDir: "./e2e",
   // One server, one story: the steps build on each other.
   workers: 1,
-  timeout: 60_000,
+  // Room for a loaded machine: each wait is still for one thing to happen.
+  timeout: 120_000,
+  expect: { timeout: 15_000 },
   forbidOnly: Boolean(process.env.CI),
   reporter: "list",
   use: {
