@@ -9,7 +9,10 @@ from fastapi import APIRouter, HTTPException
 
 from odt.api import models
 from odt.api.deps import State
-from odt.db import repo_attempts, repo_cells, repo_reviews, write
+from odt.db import repo_attempts, repo_cells
+from odt.engine import cell_prompt
+from odt.engine import rerun_cell as run_again
+from odt.engine import review_cell as review
 
 router = APIRouter(tags=["cells"])
 
@@ -34,12 +37,13 @@ def get_cell(cell_id: int, state: State) -> models.CellDetail:
         view = _view_or_404(conn, cell_id)
         cell = repo_cells.get_cell(conn, cell_id)
         attempts = repo_attempts.list_for_cell(conn, cell_id)
+        prompt = cell_prompt(conn, cell_id)
     return models.CellDetail.model_validate(
         {
             **asdict(view),
             "run_id": cell.run_id,
             "attempts": [asdict(attempt) for attempt in attempts],
-            "prompt": None,
+            "prompt": {"messages": list(prompt.messages), "schema": prompt.schema},
         }
     )
 
@@ -47,20 +51,14 @@ def get_cell(cell_id: int, state: State) -> models.CellDetail:
 @router.post("/cells/{cell_id}/rerun")
 def rerun_cell(cell_id: int, state: State) -> models.CellView:
     """Ask a done, failed or skipped cell again. Its reviews are removed."""
-    raise HTTPException(501, "the engine is not wired in yet")
+    with state.db() as conn:
+        _view_or_404(conn, cell_id)
+        return _cell_view(run_again(conn, cell_id))
 
 
 @router.post("/cells/{cell_id}/review")
 def review_cell(cell_id: int, body: models.ReviewIn, state: State) -> models.CellView:
     """Accept, edit or reject. The model's answer is never overwritten."""
-    with state.db() as conn, write(conn):
-        view = _view_or_404(conn, cell_id)
-        allowed = ("done", "skipped", "failed") if body.action == "edit" else ("done", "skipped")
-        if view.status not in allowed:
-            raise HTTPException(409, f"a {view.status} cell cannot take that review")
-        if body.action == "edit" and body.value is None:
-            raise HTTPException(422, "an edit needs a value")
-        repo_reviews.add_review(
-            conn, cell_id, body.action, body.value if body.action == "edit" else None
-        )
-        return _cell_view(_view_or_404(conn, cell_id))
+    with state.db() as conn:
+        _view_or_404(conn, cell_id)
+        return _cell_view(review(conn, cell_id, body.action, body.value))
