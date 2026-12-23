@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { api, unwrap, type components } from "@/api/client";
 import { useEventStream, type StreamStatus } from "@/api/sse";
+import { Activity } from "./activity";
 import { CellStore } from "./cellStore";
 import { fetchCells, fetchRowIndex, fetchRun, rowsKey, runKey, type RunSummary } from "./queries";
 
@@ -47,10 +48,16 @@ export function useRowIndex(runId: string, filter: Parameters<typeof rowsKey>[1]
 
 export function useRunLive(runId: string) {
   const queryClient = useQueryClient();
-  const store = useMemo(
-    () => new CellStore((from, to) => fetchCells(runId, from, to)),
-    [runId],
-  );
+  // Where the run is working and how fast, from the same cells the store is given.
+  const [store, activity] = useMemo(() => {
+    const activity = new Activity();
+    const load = async (from: number, to: number) => {
+      const cells = await fetchCells(runId, from, to);
+      activity.note(cells, false);
+      return cells;
+    };
+    return [new CellStore(load), activity] as const;
+  }, [runId]);
   const [since, setSince] = useState<number | null>(null);
   const summary = useQuery({
     queryKey: runKey(runId),
@@ -68,7 +75,10 @@ export function useRunLive(runId: string) {
     since === null ? null : `/api/runs/${encodeURIComponent(runId)}/events`,
     {
       summary: (run) => queryClient.setQueryData(runKey(runId), run),
-      cells: (event) => store.apply(event.cells),
+      cells: (event) => {
+        activity.note(event.cells, true); // first: the rows drawn next read it
+        store.apply(event.cells);
+      },
     },
     since,
   );
@@ -95,6 +105,7 @@ export function useRunLive(runId: string) {
 
   return {
     store,
+    activity,
     summary: summary.data,
     summaryError: summary.error,
     refetchSummary: summary.refetch,

@@ -2,7 +2,9 @@ import { memo } from "react";
 import { TONE_TEXT } from "@/components/tone";
 import { Picture } from "@/features/images/Picture";
 import { cn } from "@/lib/cn";
+import type { Activity } from "./activity";
 import { describeCell } from "./cellDisplay";
+import { CellLight } from "./CellLight";
 import type { CellView, RowCells } from "./cellStore";
 import type { GridColumn } from "./columns";
 import { cellDomId, ROW_HEIGHT, ROWNUM_WIDTH } from "./layout";
@@ -53,6 +55,7 @@ export const GridRow = memo(function GridRow({
   selectedColumn,
   onSelect,
   height = ROW_HEIGHT,
+  activity,
 }: {
   /** Where the row is in the shown list, from 0. */
   position: number;
@@ -67,6 +70,7 @@ export const GridRow = memo(function GridRow({
   selectedColumn: string | null;
   onSelect: (rowIdx: number, columnId: string) => void;
   height?: number;
+  activity: Activity;
 }) {
   // Text sits in the middle of the row, less the border under it.
   const line = `${height - 1}px`;
@@ -116,12 +120,13 @@ export const GridRow = memo(function GridRow({
             title={column.image ? undefined : (cell?.effective_value ?? undefined)}
             onClick={() => onSelect(rowIdx, column.id)}
             className={cn(
-              "flex shrink-0 cursor-pointer items-center justify-between gap-2 border-r border-line px-2",
+              "relative isolate flex shrink-0 cursor-pointer items-center justify-between gap-2 overflow-hidden border-r border-line px-2",
               tint(cell),
               selected && "outline-2 -outline-offset-2 outline-accent outline-solid",
             )}
             style={{ width: column.width }}
           >
+            {cell && <CellLight cell={cell} activity={activity} />}
             <OutputCell cell={cell} image={column.image} />
           </div>
         );
