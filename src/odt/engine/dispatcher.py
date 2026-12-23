@@ -801,7 +801,7 @@ def _targets(
     return targets
 
 
-def _rest(targets: list[Target], failing: Collection[str]) -> list[Target]:
+def _rest(targets: list[Target], failing: frozenset[str]) -> list[Target]:
     """A host that keeps failing gets nothing for a while (2 s doubling to 30 s).
 
     §10 rule 5 avoids a machine for a cell only while another has a free slot,
