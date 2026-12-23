@@ -28,7 +28,8 @@ export function LabelList({
               aria-current={label.row === current || undefined}
               className={cn(
                 "flex w-full items-baseline gap-2 rounded-[5px] px-2 py-0.5 text-left hover:bg-panel",
-                label.row === current && "bg-panel shadow-[inset_2px_0_var(--accent)]",
+                // The same full border as the rail's selected item (#86).
+                label.row === current && "bg-panel shadow-[inset_0_0_0_1px_var(--accent)]",
               )}
             >
               <span className="whitespace-nowrap text-muted tabular-nums">

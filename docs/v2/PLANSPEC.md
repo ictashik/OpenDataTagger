@@ -136,7 +136,7 @@ Why: <why>                    (if given)
 |---|---|---|
 | `cascade` | the `to` models answer again when the first answer is invalid, is one of `values`, or (with `not_sure`) the model says it is not sure | `to`; `values` (`category` and `bool` only); `not_sure` |
 | `consensus` | one more call per voter; the most frequent answer wins, a tie takes the earliest; flagged when fewer than `min_agree` (default: all) agree | `voters` (tags, or `"same"` for the run's model again); `min_agree`. `category`, `bool`, `number`, `labels`, or a `json_schema` list of strings |
-| `verify` | a second model says whether the answer is right; "no" flags the cell and keeps the answer | `by` |
+| `verify` | a second model says whether the answer is right; "no" flags the cell and keeps the answer | `by`; `think` (`off`, `low`, `medium` or `high`; default `low`, whatever the column's `think` is); `max_tokens` (default: automatic); `items` (`true`: each item of a list is checked with its own call; `labels`, or another array answer) |
 
 The modes compile to the column's `extra.quality`. `gold` does not: it is applied to the project's gold set,
 which no model is shown and which the Arena scores against.
@@ -228,7 +228,7 @@ A plan is applied, not just run, so submitting twice is safe (agents retry).
 | Part | What happens |
 |---|---|
 | `name` | the project of that name, created if missing |
-| columns | a changed spec becomes a new column version; a missing one is archived; nothing is deleted |
+| columns | a changed spec becomes a new column version; a missing one is archived, and `validate` and `submit` name it; nothing is deleted |
 | data | same content → same dataset; otherwise a new dataset. Earlier runs keep theirs |
 | `data.images` | the files are copied into the project before anything else changes; a refused plan leaves no copy |
 | `references` | the files are attached; one attached already, with the same content, is left as it is |

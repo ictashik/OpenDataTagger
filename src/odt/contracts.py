@@ -111,6 +111,7 @@ class CompletionResult:
     served_by: str  # machine name
     model: str  # tag that actually answered
     finish_reason: str
+    thinking: str = ""  # the reasoning, at most 16384 characters of it (§27)
 
 
 class ProviderError(Exception):

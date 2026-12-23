@@ -28,6 +28,8 @@ class Attempt:
     error: str | None
     prompt_tokens: int | None
     completion_tokens: int | None
+    thinking: str | None  # the reasoning, when the call asked for it (§27)
+    thinking_chars: int | None  # all the server sent, which may be more
 
 
 def _row_to_attempt(row: sqlite3.Row) -> Attempt:
@@ -45,12 +47,14 @@ def _row_to_attempt(row: sqlite3.Row) -> Attempt:
         completion_tokens=(
             int(row["completion_tokens"]) if row["completion_tokens"] is not None else None
         ),
+        thinking=str(row["thinking"]) if row["thinking"] is not None else None,
+        thinking_chars=(int(row["thinking_chars"]) if row["thinking_chars"] is not None else None),
     )
 
 
 _SELECT = (
     "SELECT id, cell_id, host_id, served_by, model, started_at, elapsed_ms,"
-    " outcome, error, prompt_tokens, completion_tokens FROM attempts"
+    " outcome, error, prompt_tokens, completion_tokens, thinking, thinking_chars FROM attempts"
 )
 
 
@@ -67,6 +71,8 @@ def record_attempt(
     error: str | None = None,
     prompt_tokens: int | None = None,
     completion_tokens: int | None = None,
+    thinking: str | None = None,
+    thinking_chars: int | None = None,
 ) -> Attempt:
     """Record one call's outcome.
 
@@ -76,8 +82,9 @@ def record_attempt(
     with write(conn):
         cur = conn.execute(
             "INSERT INTO attempts (cell_id, host_id, served_by, model, started_at,"
-            " elapsed_ms, outcome, error, prompt_tokens, completion_tokens)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " elapsed_ms, outcome, error, prompt_tokens, completion_tokens,"
+            " thinking, thinking_chars)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 cell_id,
                 host_id,
@@ -89,6 +96,8 @@ def record_attempt(
                 error,
                 prompt_tokens,
                 completion_tokens,
+                thinking,
+                thinking_chars,
             ),
         )
         if cur.lastrowid is None:  # pragma: no cover — an INSERT always sets lastrowid

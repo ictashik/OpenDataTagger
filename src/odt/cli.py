@@ -29,6 +29,7 @@ from odt.commands import CliError, Subparsers, register_all
 from odt.commands import database as _database
 from odt.commands import find_project as _find_project
 from odt.commands import print_json as _print_json
+from odt.commands.gold import find_column
 from odt.contracts import ColumnSpec
 from odt.db import repo_columns, repo_datasets, repo_fleet, repo_projects, repo_runs, write
 from odt.domain import schedule
@@ -437,7 +438,10 @@ def _import_v1(args: argparse.Namespace) -> int:
 
 
 def _print_preview(preview: RunPreview, out: TextIO) -> None:
-    sample = f", a sample of {preview.sample_rows}" if preview.sample_rows is not None else ""
+    sample = ""
+    if preview.sample_rows is not None:
+        kind = "random " if preview.sample_mode == "random" else ""
+        sample = f", a {kind}sample of {preview.sample_rows}"
     count = len(preview.columns)
     columns = f"{count} column{'' if count == 1 else 's'}"
     # A run of image columns only names none: its columns name their own.
@@ -447,6 +451,8 @@ def _print_preview(preview: RunPreview, out: TextIO) -> None:
         f" = {preview.cells} cells, with {', '.join(tags)}.",
         file=out,
     )
+    for extra in preview.added:
+        print(f"Added {extra.column}: needed by {', '.join(extra.needed_by)}.", file=out)
     for choice in preview.machines:
         said = "will be used" if choice.usable else f"excluded: {choice.reason}"
         print(f"  {choice.label}: {said}", file=out)
@@ -484,6 +490,12 @@ def _summary_text(summary: RunSummary, out: TextIO) -> None:
     print(f"needs review: {summary.needs_review}; {summary.rate_per_min} cells/min{eta}", file=out)
     if summary.wait_reason:
         print(f"waiting: {summary.wait_reason}", file=out)
+    for found in summary.cut_off:
+        print(
+            f"cut off at the token limit: {found.cells} cells of {found.column};"
+            " raise max_tokens or lower thinking, then start a new run",
+            file=out,
+        )
     if summary.machines:
         _table(
             ["MACHINE", "STATE", "IN FLIGHT", "SLOTS", "PER MIN"],
@@ -542,8 +554,21 @@ async def _wait(conn: sqlite3.Connection, run_id: str) -> None:
             engine.release()
 
 
+def _rows_taken(run: repo_runs.Run) -> str | None:
+    """Which rows a sample run takes (§5 Sampling); None for a full run."""
+    if not run.sample_rows:
+        return None
+    if run.sample_seed is None:
+        return f"rows: the first {run.sample_rows}"
+    return f"rows: a random sample of {run.sample_rows}, seed {run.sample_seed}"
+
+
 def _run(args: argparse.Namespace) -> int:
     said = sys.stderr if args.json else sys.stdout
+    if args.sample_mode == "random" and args.sample is None:
+        raise CliError("--sample-mode random needs --sample N")
+    if args.sample_seed is not None and args.sample_mode != "random":
+        raise CliError("--sample-seed needs --sample-mode random")
     with _database() as conn:
         project = _find_project(conn, args.project)
         if not engine_is_running():
@@ -554,15 +579,28 @@ def _run(args: argparse.Namespace) -> int:
                 start = schedule.parse_at(args.at, engine_runs.local_now())
             except schedule.ScheduleError as error:
                 raise CliError(f"--at: {error}") from error
+        chosen = None
+        if args.column:
+            chosen = [find_column(conn, project, name).id for name in args.column]
         request: dict[str, Any] = {
             "models": args.model,
             "sample_rows": args.sample,
+            "sample_mode": args.sample_mode,
+            "sample_seed": args.sample_seed,
             "start_after": start,
+            "column_ids": chosen,
+            "with_dependencies": True,
         }
         _print_preview(preview_run(conn, project.id, **request), said)
         said.flush()
         created = create_run(conn, project.id, **request)
         print(f"Created run {created.number} (id {created.run_id}): {created.status}.", file=said)
+        if (seed := created.preview.sample_seed) is not None:
+            print(
+                f"Random sample with seed {seed}. The same rows again:"
+                f" --sample {args.sample} --sample-mode random --sample-seed {seed}",
+                file=said,
+            )
         said.flush()
         if args.wait:
             asyncio.run(_wait(conn, created.run_id))
@@ -586,8 +624,11 @@ def _run(args: argparse.Namespace) -> int:
 
 def _status(args: argparse.Namespace) -> int:
     with _database() as conn:
+        taken = None
         if args.run is not None:
-            found = [run_summary(conn, _find_run(conn, args.run).id)]
+            run = _find_run(conn, args.run)
+            found = [run_summary(conn, run.id)]
+            taken = _rows_taken(run)
         else:
             found = [run_summary(conn, run.id) for run in _all_runs(conn)]
     if args.json:
@@ -596,6 +637,8 @@ def _status(args: argparse.Namespace) -> int:
         return 0
     if args.run is not None:
         _summary_text(found[0], sys.stdout)
+        if taken is not None:
+            print(taken)
     elif not found:
         print("No runs. Start one: odt run PROJECT --model TAG")
     else:
@@ -830,7 +873,24 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="a model tag; may be given again. Not needed when every column makes images",
     )
-    run.add_argument("--sample", type=_positive, help="only the first N rows")
+    run.add_argument("--sample", type=_positive, help="only N rows (see --sample-mode)")
+    run.add_argument(
+        "--sample-mode",
+        choices=("first", "random"),
+        default="first",
+        help="which rows --sample takes (default: first)",
+    )
+    run.add_argument(
+        "--sample-seed",
+        type=int,
+        metavar="K",
+        help="with --sample-mode random: an earlier run's seed, to take the same rows",
+    )
+    run.add_argument(
+        "--column",
+        action="append",
+        help="run only this column and those it depends on; may be given again. Default: all",
+    )
     run.add_argument(
         "--at",
         metavar="TIME",

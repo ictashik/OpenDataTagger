@@ -39,6 +39,9 @@ const cascade: QualityDraft = {
   voters: "",
   minAgree: "",
   by: "",
+  checkThink: "low",
+  checkTokens: "",
+  items: false,
 };
 
 describe("tagsOf", () => {
@@ -84,6 +87,30 @@ describe("draftOf and buildQuality", () => {
     expect(buildQuality(draftOf({ quality }))).toEqual(quality);
   });
 
+  it("round-trips the checker's own thinking and token limit, leaving the defaults unsaid", () => {
+    const quality = { verify: { by: ["checker"], think: "off", max_tokens: 2048 } };
+    const draft = draftOf({ quality });
+    expect([draft.checkThink, draft.checkTokens]).toEqual(["off", "2048"]);
+    expect(buildQuality(draft)).toEqual(quality);
+    expect(draftOf({ quality: { verify: { by: ["a"] } } }).checkThink).toBe("low");
+    expect(buildQuality(draftOf({ quality: { verify: { by: ["a"], think: "low" } } }))).toEqual({
+      verify: { by: ["a"] },
+    });
+    // A limit that is no number is left to the server to refuse.
+    expect(buildQuality({ ...draft, checkTokens: "many" })).toEqual({
+      verify: { by: ["checker"], think: "off", max_tokens: "many" },
+    });
+  });
+
+  it("round-trips a verify of each item, and leaves the key out when off", () => {
+    const quality = { verify: { by: ["checker"], items: true } };
+    const draft = draftOf({ quality });
+    expect(draft.items).toBe(true);
+    expect(buildQuality(draft)).toEqual(quality);
+    expect(buildQuality({ ...draft, items: false })).toEqual({ verify: { by: ["checker"] } });
+    expect(same(draft, { ...draft, items: false })).toBe(false);
+  });
+
   it("reads an unknown shape as no mode, and knows it is unknown", () => {
     expect(draftOf({ quality: { ensemble: {} } }).mode).toBe("none");
     expect(unrecognized({ quality: { ensemble: {} } })).toBe(true);
@@ -127,6 +154,15 @@ describe("warningsOf", () => {
     expect(warningsOf(voters, spec({ type: "json", json_schema: { type: "object" } }))).toHaveLength(1);
   });
 
+  it("warns that only a list has items to check", () => {
+    const items = { ...cascade, mode: "verify" as const, by: "a", items: true };
+    const list = spec({ type: "json", json_schema: { type: "array" } });
+    expect(warningsOf(items, list)).toEqual([]);
+    expect(warningsOf(items, spec({ type: "text" }))).toEqual([
+      "Only a list answer (a json schema of type array) has items to check.",
+    ]);
+  });
+
   it("warns for an empty mode, and for values on other types", () => {
     expect(warningsOf({ ...cascade, to: "" }, spec())).toEqual([
       "Cascade needs at least one model to escalate to.",
@@ -137,6 +173,16 @@ describe("warningsOf", () => {
     expect(warningsOf({ ...cascade, mode: "verify" }, spec())).toEqual([
       "Verify needs at least one model to check the answer.",
     ]);
+  });
+
+  it("warns when the checker's token limit is no limit", () => {
+    const verify = { ...cascade, mode: "verify" as const, by: "a" };
+    expect(warningsOf({ ...verify, checkTokens: "512" }, spec())).toEqual([]);
+    for (const checkTokens of ["0", "1.5", "many", "200001"]) {
+      expect(warningsOf({ ...verify, checkTokens }, spec())).toEqual([
+        "The checker's token limit is a whole number from 1 to 200000.",
+      ]);
+    }
   });
 
   it("warns when how many must agree is out of range", () => {

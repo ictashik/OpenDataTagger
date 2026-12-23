@@ -137,6 +137,7 @@ EXPECTED_FIELDS = {
         "served_by",
         "model",
         "finish_reason",
+        "thinking",
     ],
     ReadyCell: [
         "cell_id",

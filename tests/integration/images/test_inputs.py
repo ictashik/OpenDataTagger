@@ -168,6 +168,7 @@ async def test_every_call_of_a_quality_column_carries_the_picture(
 ) -> None:
     eyes = await servers.add_chat()
     eyes.script = judging(True)
+    eyes.context_length = 32768  # room for a verdict that thinks: 8000 tokens (§20)
 
     def answer_or_verdict(model: str, request: dict[str, Any]) -> dict[str, Any]:
         verdict = "Proposed answer:" in str(request["messages"][-1]["content"])

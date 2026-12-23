@@ -5,7 +5,8 @@ anything else — malformed or truncated JSON, a wrong enum value, an
 out-of-range number — or ``finish_reason == "length"`` is outcome INVALID and
 never produces a stored value (invariant I1: a failure is never stored as a
 value). Reasoning text travels in the provider's thinking channel and is
-never part of the answer.
+never part of the answer. An invalid reply that stopped at the token limit is
+told apart (:func:`cut_off_error`): asking again would not help (§10).
 
 Models pad JSON with whitespace and often wrap it in Markdown code fences;
 both are tolerated before parsing.
@@ -24,11 +25,15 @@ import jsonschema
 from referencing import Registry
 from referencing.jsonschema import SchemaRegistry
 
-from odt.contracts import AnswerType, ColumnSpec, CompletionResult, Outcome
+from odt.contracts import AnswerType, ColumnSpec, CompletionResult, Outcome, Think
 from odt.domain.schema import build_schema
 
 # The same truncation the provider layer applies to error messages.
 ERROR_LIMIT = 500
+
+#: How the message of a cut-off reply begins (§7). The run view counts the cells
+#: and flags that hold it.
+CUT_OFF = "cut off at the token limit"
 
 # An empty registry. Without one, jsonschema downloads any URL a $ref names.
 _NO_RETRIEVAL: SchemaRegistry = Registry()
@@ -54,6 +59,19 @@ class ParsedAnswer:
 def _invalid(error: str) -> ParsedAnswer:
     return ParsedAnswer(
         outcome=Outcome.INVALID, value=None, explanation=None, error=error[:ERROR_LIMIT]
+    )
+
+
+def cut_off_error(result: CompletionResult, max_tokens: int, think: Think) -> str | None:
+    """Why an *invalid* reply is one that was cut off at the token limit, and
+    what to change (§7); None for any other. A server that does not report
+    ``finish_reason`` still shows it in the tokens written."""
+    if result.finish_reason != "length" and result.completion_tokens < max_tokens:
+        return None
+    lower = "" if think is Think.OFF else " or lower thinking"
+    return (
+        f"{CUT_OFF} ({result.completion_tokens} tokens, max_tokens {max_tokens}):"
+        f" raise max_tokens{lower}, then start a new run"
     )
 
 

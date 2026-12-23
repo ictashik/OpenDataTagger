@@ -87,6 +87,7 @@ async def test_a_check_by_another_model_sees_the_same_passages(
     conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
 ) -> None:
     fake = server(MODEL, "big-model", EMBED)
+    fake.context_length = 32768  # room for a verdict that thinks: 8000 tokens (§20)
     fake.script = lambda model, _request: (
         {"ok": True, "reason": "it is so"} if model == "big-model" else {"answer": "S52"}
     )

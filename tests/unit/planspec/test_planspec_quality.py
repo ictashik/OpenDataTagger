@@ -52,6 +52,7 @@ def labels(*values: tuple[int, Any], source: str = "human") -> dict[str, Any]:
         {"cascade": {"to": [BIG], "values": ["unsure"], "not_sure": True}},
         {"consensus": {"voters": [BIG, "same"], "min_agree": 2}},
         {"verify": {"by": [BIG]}},
+        {"verify": {"by": [BIG], "think": "off", "max_tokens": 2048}},
     ],
 )
 def test_a_mode_compiles_to_extra_quality(modes: dict[str, Any], tmp_path: Path) -> None:
@@ -100,6 +101,9 @@ def test_a_label_is_written_as_the_column_answers() -> None:
         ({"cascade": {"to": [BIG], "values": ["maybe"]}}, "/columns/0/quality/cascade/values"),
         ({"consensus": {"voters": [BIG], "min_agree": 5}}, "/columns/0/quality/consensus/min_agree"),
         ({"verify": {"by": [BIG], "how": 1}}, "/columns/0/quality/verify/how"),
+        ({"verify": {"by": [BIG], "think": "none"}}, "/columns/0/quality/verify/think"),
+        ({"verify": {"by": [BIG], "max_tokens": 0}}, "/columns/0/quality/verify/max_tokens"),
+        ({"verify": {"by": [BIG], "max_tokens": 200001}}, "/columns/0/quality/verify/max_tokens"),
         ({"vote": {}}, "/columns/0/quality/vote"),
         ({"gold": {"source": "human"}}, "/columns/0/quality/gold"),
         ({"gold": {"source": "me", "column": "note"}}, "/columns/0/quality/gold/source"),
@@ -302,3 +306,17 @@ def test_a_plan_without_quality_needs_nothing_extra(
     shown = preview(plan(), tmp_path, conn)
 
     assert (shown.calls, shown.needs) == (3, ())
+
+
+def test_a_list_checked_item_by_item_counts_its_calls(tmp_path: Path) -> None:
+    items = {"verify": {"by": [BIG], "items": True}}
+    labels_column = column(name="tags", type="labels", options=["a", "b", "c"], quality=items)
+    open_list = column(name="open", type="json", json_schema={"type": "array"}, quality=items)
+
+    shown = preview(with_columns(labels_column, open_list), tmp_path)
+
+    assert shown.problems == ()
+    # Three rows; the list without a limit counts one item.
+    assert shown.calls == 3 * ((1 + 3) + 2)
+    assert shown.columns[0].note == ""
+    assert "calls can be more than counted" in shown.columns[1].note
