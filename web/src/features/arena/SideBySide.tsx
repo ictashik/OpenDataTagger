@@ -28,7 +28,9 @@ function Given({ answer }: { answer: Answer | undefined }) {
         </span>
       )}
       <span className={clamp}>
-        {value ?? <span className="text-muted">{status === "skipped" ? "skipped" : "no answer"}</span>}
+        {value ?? (
+          <span className="text-muted">{status === "skipped" ? "skipped" : "no answer"}</span>
+        )}
       </span>
       {flag !== null && <span className="text-attention">flagged</span>}
     </div>
@@ -166,7 +168,11 @@ export function SideBySide({ report }: { report: Report }) {
                   {formatCount(offset + 1)}–{formatCount(Math.min(offset + PAGE, total))} of{" "}
                   {formatCount(total)}
                 </span>
-                <Button size="sm" disabled={offset + PAGE >= total} onClick={() => setOffset(offset + PAGE)}>
+                <Button
+                  size="sm"
+                  disabled={offset + PAGE >= total}
+                  onClick={() => setOffset(offset + PAGE)}
+                >
                   Next
                 </Button>
               </div>

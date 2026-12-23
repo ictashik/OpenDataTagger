@@ -41,7 +41,11 @@ export const interval = (bounds: [number, number] | null) =>
   bounds === null ? "—" : `${percentage(bounds[0])}–${percentage(bounds[1])}`;
 
 export const seconds = (value: number | null) =>
-  value === null ? "—" : value < 60 ? `${value.toFixed(value < 10 ? 2 : 1)} s` : formatDuration(value);
+  value === null
+    ? "—"
+    : value < 60
+      ? `${value.toFixed(value < 10 ? 2 : 1)} s`
+      : formatDuration(value);
 
 export const over = (status: string) =>
   status === "finished" || status === "finished_with_errors" || status === "stopped";

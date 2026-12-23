@@ -1,10 +1,11 @@
 /** What each model answered for each right answer (yes/no and lists). */
 import { cn } from "@/lib/cn";
 import { formatCount } from "@/lib/format";
-import type { Report, Score } from "./data";
+import { over, type Report, type Score } from "./data";
 
 /** The server's word for a row without an answer. */
 const NONE = "(no answer)";
+const HEAD = "border border-line bg-panel px-2 py-1 font-medium";
 
 function Matrix({ title, score, classes }: { title: string; score: Score; classes: string[] }) {
   const cells = score.confusion ?? [];
@@ -20,11 +21,11 @@ function Matrix({ title, score, classes }: { title: string; score: Score; classe
         <caption className="pb-1 text-left font-semibold">{title}</caption>
         <thead>
           <tr>
-            <th scope="col" className="border border-line bg-panel px-2 py-1 text-left font-medium text-muted">
+            <th scope="col" className={cn(HEAD, "text-left text-muted")}>
               right ↓ answered →
             </th>
             {answers.map((answer) => (
-              <th key={answer} scope="col" className="border border-line bg-panel px-2 py-1 font-medium">
+              <th key={answer} scope="col" className={HEAD}>
                 {answer}
               </th>
             ))}
@@ -33,7 +34,7 @@ function Matrix({ title, score, classes }: { title: string; score: Score; classe
         <tbody>
           {golds.map((gold) => (
             <tr key={gold}>
-              <th scope="row" className="border border-line bg-panel px-2 py-1 text-left font-medium">
+              <th scope="row" className={cn(HEAD, "text-left")}>
                 {gold}
               </th>
               {answers.map((answer) => {
@@ -43,7 +44,8 @@ function Matrix({ title, score, classes }: { title: string; score: Score; classe
                     key={answer}
                     className={cn(
                       "border border-line px-2 py-1 text-right",
-                      n === 0 ? "text-muted" : gold === answer ? "bg-accent-soft font-semibold" : "bg-failed-soft",
+                      n === 0 && "text-muted",
+                      n > 0 && (gold === answer ? "bg-accent-soft font-semibold" : "bg-failed-soft"),
                     )}
                   >
                     {formatCount(n)}
@@ -60,10 +62,11 @@ function Matrix({ title, score, classes }: { title: string; score: Score; classe
 
 export function Confusions({ report }: { report: Report }) {
   const classes = report.type === "bool" ? ["yes", "no"] : report.options;
-  const matrices = report.contenders.flatMap((contender) =>
-    (["human", "agent"] as const).flatMap((source) => {
+  // People's labels first, then an agent's; only of contenders that are over.
+  const matrices = (["human", "agent"] as const).flatMap((source) =>
+    report.contenders.flatMap((contender) => {
       const score = contender[source];
-      if (!score?.confusion?.length) return [];
+      if (!over(contender.status) || !score?.confusion?.length) return [];
       const against = source === "agent" ? " (against agent labels)" : "";
       return [{ title: `${contender.label}${against}`, score }];
     }),
