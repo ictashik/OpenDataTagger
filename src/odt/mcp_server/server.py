@@ -22,7 +22,7 @@ from odt import planspec
 from odt.db import repo_counts, write
 from odt.engine import RunError, pause_run, resume_run, retry_failed, stop_run
 from odt.ingest import IngestError, export_run
-from odt.mcp_server import guidance, jobs, reads
+from odt.mcp_server import arenas, guidance, jobs, reads
 
 log = logging.getLogger(__name__)
 
@@ -134,9 +134,12 @@ def build_server(cwd: Path | None = None) -> MCPServer:
         plan: PlanArgument = None, path: PathArgument = None, force_new_run: bool = False
     ) -> dict[str, Any]:
         """Create or update the plan's project and start its run. Submitting the
-        same plan again returns the same run unless force_new_run is true."""
+        same plan again returns the same run unless force_new_run is true. Gold
+        labels in the plan are recorded as an agent's."""
         found, base = jobs.mcp_plan(place, plan, path)
-        return jobs.submit(found, base, place.roots, force_new_run=force_new_run)
+        return jobs.submit(
+            found, base, place.roots, force_new_run=force_new_run, gold_source="agent"
+        )
 
     @tool
     def projects() -> dict[str, Any]:
@@ -192,6 +195,34 @@ def build_server(cwd: Path | None = None) -> MCPServer:
                 columns=columns,
                 include_inputs=include_inputs,
             )
+
+    @tool
+    def arena(
+        project: Annotated[str, Field(description="A project name or id.")],
+        column: Annotated[str, Field(description="The output column to compare models on.")],
+        models: Annotated[
+            list[str],
+            Field(min_length=1, max_length=8, description="Model tags, one contender each."),
+        ],
+        rows: Annotated[
+            int | None,
+            Field(ge=1, description="How many rows. Omit for every row with a gold label."),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Compare models on one column: each answers the same rows and is scored
+        against the gold labels. Without labels, give rows to see the answers
+        side by side. Starts one run per model; read it with arena_report."""
+        with jobs.database() as conn:
+            return arenas.start(conn, project, column, models, rows)
+
+    @tool
+    def arena_report(
+        arena: Annotated[str, Field(description="An arena id, as `arena` returns it.")],
+    ) -> dict[str, Any]:
+        """Each contender of an arena: accuracy with its 95% interval, kappa,
+        failures and seconds per cell, the best first."""
+        with jobs.database() as conn:
+            return arenas.show(conn, arena)
 
     @tool
     def pause(run: RunArgument) -> dict[str, Any]:
