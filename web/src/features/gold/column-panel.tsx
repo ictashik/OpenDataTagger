@@ -20,7 +20,7 @@ export default function GoldColumnPanel({ projectId, column }: ColumnPanelProps)
         <p className="text-muted tabular-nums">
           {human + agent === 0
             ? "No rows are labelled yet, so no model’s accuracy is known."
-            : `${formatCount(human)} rows labelled by you` +
+            : `${formatCount(human)} ${human === 1 ? "row" : "rows"} labelled by you` +
               (agent > 0 ? `, ${formatCount(agent)} by an agent.` : ".")}
         </p>
       )}
