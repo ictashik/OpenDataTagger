@@ -73,7 +73,7 @@ def patch_host(host_id: str, body: models.HostPatch, state: State) -> models.Hos
         if (
             url is not None
             and url != host.base_url
-            and not (host.kind == "ollama" and is_loopback_url(url))
+            and not (host.kind in ("ollama", "sd") and is_loopback_url(url))
         ):
             for machine in repo_fleet.list_machines(conn, host_id):
                 repo_fleet.set_trusted(conn, machine.id, False)

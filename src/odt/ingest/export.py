@@ -1,6 +1,7 @@
 """A run as a file (DESIGN §12): the input columns in their order, then per
 output column its effective value, explanation and, when asked, provenance
-(with ``name_flag`` when a cell of the column is flagged).
+(with ``name_flag`` when a cell of the column is flagged), then ``name_sources``
+when a cell of it was answered with reference data.
 
 The rows are those the run has cells for: every row of the dataset for a full
 run, the sampled rows for a sample. A value that could run as a spreadsheet
@@ -16,7 +17,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from openpyxl import Workbook
 from openpyxl.cell import Cell, WriteOnlyCell
@@ -66,6 +67,7 @@ class _Output:
     model: str = ""
     flag: str = ""
     status: str = ""  # "failed" or "blocked" when no edit gives the cell a value
+    sources: str = ""  # the reference passages the model was shown (§23)
 
 
 @dataclass(frozen=True)
@@ -136,8 +138,12 @@ def _collect(
         if not rows:
             break
         by_row: dict[int, dict[str, _Output]] = {}
+        sources = repo_cells.sources_by_row_range(conn, run.id, rows[0][0], rows[-1][0])
         for view in repo_cells.cells_by_row_range(conn, run.id, rows[0][0], rows[-1][0]):
             output, waiting = _output(view)
+            found_in = sources.get((view.row_idx, view.column_id))
+            if found_in and view.status == "done":
+                output = replace(output, sources="; ".join(found_in))
             unfinished += waiting
             by_row.setdefault(view.row_idx, {})[view.column_id] = output
         for idx, data in rows:
@@ -159,6 +165,8 @@ def _collect(
             wanted.append((f"{spec.name}_model", "model"))
             if any(cells.get(column_id, empty).flag for _inputs, cells in found):
                 wanted.append((f"{spec.name}_flag", "flag"))
+        if any(cells.get(column_id, empty).sources for _inputs, cells in found):
+            wanted.append((f"{spec.name}_sources", "sources"))
         if any(cells.get(column_id, empty).status for _inputs, cells in found):
             wanted.append((f"{spec.name}_status", "status"))
         for name, attribute in wanted:

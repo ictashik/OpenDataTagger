@@ -41,6 +41,10 @@ class Run:
     arena_id: str | None = None
     """Set on a contender of an arena (§21): left out of run lists."""
     arena_label: str | None = None
+    seeds_from: str | None = None
+    """The run whose image seeds this one reuses (§22)."""
+    start_after: str | None = None
+    """Nothing is leased before this time (§24)."""
 
 
 def encode_snapshot(snapshot: RunSnapshot) -> str:
@@ -108,12 +112,15 @@ def _row_to_run(row: sqlite3.Row) -> Run:
         finished_at=str(row["finished_at"]) if row["finished_at"] is not None else None,
         arena_id=str(row["arena_id"]) if row["arena_id"] is not None else None,
         arena_label=str(row["arena_label"]) if row["arena_label"] is not None else None,
+        seeds_from=str(row["seeds_from"]) if row["seeds_from"] is not None else None,
+        start_after=str(row["start_after"]) if row["start_after"] is not None else None,
     )
 
 
 _SELECT = (
     "SELECT id, project_id, dataset_id, number, status, wait_reason, snapshot,"
-    " priority, sample_rows, created_at, started_at, finished_at, arena_id, arena_label FROM runs"
+    " priority, sample_rows, created_at, started_at, finished_at, arena_id, arena_label,"
+    " seeds_from, start_after FROM runs"
 )
 
 

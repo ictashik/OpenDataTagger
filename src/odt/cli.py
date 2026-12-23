@@ -259,7 +259,7 @@ def _host_list(args: argparse.Namespace) -> int:
     if args.json:
         _print_json([_host_json(host, machines) for host, machines in found])
     elif not found:
-        print("No hosts. Add one: odt host add NAME URL --kind ollama|router")
+        print("No hosts. Add one: odt host add NAME URL --kind ollama|router|sd")
     else:
         pairs: list[tuple[repo_fleet.Host, repo_fleet.Machine | None]] = []
         for host, machines in found:
@@ -736,7 +736,7 @@ def build_parser() -> argparse.ArgumentParser:
     add = _command(hosts, "add", _host_add, "add a host and show what it has")
     add.add_argument("name")
     add.add_argument("url", help="for example http://127.0.0.1:11434")
-    add.add_argument("--kind", required=True, choices=("ollama", "router"))
+    add.add_argument("--kind", required=True, choices=("ollama", "router", "sd"))
     add.add_argument("--slots", type=_positive, help="requests at once (ollama only)")
     _command(hosts, "list", _host_list, "list hosts and their machines")
     probe = _command(hosts, "probe", _host_probe, "ask a host what it has")
@@ -757,7 +757,10 @@ def build_parser() -> argparse.ArgumentParser:
     run = _command(commands, "run", _run, "start a run of a project")
     run.add_argument("project", help="name or id")
     run.add_argument(
-        "--model", action="append", required=True, help="a model tag; may be given again"
+        "--model",
+        action="append",
+        default=[],
+        help="a model tag; may be given again. Not needed when every column makes images",
     )
     run.add_argument("--sample", type=_positive, help="only the first N rows")
     run.add_argument("--wait", action="store_true", help="wait until it ends")

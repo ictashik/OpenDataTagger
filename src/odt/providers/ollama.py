@@ -21,6 +21,7 @@ from odt.contracts import CompletionRequest, CompletionResult, MachineInfo, Prov
 from odt.providers._http import (
     CONNECT_TIMEOUT_S,
     PROBE_TIMEOUT_S,
+    attach_images,
     check_response,
     client_timeout,
     completion_body,
@@ -99,7 +100,7 @@ class OllamaProvider:
 
     async def complete(self, request: CompletionRequest) -> CompletionResult:
         """One completion against /v1/chat/completions (§8 wire format)."""
-        body = completion_body(request)
+        body = attach_images(completion_body(request), request.images, lambda uri: uri)
         async with httpx.AsyncClient(
             timeout=client_timeout(request.timeout_s, self._connect_timeout_s),
             transport=self._transport,

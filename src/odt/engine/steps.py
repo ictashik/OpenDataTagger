@@ -15,20 +15,20 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from functools import cache, partial
+from pathlib import Path
 from types import ModuleType
 from typing import Any, Protocol
 
 from odt.contracts import ColumnSpec, CompletionResult, RunSnapshot, Think
 from odt.db.repo_cells import RowCell
-from odt.db.repo_votes import Ballot, Vote
+from odt.db.repo_votes import Ballot, Provenance, Vote
 from odt.domain import ParsedAnswer, parse_completion
-from odt.engine.runs import CellPrompt, build_prompt, max_tokens_for
+from odt.engine.runs import CHAT, CellPrompt, build_prompt, max_tokens_for
 
-CHAT = "chat"
-IMAGE = "image"
 _FLAG_LIMIT = 200
 
 
@@ -45,6 +45,10 @@ class CellState:
     votes: tuple[Vote, ...] = ()
     escalated: bool = False
     build: Callable[..., CellPrompt] = build_prompt
+    tries: int = 0
+    """Attempts that cost the cell a try so far."""
+    seed: int | None = None
+    """``cells.seed``: the wanted seed of an image cell (§22)."""
 
     @property
     def spec(self) -> ColumnSpec:
@@ -61,6 +65,20 @@ class CellState:
             self.outputs,
             **additions,
         )
+
+
+@dataclass
+class Kept:
+    """What a reply left outside the database: the cell's value, and how to
+    record it or take it away again."""
+
+    value: str
+    record: Callable[[sqlite3.Connection, int, Provenance], None]
+    """Run in the transaction that stores the answer of cell ``int``."""
+    discard: Callable[[], None]
+    """Run instead when the reply is not stored."""
+    recorded: bool = False
+    """Set by the dispatcher once ``record`` has run."""
 
 
 @dataclass(frozen=True)
@@ -83,6 +101,14 @@ class Call:
     prepare: Callable[[], Awaitable[Call]] | None = None
     """Awaited just before sending, for a call that needs a request of its own
     first (retrieval). A ``ProviderError`` from it is a failed attempt."""
+    timeout_s: float | None = None
+    """The least this call is waited for, when longer than the run's timeout."""
+    sources: tuple[str, ...] | None = None
+    """The reference sources this call shows the model, stored on the cell."""
+    keep: Callable[[CompletionResult, Path, str], Kept] | None = None
+    """``keep(result, data_dir, project_id)``, for a valid answer that is more
+    than text: write it down and say what the cell's value is (§22). Runs in a
+    thread of its own; an exception fails the attempt (I1)."""
 
 
 @dataclass(frozen=True)
