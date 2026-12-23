@@ -13,6 +13,7 @@ import { Field } from "@/components/ui/field";
 import { Checkbox, Input, Select, Textarea } from "@/components/ui/input";
 import type { Column } from "@/features/columns/form";
 import { keys, projectQuery } from "@/features/projects/data";
+import { draftOf } from "@/features/references/lookup";
 import type { ColumnPanelProps } from "@/shell/features";
 import { imageOptionsQuery, type ImageOptions } from "./data";
 import { ASPECT_PRESETS, STYLE_PRESETS } from "./presets";
@@ -386,6 +387,12 @@ export default function ImagesColumnPanel({ projectId, column }: ColumnPanelProp
           {!saved && spec.extra["quality"] !== undefined && (
             <p className="text-attention">
               Saving removes this column’s quality settings: a column that makes images has none.
+            </p>
+          )}
+          {!saved && draftOf(spec.extra).on && (
+            <p className="text-attention">
+              Saving stops this column looking things up in the reference files: a column that makes
+              images looks nothing up.
             </p>
           )}
           <InlineError error={options.error} />

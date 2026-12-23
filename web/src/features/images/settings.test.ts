@@ -82,10 +82,15 @@ describe("image settings", () => {
     });
   });
 
-  it("drops quality, which an image column cannot have, and keeps make-and-check", () => {
-    const extra = { quality: { verify: {} }, image: { model: "m", check: { retries: 2 } } };
+  it("drops quality and lookups, which an image column cannot have, and keeps make-and-check", () => {
+    const extra = {
+      quality: { verify: {} },
+      retrieval: { top_k: 3 },
+      RetrievalConfig: '{"enabled": true}',
+      image: { model: "m", check: { retries: 2 } },
+    };
     const next = extraFrom(extra, draftFrom(extra));
-    expect(next).not.toHaveProperty("quality");
+    expect(Object.keys(next)).toEqual(["image"]);
     expect(next["image"]).toMatchObject({ model: "m", check: { retries: 2 } });
   });
 
