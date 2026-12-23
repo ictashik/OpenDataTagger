@@ -31,6 +31,7 @@ from typing import Any
 
 import httpx
 
+from odt.config import cloud_refusal, permitted_models
 from odt.contracts import CompletionRequest, CompletionResult, Outcome, ProviderError, Think
 
 #: DESIGN §8: "The message is kept, truncated to 500 characters."
@@ -192,6 +193,18 @@ def check_response(response: httpx.Response) -> dict[str, Any]:
             Outcome.SERVER_ERROR, truncate(f"reply is not a JSON object: {type(data).__name__}")
         )
     return data
+
+
+def refuse_cloud(*tags: str) -> None:
+    """I4, the last check before a row travels: no cloud tag is sent.
+
+    Raises:
+        ProviderError: NO_ELIGIBLE_MACHINE, naming the tag and the way out.
+    """
+    allowed = permitted_models(tags)
+    for tag in tags:
+        if tag not in allowed:
+            raise ProviderError(Outcome.NO_ELIGIBLE_MACHINE, truncate(cloud_refusal(tag)))
 
 
 def completion_body(request: CompletionRequest) -> dict[str, Any]:

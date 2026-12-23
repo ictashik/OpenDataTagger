@@ -129,6 +129,18 @@ def test_a_mode_beside_the_column_is_pointed_to_quality(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("machines", [{}, {"machines": "this_computer"}])
+def test_i4_a_cloud_model_is_refused_unless_the_operator_allows_it(
+    machines: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    value = plan(run={"models": ["big:cloud"], **machines})
+
+    monkeypatch.delenv("ODT_ALLOW_CLOUD_MODELS", raising=False)
+    assert pointers(value, tmp_path) == ["/run/models/0"]
+    monkeypatch.setenv("ODT_ALLOW_CLOUD_MODELS", "1")
+    assert pointers(value, tmp_path) == (["/run/models/0"] if machines else [])
+
+
 @pytest.mark.parametrize(
     ("modes", "at"),
     [

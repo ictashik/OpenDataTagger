@@ -213,3 +213,16 @@ async def test_finish_reason_length_is_passed_through(make_request: Any) -> None
     result = await provider.complete(make_request())
 
     assert result.finish_reason == "length"  # the engine/parser decides what it means
+
+
+async def test_i4_a_cloud_tag_is_not_sent(
+    make_request: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ODT_ALLOW_CLOUD_MODELS", raising=False)
+    server = FakeServer(mode="ollama")
+
+    with pytest.raises(ProviderError, match="Ollama's cloud") as refused:
+        await _provider(server).complete(make_request(model="big:120b-cloud"))
+
+    assert refused.value.outcome is Outcome.NO_ELIGIBLE_MACHINE
+    assert server.requests == []
