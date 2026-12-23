@@ -336,19 +336,21 @@ def preview_run(
     dataset_id: str | None = None,
     start_after: str | None = None,
     image_models: Mapping[str, str] | None = None,
+    with_dependencies: bool = False,
 ) -> RunPreview:
     """Check a run request and state what it would do. Writes nothing.
 
     ``machine_ids`` only narrows: it can never add a machine the project does
     not allow or a person has not trusted (I4).
 
-    ``column_ids`` chooses the columns, None all of them. Those a chosen one
-    depends on are added, and named in ``added`` (§6).
+    The last five narrow or pin what is run (an arena's contender, §21): the
+    row indexes instead of every row, some of the columns, a version of a
+    column other than its latest, a dataset other than the newest, and the
+    model an image column makes its pictures with instead of its own.
 
-    The other four narrow or pin what is run (an arena's contender, §21): the
-    row indexes instead of every row, a version of a column other than its
-    latest, a dataset other than the newest, and the model an image column
-    makes its pictures with instead of its own.
+    The columns a chosen one depends on are the caller's to name, unless
+    ``with_dependencies``: then, as for a person's choice (§6), they are added
+    and named in ``added``.
 
     ``start_after`` (§24, ISO-8601 with an offset) holds the run back until
     then. A run that is to wait is described as it will be when it starts.
@@ -394,6 +396,7 @@ def preview_run(
         column_ids,
         project.context_columns,
         dataset.columns,
+        with_dependencies,
     )
     specs = [spec for _, _, spec in chosen]
     if not specs:
@@ -695,6 +698,7 @@ def create_run(
     seeds_from: str | None = None,
     start_after: str | None = None,
     image_models: Mapping[str, str] | None = None,
+    with_dependencies: bool = False,
 ) -> CreatedRun:
     """Freeze the configuration (I2), materialise the cells and start the run.
 
@@ -731,6 +735,7 @@ def create_run(
             dataset_id=dataset_id,
             start_after=start_after,
             image_models=image_models,
+            with_dependencies=with_dependencies,
         )
         project = projects.get(conn, project_id)
         assert project is not None  # preview_run checked, in this transaction
@@ -745,6 +750,7 @@ def create_run(
             column_ids,
             project.context_columns,
             dataset.columns,
+            with_dependencies,
         )
         chosen = tuple(found)
         snapshot = RunSnapshot(
@@ -824,9 +830,11 @@ def _run_columns(
     column_ids: Collection[str] | None,
     context_columns: tuple[str, ...] | None,
     input_columns: Sequence[str],
+    with_dependencies: bool,
 ) -> tuple[list[tuple[str, str, ColumnSpec]], tuple[AddedColumn, ...]]:
-    """The columns a run freezes: all of ``every``, or those of ``column_ids``
-    and the columns they depend on (§6); and which of them were added."""
+    """The columns a run freezes, by position: all of ``every``, or those of
+    ``column_ids`` and, ``with_dependencies``, the ones they depend on (§6);
+    and which of them were added."""
     if column_ids is None:
         return every, ()
     if not column_ids:
@@ -836,6 +844,8 @@ def _run_columns(
     if unknown:
         raise NotFoundError(f"the project has no column with id {sorted(unknown)[0]}")
     wanted = {position[column_id] for column_id in column_ids}
+    if not with_dependencies:
+        return [every[place] for place in sorted(wanted)], ()
     specs = [spec for _, _, spec in every]
     taken = columns_needed(specs, context_columns, input_columns, wanted)
     added = tuple(
