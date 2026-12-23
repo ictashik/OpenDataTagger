@@ -47,7 +47,14 @@ from odt.domain import (
     render_prompt,
     resolve_context,
 )
-from odt.domain.extra import MAX_SEED, ExtraError, ImageSettings, image_of, is_image
+from odt.domain.extra import (
+    MAX_SEED,
+    ExtraError,
+    ImageSettings,
+    image_inputs_of,
+    image_of,
+    is_image,
+)
 from odt.domain.quality import (
     Quality,
     QualityError,
@@ -73,9 +80,16 @@ IMAGE = "image"
 HOST_KINDS = {CHAT: ("ollama", "router"), IMAGE: ("sd",)}
 
 
-def kind_of(spec: ColumnSpec) -> str:
-    """The kind of a column's first call."""
-    return IMAGE if is_image(spec) else CHAT
+def kinds_of(spec: ColumnSpec) -> tuple[str, ...]:
+    """The kinds of call a column's cells take, the first call's first. A
+    checked image column (§22) takes both."""
+    if not is_image(spec):
+        return (CHAT,)
+    try:
+        image = image_of(spec)
+    except ExtraError:  # refused when a run starts
+        return (IMAGE,)
+    return (IMAGE, CHAT) if image is not None and image.check is not None else (IMAGE,)
 
 
 _FINISHED = ("finished", "finished_with_errors")
@@ -337,18 +351,23 @@ def preview_run(
         if image is not None and not image.model:
             raise InvalidRequestError(f"column {spec.name!r}: choose an image model")
     _refuse_unmakeable(specs, images)
+    _refuse_missing_images(specs, images, dataset.columns)
     tags = tuple(dict.fromkeys(tag.strip() for tag in models if tag.strip()))
     if not tags and any(image is None for image in images):
         raise InvalidRequestError("name at least one model")
-    for mode in modes:  # I4: the run's tags, and those its quality settings name
-        for _role, wanted in calls_of(mode, tags):
-            refused = set(wanted) - set(permitted_models(wanted))
-            if refused:
-                raise InvalidRequestError(cloud_refusal(min(refused)))
+    checkers = tuple(
+        tag for image in images if image is not None and image.check for tag in image.check.models
+    )
+    # I4: the run's tags, those its quality settings name and those that check images
+    for wanted in (*(wanted for mode in modes for _role, wanted in calls_of(mode, tags)), checkers):
+        refused = set(wanted) - set(permitted_models(wanted))
+        if refused:
+            raise InvalidRequestError(cloud_refusal(min(refused)))
     #: What each kind of call needs a machine to serve.
     wanted_models: dict[str, tuple[str, ...]] = {}
-    if any(image is None for image in images):
-        wanted_models[CHAT] = tags
+    if any(image is None for image in images) or checkers:
+        chat = tags if any(image is None for image in images) else ()
+        wanted_models[CHAT] = tuple(dict.fromkeys((*chat, *checkers)))
     if any(image is not None for image in images):
         wanted_models[IMAGE] = tuple(dict.fromkeys(i.model for i in images if i is not None))
 
@@ -410,7 +429,7 @@ def preview_run(
                 tuple(
                     choice.label
                     for machine, host in known
-                    if host.kind in HOST_KINDS[kind_of(spec)]
+                    if host.kind in HOST_KINDS[kind]
                     and (
                         choice := assess_machine(
                             machine,
@@ -423,9 +442,21 @@ def preview_run(
                 ),
             )
             for spec, mode, image in zip(specs, modes, images, strict=True)
-            for role, wanted in calls_of(mode, tags if image is None else (image.model,))
+            for role, wanted, kind in _calls(mode, image, tags)
         ),
     )
+
+
+def _calls(
+    mode: Quality | None, image: ImageSettings | None, tags: tuple[str, ...]
+) -> list[tuple[str, tuple[str, ...], str]]:
+    """``(role, models, kind)`` of every different call a column may make."""
+    if image is None:
+        return [(role, wanted, CHAT) for role, wanted in calls_of(mode, tags)]
+    found: list[tuple[str, tuple[str, ...], str]] = [("answer", (image.model,), IMAGE)]
+    if image.check is not None:
+        found.append(("verdict", image.check.models, CHAT))
+    return found
 
 
 def _refuse_unmakeable(specs: Sequence[ColumnSpec], images: Sequence[ImageSettings | None]) -> None:
@@ -435,15 +466,33 @@ def _refuse_unmakeable(specs: Sequence[ColumnSpec], images: Sequence[ImageSettin
     from odt.engine.steps import extension_steps  # steps imports this module
 
     for spec, image in zip(specs, images, strict=True):
-        if image is None:
-            continue
-        if extension_steps(spec) is None:
+        if image is not None and extension_steps(spec) is None:
             reason = "this version cannot generate images yet"
-        elif image.check is not None:
-            reason = "this version cannot check images yet"
-        else:
-            continue
-        raise InvalidRequestError(f"column {spec.name!r}: {reason}")
+            raise InvalidRequestError(f"column {spec.name!r}: {reason}")
+
+
+def _refuse_missing_images(
+    specs: Sequence[ColumnSpec],
+    images: Sequence[ImageSettings | None],
+    data_columns: Sequence[str],
+) -> None:
+    """``extra["images"]`` (§22) names earlier image columns, or columns of the
+    data."""
+    earlier: dict[str, bool] = {}  # output column -> whether it makes images
+    for spec, image in zip(specs, images, strict=True):
+        try:
+            names = image_inputs_of(spec)
+        except ExtraError as error:
+            raise InvalidRequestError(f"column {spec.name!r}: {error}") from error
+        if names and image is not None:
+            raise InvalidRequestError(f"column {spec.name!r}: an image column sends no images")
+        for name in names:
+            if not earlier.get(name, name in data_columns):
+                raise InvalidRequestError(
+                    f"column {spec.name!r}: images names {name!r}, which is neither an earlier"
+                    " image column nor a column of the data"
+                )
+        earlier[spec.name] = image is not None
 
 
 def _frozen_machines(
@@ -471,7 +520,7 @@ def _frozen_machines(
         ).allowed
     ]
     served = {host.kind for _, host in allowed}
-    if not all(served.intersection(HOST_KINDS[kind_of(spec)]) for spec in specs):
+    if not all(served.intersection(HOST_KINDS[kind]) for spec in specs for kind in kinds_of(spec)):
         return ()
     return tuple(machine.id for machine, _ in allowed)
 
@@ -679,7 +728,7 @@ def _start(conn: sqlite3.Connection, run_id: str) -> runs.Run:
         status, reason = "running", None
         if not run.snapshot.machine_ids:
             project = projects.get(conn, run.project_id)
-            kinds = dict.fromkeys(kind_of(spec) for _, _, spec in run.snapshot.columns)
+            kinds = dict.fromkeys(k for _, _, spec in run.snapshot.columns for k in kinds_of(spec))
             choices = [
                 assess_machine(
                     machine,
@@ -1096,7 +1145,7 @@ def run_summary(conn: sqlite3.Connection, run_id: str) -> RunSummary:
     # carry none: a backend that just answered counts as working then.
     unattributed = activity[None].in_flight if None in activity else 0
     machines: list[MachineSummary] = []
-    kinds = {kind_of(spec) for _, _, spec in run.snapshot.columns}
+    kinds = {kind for _, _, spec in run.snapshot.columns for kind in kinds_of(spec)}
     for machine, host in _fleet(conn):
         if not any(host.kind in HOST_KINDS[kind] for kind in kinds):
             continue  # an image server has no part in a run of text, nor the reverse
