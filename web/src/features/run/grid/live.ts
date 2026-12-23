@@ -4,9 +4,9 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { api, unwrap } from "@/api/client";
+import { api, unwrap, type components } from "@/api/client";
 import { useEventStream, type StreamStatus } from "@/api/sse";
-import { blockOf, CellStore, type CellView } from "./cellStore";
+import { CellStore } from "./cellStore";
 import { fetchCells, fetchRowIndex, fetchRun, rowsKey, runKey, type RunSummary } from "./queries";
 
 export type RunAction = "pause" | "resume" | "stop" | "retry-failed";
@@ -33,21 +33,7 @@ export function availableActions(run: RunSummary): RunAction[] {
   return run.status !== "draft" && run.counts.failed > 0 ? [...actions, "retry-failed"] : actions;
 }
 
-type RunEvents = { summary: RunSummary; cells: { cells: CellView[] } };
-
-/**
- * The row near where work is happening. Its cells carry about the newest `seq`
- * of the run, so the stream starting there replays little. (The API does not
- * say what the newest `seq` is.)
- */
-export function frontierRow(run: RunSummary, rows: readonly number[]): number {
-  const { total, done, skipped, failed, leased, cancelled } = run.counts;
-  // Stopping stamps every cancelled cell, the last row last.
-  if (cancelled > 0 || total === 0) return rows[rows.length - 1] ?? 0;
-  const perRow = total / rows.length;
-  const reached = Math.floor((done + skipped + failed + leased) / perRow);
-  return rows[Math.min(rows.length - 1, Math.max(0, reached - 1))] ?? 0;
-}
+type RunEvents = { summary: RunSummary; cells: components["schemas"]["CellsEvent"] };
 
 export function useRowIndex(runId: string, filter: Parameters<typeof rowsKey>[1]) {
   return useQuery({
@@ -72,24 +58,11 @@ export function useRunLive(runId: string) {
     // Once the stream is open it sends the summary every second.
     refetchInterval: since === null ? 2_000 : false,
   });
-  const index = useRowIndex(runId, "all");
-  const version = useSyncExternalStore(store.subscribe, store.getVersion);
+  useSyncExternalStore(store.subscribe, store.getVersion);
 
-  // The stream starts after the first load, from the newest change that load saw.
-  useEffect(() => {
-    if (since !== null || !summary.data || !index.data) return;
-    let cancelled = false;
-    const rows = index.data;
-    const block = blockOf(frontierRow(summary.data, rows));
-    const loaded = rows.length === 0 ? Promise.resolve() : store.load(block);
-    void loaded.then(() => {
-      if (cancelled) return;
-      if (rows.length === 0 || store.isReady(block)) setSince(store.maxSeq());
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [since, summary.data, index.data, store, version]);
+  // The stream starts at the newest change the first summary knew of. Cells are
+  // loaded only after that, so every later change reaches the screen.
+  if (since === null && summary.data) setSince(summary.data.last_seq);
 
   const stream: StreamStatus = useEventStream<RunEvents>(
     since === null ? null : `/api/runs/${encodeURIComponent(runId)}/events`,

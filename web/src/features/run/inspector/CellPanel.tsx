@@ -13,7 +13,7 @@ import { cn } from "@/lib/cn";
 import { formatCount } from "@/lib/format";
 import { describeCell, shownValue } from "../grid/cellDisplay";
 import type { CellView } from "../grid/cellStore";
-import type { ColumnOut } from "../grid/queries";
+import type { ColumnSpec } from "../grid/queries";
 import { editorFor } from "./editor";
 import { cellKey, type CellController } from "./useCellActions";
 import { ValueEditor } from "./ValueEditor";
@@ -51,7 +51,7 @@ export function CellPanel({
 }: {
   cell: CellView;
   columnName: string;
-  spec: ColumnOut["spec"] | undefined;
+  spec: ColumnSpec | undefined;
   actions: CellController;
   /** The detail is newer than what the screen holds. */
   onFresh: (cell: CellView) => void;

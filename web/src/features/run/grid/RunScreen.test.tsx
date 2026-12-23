@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderApp } from "@/test/renderApp";
 import { cell, fakeRun, type FakeRunOptions } from "../test/fakeRun";
-import { frontierRow } from "./live";
 
 const slow = { timeout: 5000 };
 
@@ -43,14 +42,24 @@ describe("run grid", () => {
     expect(within(header()).getByRole("link", { name: "1 failed" })).toBeInTheDocument();
   });
 
-  it("starts the stream from the newest change loaded and applies events", async () => {
+  it("test_i2_shows_the_data_and_columns_the_run_started_with", async () => {
+    const { grid, server } = await open({ projectChanged: true });
+    expect(await within(grid).findByRole("columnheader", { name: /is_fruit\s*·\s*yes\/no/ })).toBeVisible();
+    expect(within(grid).getByRole("columnheader", { name: "name" })).toBeVisible();
+    expect(within(grid).getByText("item 1")).toBeVisible();
+    expect(grid).not.toHaveTextContent(/renamed_since|newer upload/);
+    expect(server.sent.map((s) => s.path)).not.toContain("/api/projects/p1/rows");
+  });
+
+  it("starts the stream from the run's newest change and applies events", async () => {
     const cells = [cell(0, 0, { seq: 41, status: "leased", value: null, effective_value: null }), cell(0, 1, { seq: 40 })];
-    const { server, grid } = await open({ rows: 1, cells });
-    await waitFor(() => expect(server.stream()?.url).toBe("/api/runs/r1/events?since=41"));
+    // A change in a block that is not on screen: only the summary knows of it.
+    const { server, grid } = await open({ rows: 1, cells, lastSeq: 57 });
+    await waitFor(() => expect(server.stream()?.url).toBe("/api/runs/r1/events?since=57"));
     expect(within(grid).getByRole("gridcell", { name: "tagging box-a" })).toBeVisible();
 
     act(() => {
-      server.stream().emit("cells", { seq: 42, cells: [cell(0, 0, { seq: 42, value: "no", effective_value: "no" })] });
+      server.stream().emit("cells", { seq: 58, cells: [cell(0, 0, { seq: 58, value: "no", effective_value: "no" })] });
     });
     expect(within(grid).getByRole("gridcell", { name: "no box-a" })).toBeVisible();
   });
@@ -61,6 +70,13 @@ describe("run grid", () => {
     expect(await within(header()).findByRole("button", { name: "Resume" })).toBeInTheDocument();
     expect(server.posts().map((p) => p.path)).toEqual(["/api/runs/r1/pause"]);
     expect(header()).toHaveTextContent("paused");
+  });
+
+  it("lets the run controls wrap, so none is cut off out of reach", async () => {
+    await open();
+    const stop = within(header()).getByRole("button", { name: "Stop" });
+    expect(stop.closest(".overflow-x-auto, .overflow-hidden")).toBeNull();
+    expect(stop.closest(".flex-wrap")).not.toBeNull();
   });
 
   it("asks before stopping", async () => {
@@ -125,20 +141,13 @@ describe("run grid", () => {
   it("offers the exports as downloads", async () => {
     const { user } = await open();
     await user.click(within(header()).getByRole("button", { name: "Export" }));
+    // What the server adds, and no more (DESIGN §12).
+    expect(
+      screen.getByRole("checkbox", { name: "Include the machine and model of each answer" }),
+    ).not.toBeChecked();
     expect(screen.getByRole("link", { name: "CSV" })).toHaveAttribute(
       "href",
       "/api/runs/r1/export?format=csv&provenance=0",
     );
-  });
-});
-
-describe("frontierRow", () => {
-  const counts = { total: 20, pending: 14, leased: 2, done: 4, skipped: 0, failed: 0, blocked: 0, cancelled: 0 };
-  const rows = Array.from({ length: 10 }, (_, i) => i * 10);
-  it("is near the row being worked on", () => {
-    expect(frontierRow({ counts } as never, rows)).toBe(20);
-  });
-  it("is the last row once a run was stopped", () => {
-    expect(frontierRow({ counts: { ...counts, cancelled: 3 } } as never, rows)).toBe(90);
   });
 });

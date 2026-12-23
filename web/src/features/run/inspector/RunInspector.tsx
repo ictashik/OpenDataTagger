@@ -8,7 +8,7 @@ import { InspectorPanels } from "@/shell/InspectorPanels";
 import { useRunView } from "../context";
 import { BLOCK_ROWS, blockOf, type CellView } from "../grid/cellStore";
 import { isOnControl, isShortcut } from "../grid/keyGuard";
-import { columnsQuery, inputRowsQuery, runKey } from "../grid/queries";
+import { runColumnsQuery, runDataQuery, runKey } from "../grid/queries";
 import { CellPanel } from "./CellPanel";
 import { useCellActions } from "./useCellActions";
 import { useCellKeys } from "./useCellKeys";
@@ -23,16 +23,16 @@ export function RunInspector() {
     { keys: "R", label: "re-run" },
   ]);
   const { runId, selected, live } = useRunView();
-  const { store, summary } = live;
+  const { store } = live;
   const queryClient = useQueryClient();
   const cell = selected ? store.cell(selected.rowIdx, selected.columnId) : undefined;
 
-  const columns = useQuery(columnsQuery(summary?.project_id));
-  const column = columns.data?.find((c) => c.id === selected?.columnId);
-  const columnName = column?.name ?? "removed column";
+  const columns = useQuery(runColumnsQuery(runId));
+  const spec = columns.data?.outputs.find((c) => c.id === selected?.columnId)?.spec;
+  const columnName = spec?.name ?? "…";
   const inputs = useQuery({
-    ...inputRowsQuery(summary?.project_id, blockOf(selected?.rowIdx ?? 0), BLOCK_ROWS),
-    enabled: selected !== null && summary !== undefined,
+    ...runDataQuery(runId, blockOf(selected?.rowIdx ?? 0), BLOCK_ROWS),
+    enabled: selected !== null,
   });
   const record = inputs.data?.rows.find((row) => row.idx === selected?.rowIdx)?.data;
 
@@ -94,7 +94,7 @@ export function RunInspector() {
             key={cell.id}
             cell={cell}
             columnName={columnName}
-            spec={column?.spec}
+            spec={spec}
             actions={actions}
             onFresh={apply}
           />

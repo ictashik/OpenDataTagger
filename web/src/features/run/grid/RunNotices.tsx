@@ -9,14 +9,12 @@ export function RunNotices({
   actionError,
   loadError,
   onRetry,
-  dataReplaced,
 }: {
   waiting: string | null;
   stream: StreamStatus | null;
   actionError: unknown;
   loadError: unknown;
   onRetry: () => void;
-  dataReplaced: boolean;
 }) {
   return (
     <div className="grid border-line empty:hidden">
@@ -28,11 +26,6 @@ export function RunNotices({
       {stream === "retrying" && (
         <p role="status" className="border-b border-line px-3 py-1 text-muted">
           Live updates were interrupted. Reconnecting…
-        </p>
-      )}
-      {dataReplaced && (
-        <p role="note" className="border-b border-line px-3 py-1 text-attention">
-          ! A new file was uploaded after this run started. The input columns show the new file.
         </p>
       )}
       {Boolean(actionError) && (
