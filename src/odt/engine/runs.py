@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sqlite3
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -27,7 +28,7 @@ from odt.contracts import (
     RunSnapshot,
     Think,
 )
-from odt.db import open_db, write
+from odt.db import open_db, repo_images, write
 from odt.db import repo_cells as cells
 from odt.db import repo_columns as columns
 from odt.db import repo_datasets as datasets
@@ -46,7 +47,7 @@ from odt.domain import (
     render_prompt,
     resolve_context,
 )
-from odt.domain.extra import ExtraError, ImageSettings, image_of, is_image
+from odt.domain.extra import MAX_SEED, ExtraError, ImageSettings, image_of, is_image
 from odt.domain.quality import (
     Quality,
     QualityError,
@@ -429,14 +430,20 @@ def preview_run(
 
 def _refuse_unmakeable(specs: Sequence[ColumnSpec], images: Sequence[ImageSettings | None]) -> None:
     """An image column needs steps that make images (the seam of §19). Without
-    them a run would send its prompt to a chat model and store the words."""
+    them a run would send its prompt to a chat model and store the words. What
+    those steps do not do is refused, not silently left out."""
     from odt.engine.steps import extension_steps  # steps imports this module
 
     for spec, image in zip(specs, images, strict=True):
-        if image is not None and extension_steps(spec) is None:
-            raise InvalidRequestError(
-                f"column {spec.name!r}: this version cannot generate images yet"
-            )
+        if image is None:
+            continue
+        if extension_steps(spec) is None:
+            reason = "this version cannot generate images yet"
+        elif image.check is not None:
+            reason = "this version cannot check images yet"
+        else:
+            continue
+        raise InvalidRequestError(f"column {spec.name!r}: {reason}")
 
 
 def _frozen_machines(
@@ -485,6 +492,7 @@ def create_run(
     dataset_id: str | None = None,
     arena_id: str | None = None,
     arena_label: str | None = None,
+    seeds_from: str | None = None,
 ) -> CreatedRun:
     """Freeze the configuration (I2), materialise the cells and start the run.
 
@@ -496,6 +504,9 @@ def create_run(
     the run, so it is never half made, and it is stored with ``sample_rows`` 0:
     there is nothing for :func:`resume_run` to complete. ``arena_id`` and
     ``arena_label`` mark an arena's contender (§21).
+
+    ``seeds_from`` is an earlier run of the project: an image cell asks for the
+    seed that run used for the same row and column (§22).
     """
     if not timeout_s > 0:
         raise InvalidRequestError("timeout_s must be more than 0")
@@ -516,6 +527,10 @@ def create_run(
         )
         project = projects.get(conn, project_id)
         assert project is not None  # preview_run checked, in this transaction
+        if seeds_from is not None:
+            source = runs.get_run(conn, seeds_from)
+            if source is None or source.project_id != project_id:
+                raise InvalidRequestError("seeds_from: the project has no run with that id")
         chosen = tuple(_columns(conn, project_id, column_ids, version_ids))
         snapshot = RunSnapshot(
             columns=chosen,
@@ -541,6 +556,9 @@ def create_run(
             arena_id=arena_id,
             arena_label=arena_label,
         )
+        if seeds_from is not None:
+            repo_images.set_seeds_from(conn, run.id, seeds_from)
+            run = replace(run, seeds_from=seeds_from)
         if rows is not None:
             _materialise(conn, run, while_status="draft", only=sorted(set(rows)))
     if rows is None:
@@ -640,6 +658,8 @@ def _materialise(
                 if (idx, column_id) not in existing
             ]
             cells.materialise(conn, run.id, missing)
+            if run.seeds_from is not None and missing:
+                repo_images.copy_seeds(conn, run.id, run.seeds_from, first, last)
             if not early or not missing:
                 continue
             ids = cells.cell_ids_in_rows(conn, run.id, first, last)
@@ -725,23 +745,46 @@ def retry_failed(conn: sqlite3.Connection, run_id: str) -> RunSummary:
         raise NotAllowedError(f"run {run.number} is still being created")
     with write(conn):
         if cells.has_status(conn, run_id, "failed"):
+            repo_images.reseed_failed(
+                conn, run_id, [cid for cid, _, spec in run.snapshot.columns if is_image(spec)]
+            )
             runs.retry_failed_run(conn, run_id)
     return run_summary(conn, run_id)
 
 
-def rerun_cell(conn: sqlite3.Connection, cell_id: int) -> cells.CellView:
-    """Ask a ``done``, ``failed`` or ``skipped`` cell again; its reviews go."""
+def rerun_cell(
+    conn: sqlite3.Connection, cell_id: int, *, same_seed: bool = False
+) -> cells.CellView:
+    """Ask a ``done``, ``failed`` or ``skipped`` cell again; its reviews go.
+
+    An image cell asks for a new seed, or with ``same_seed`` for that of the
+    image it holds (§22); its earlier images are kept.
+    """
     cell = _require_cell(conn, cell_id)
     run = _require_run(conn, cell.run_id)
     if run.status == "draft":
         raise NotAllowedError(f"run {run.number} is still being created")
     with write(conn):
+        pictured = is_image(_spec_of(run, cell.column_id))
+        seed: int | None = None
+        if pictured:  # read before the reviews, which may name the image, are gone
+            seed = (
+                repo_images.shown_seed(conn, cell_id)
+                if same_seed
+                else secrets.randbelow(MAX_SEED + 1)
+            )
         if cells.rerun_cell(conn, cell_id) is None:
             raise NotAllowedError(
                 f"only a done, failed or skipped cell can be run again; this one is {cell.status}"
             )
         votes.clear(conn, cell_id)  # a failed cell's too (§19: a re-run starts over)
+        if seed is not None:
+            repo_images.set_seed(conn, cell_id, seed)
     return _cell_view(conn, cell_id)
+
+
+def _spec_of(run: runs.Run, column_id: str) -> ColumnSpec:
+    return next(spec for cid, _, spec in run.snapshot.columns if cid == column_id)
 
 
 def review_cell(
@@ -752,6 +795,8 @@ def review_cell(
 
     An ``edit`` is checked against the column's type and can answer a ``failed``
     cell; on a finished run, cells it unblocks make the run ``running`` again.
+    In an image column it chooses one of the cell's images: its value is that
+    image's file (§22).
     """
     if action not in reviews.ACTIONS:
         raise InvalidRequestError(f"unknown review action {action!r}")
@@ -765,8 +810,16 @@ def review_cell(
         if action == "edit":
             if value is None:
                 raise InvalidRequestError("an edit needs a value")
-            spec = next(s for cid, _, s in run.snapshot.columns if cid == cell.column_id)
-            stored = canonical_value(spec, value)
+            spec = _spec_of(run, cell.column_id)
+            if is_image(spec):
+                held = repo_images.of_cells(conn, [cell_id]).get(cell_id, [])
+                if value not in {image.file for image in held}:
+                    raise InvalidRequestError(
+                        "choose one of this cell's images: the value is its file path"
+                    )
+                stored = value
+            else:
+                stored = canonical_value(spec, value)
         reviews.add_review(conn, cell_id, action, stored)
         if action == "edit":
             reopen_if_ready(conn, run.id)
@@ -879,9 +932,14 @@ def build_prompt(
 ) -> CellPrompt:
     """The messages and schema of the column at ``position`` for one row, from
     the frozen snapshot and the row's effective values so far. The last three
-    arguments add to them: see ``build_messages`` and ``build_schema``."""
+    arguments add to them: see ``build_messages`` and ``build_schema``.
+
+    An image column sends its rendered prompt alone, with no schema (§22)."""
     spec = snapshot.columns[position][2]
     record, context = record_and_context(snapshot, position, input_columns, row, outputs)
+    if is_image(spec):
+        prompt = render_prompt(spec.prompt, context)
+        return CellPrompt(messages=({"role": "user", "content": prompt},), schema={})
     condition_context: ConditionContext | None = None
     condition = spec.condition
     if condition is not None and condition.send_context:

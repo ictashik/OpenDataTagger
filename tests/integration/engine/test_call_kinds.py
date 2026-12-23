@@ -35,6 +35,7 @@ from odt.engine import (
     preview_run,
     run_summary,
     runs,
+    steps,
     stop_run,
 )
 
@@ -191,9 +192,14 @@ async def test_nothing_is_leased_before_a_run_starts(
 
 
 async def test_an_image_column_is_not_run_until_images_can_be_made(
-    conn: sqlite3.Connection, fleet: Fleet, servers: ImageServers
+    conn: sqlite3.Connection,
+    fleet: Fleet,
+    servers: ImageServers,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Without steps that make images, its prompt would go to a chat model."""
+    others = tuple(m for m in steps._extensions() if m.__name__ != "odt.engine.image_steps")
+    monkeypatch.setattr(steps, "_extensions", lambda: others)
     server = await fleet.add("local")
     servers.add("pictures")
     project = make_project(conn, [picture()], rows=1)

@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from odt.contracts import ColumnSpec, Condition
 from odt.db import repo_columns, repo_datasets, repo_projects
 from odt.db.connection import write
-from odt.domain.extra import is_image
+from odt.domain.extra import ExtraError, image_of, is_image
 from odt.ingest.csvio import decode_text, parse_delimited
 from odt.ingest.errors import IngestError
 from odt.ingest.tables import MAX_BYTES, read_table, store_table
@@ -145,6 +145,20 @@ def _image_column(spec: ColumnSpec, record: dict[str, str]) -> ColumnSpec:
     return replace(spec, explain=False, extra=extra)
 
 
+def _image_warning(spec: ColumnSpec) -> str | None:
+    """What has to be done before an image column that came over can run."""
+    try:
+        image = image_of(spec)
+    except ExtraError as error:
+        return f"output column {spec.name!r}: {error}"
+    if image is None or image.model:
+        return None
+    return (
+        f"output column {spec.name!r} names no image model (v1 used the image server's"
+        " default): choose one before running it"
+    )
+
+
 def _read_config(path: Path, max_bytes: int, warnings: list[str]) -> list[ColumnSpec]:
     columns, records = _read_records(path, max_bytes)
     if "OutputColumn" not in columns or "PromptTemplate" not in columns:
@@ -200,8 +214,7 @@ def _import_one(
 
     mode = "image" if record.get("mode", "").strip() == "image" else "text"
     specs = [_image_column(spec, record) if is_image(spec) else spec for spec in specs]
-    if mode == "image":
-        warnings.append("an image project: this version cannot generate images yet, do not run it")
+    warnings += [found for spec in specs if (found := _image_warning(spec)) is not None]
     for spec in specs:
         if spec.name in table.columns:
             warnings.append(
