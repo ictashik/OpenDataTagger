@@ -34,6 +34,7 @@ from odt.db import repo_fleet as fleet
 from odt.db import repo_projects as projects
 from odt.db import repo_reviews as reviews
 from odt.db import repo_runs as runs
+from odt.db import repo_votes as votes
 from odt.db._common import now
 from odt.domain import (
     ConditionContext,
@@ -229,18 +230,32 @@ def preview_run(
     sample_rows: int | None = None,
     priority: int = 0,
     machine_ids: Sequence[str] | None = None,
+    rows: Sequence[int] | None = None,
+    column_ids: Collection[str] | None = None,
+    version_ids: Mapping[str, str] | None = None,
+    dataset_id: str | None = None,
 ) -> RunPreview:
     """Check a run request and state what it would do. Writes nothing.
 
     ``machine_ids`` only narrows: it can never add a machine the project does
     not allow or a person has not trusted (I4).
+
+    The last four narrow or pin what is run (an arena's contender, §21): the
+    row indexes instead of every row, some of the columns, a version of a
+    column other than its latest, and a dataset other than the newest. The
+    columns a chosen one depends on are the caller's to name.
     """
     project = projects.get(conn, project_id)
     if project is None:
         raise NotFoundError(f"no project with id {project_id}")
     if project.mode != "text":
         raise InvalidRequestError("image projects cannot be run yet")
-    dataset = datasets.current_dataset(conn, project_id)
+    if dataset_id is None:
+        dataset = datasets.current_dataset(conn, project_id)
+    else:
+        dataset = datasets.get_dataset(conn, dataset_id)
+        if dataset is not None and dataset.project_id != project_id:
+            dataset = None
     if dataset is None:
         raise InvalidRequestError("the project has no data; add a data file first")
     if sample_rows is not None and sample_rows < 1:
@@ -248,9 +263,16 @@ def preview_run(
     row_count = datasets.count_rows(conn, dataset.id)
     if sample_rows is not None:
         row_count = min(row_count, sample_rows)
+    if rows is not None:
+        if sample_rows is not None:
+            raise InvalidRequestError("give rows or sample_rows, not both")
+        outside = [idx for idx in rows if not 0 <= idx < row_count]
+        if outside:
+            raise InvalidRequestError(f"the data has no row {outside[0]}")
+        row_count = len(set(rows))
     if row_count == 0:
         raise InvalidRequestError("the data has no rows")
-    specs = [spec for _, _, spec in _latest_columns(conn, project_id)]
+    specs = [spec for _, _, spec in _columns(conn, project_id, column_ids, version_ids)]
     if not specs:
         raise InvalidRequestError("the project has no output columns; add one first")
     for spec in specs:
@@ -308,12 +330,23 @@ def create_run(
     machine_ids: Sequence[str] | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
     max_tries: int = DEFAULT_MAX_TRIES,
+    rows: Sequence[int] | None = None,
+    column_ids: Collection[str] | None = None,
+    version_ids: Mapping[str, str] | None = None,
+    dataset_id: str | None = None,
+    arena_id: str | None = None,
+    arena_label: str | None = None,
 ) -> CreatedRun:
     """Freeze the configuration (I2), materialise the cells and start the run.
 
     The run is ``draft`` while its cells are written, in chunks, then
     ``running`` — or ``waiting`` when no trusted machine exists. A creation
     that was interrupted stays ``draft``; :func:`resume_run` completes it.
+
+    With ``rows``, the cells of exactly those rows are written together with
+    the run, so it is never half made, and it is stored with ``sample_rows`` 0:
+    there is nothing for :func:`resume_run` to complete. ``arena_id`` and
+    ``arena_label`` mark an arena's contender (§21).
     """
     if not timeout_s > 0:
         raise InvalidRequestError("timeout_s must be more than 0")
@@ -327,11 +360,15 @@ def create_run(
             sample_rows=sample_rows,
             priority=priority,
             machine_ids=machine_ids,
+            rows=rows,
+            column_ids=column_ids,
+            version_ids=version_ids,
+            dataset_id=dataset_id,
         )
         project = projects.get(conn, project_id)
         assert project is not None  # preview_run checked, in this transaction
         snapshot = RunSnapshot(
-            columns=tuple(_latest_columns(conn, project_id)),
+            columns=tuple(_columns(conn, project_id, column_ids, version_ids)),
             context_columns=project.context_columns,
             models=preview.models,
             machine_ids=tuple(c.machine_id for c in preview.machines if c.allowed),
@@ -345,9 +382,14 @@ def create_run(
             runs.next_run_number(conn, project_id),
             snapshot,
             priority=priority,
-            sample_rows=sample_rows,
+            sample_rows=sample_rows if rows is None else 0,
+            arena_id=arena_id,
+            arena_label=arena_label,
         )
-    _materialise(conn, run, while_status="draft")
+        if rows is not None:
+            _materialise(conn, run, while_status="draft", only=sorted(set(rows)))
+    if rows is None:
+        _materialise(conn, run, while_status="draft")
     started = _start(conn, run.id)
     return CreatedRun(run.id, run.number, started.status, preview)
 
@@ -362,7 +404,41 @@ def _latest_columns(conn: sqlite3.Connection, project_id: str) -> list[tuple[str
     return found
 
 
-def _materialise(conn: sqlite3.Connection, run: runs.Run, *, while_status: str) -> None:
+def _columns(
+    conn: sqlite3.Connection,
+    project_id: str,
+    column_ids: Collection[str] | None,
+    version_ids: Mapping[str, str] | None,
+) -> list[tuple[str, str, ColumnSpec]]:
+    """The columns a run freezes: :func:`_latest_columns`, or those of
+    ``column_ids``, each in the version ``version_ids`` names for it."""
+    latest = _latest_columns(conn, project_id)
+    known = {column_id for column_id, _, _ in latest}
+    wanted = known if column_ids is None else set(column_ids)
+    unknown = (wanted | set(version_ids or ())) - known
+    if unknown:
+        raise NotFoundError(f"the project has no column with id {sorted(unknown)[0]}")
+    found: list[tuple[str, str, ColumnSpec]] = []
+    for column_id, version_id, spec in latest:
+        if column_id not in wanted:
+            continue
+        pinned = (version_ids or {}).get(column_id)
+        if pinned is not None and pinned != version_id:
+            version = columns.get_version(conn, pinned)
+            if version is None or version.column_id != column_id:
+                raise NotFoundError(f"the column {spec.name!r} has no version with id {pinned}")
+            version_id, spec = version.id, version.spec
+        found.append((column_id, version_id, spec))
+    return found
+
+
+def _materialise(
+    conn: sqlite3.Connection,
+    run: runs.Run,
+    *,
+    while_status: str,
+    only: Sequence[int] | None = None,
+) -> None:
     """Write the run's missing cells, chunk by chunk, while it has that status.
 
     Writing only what is missing makes it safe to run twice, so an interrupted
@@ -372,6 +448,8 @@ def _materialise(conn: sqlite3.Connection, run: runs.Run, *, while_status: str) 
     total = datasets.count_rows(conn, run.dataset_id)
     if run.sample_rows is not None:
         total = min(total, run.sample_rows)
+    if only is not None:
+        total = len(only)
     spec_columns = run.snapshot.columns
     if sum(cells.status_counts(conn, run.id).values()) >= total * len(spec_columns):
         return
@@ -383,9 +461,15 @@ def _materialise(conn: sqlite3.Connection, run: runs.Run, *, while_status: str) 
     ]
     step = max(1, CHUNK_CELLS // len(spec_columns))
     for start in range(0, total, step):
-        batch = datasets.get_rows(
-            conn, run.dataset_id, offset=start, limit=min(step, total - start)
-        )
+        if only is None:
+            batch = datasets.get_rows(
+                conn, run.dataset_id, offset=start, limit=min(step, total - start)
+            )
+        else:
+            batch = [
+                datasets.get_rows(conn, run.dataset_id, offset=idx, limit=1)[0]
+                for idx in only[start : start + step]
+            ]
         if not batch:
             return
         with write(conn):
@@ -494,10 +578,12 @@ def rerun_cell(conn: sqlite3.Connection, cell_id: int) -> cells.CellView:
     run = _require_run(conn, cell.run_id)
     if run.status == "draft":
         raise NotAllowedError(f"run {run.number} is still being created")
-    if cells.rerun_cell(conn, cell_id) is None:
-        raise NotAllowedError(
-            f"only a done, failed or skipped cell can be run again; this one is {cell.status}"
-        )
+    with write(conn):
+        if cells.rerun_cell(conn, cell_id) is None:
+            raise NotAllowedError(
+                f"only a done, failed or skipped cell can be run again; this one is {cell.status}"
+            )
+        votes.clear(conn, cell_id)  # a failed cell's too (§19: a re-run starts over)
     return _cell_view(conn, cell_id)
 
 
@@ -629,9 +715,14 @@ def build_prompt(
     input_columns: Sequence[str],
     row: Mapping[str, str],
     outputs: Mapping[str, cells.RowCell],
+    *,
+    before_task: Sequence[str] = (),
+    after_task: Sequence[str] = (),
+    extra: Mapping[str, Any] | None = None,
 ) -> CellPrompt:
     """The messages and schema of the column at ``position`` for one row, from
-    the frozen snapshot and the row's effective values so far."""
+    the frozen snapshot and the row's effective values so far. The last three
+    arguments add to them: see ``build_messages`` and ``build_schema``."""
     spec = snapshot.columns[position][2]
     record, context = _record_and_context(snapshot, position, input_columns, row, outputs)
     condition_context: ConditionContext | None = None
@@ -653,8 +744,15 @@ def build_prompt(
                 explanation="" if cell.review == "edit" else cell.explanation or "",
             )
     return CellPrompt(
-        messages=build_messages(spec, record, context, condition_context),
-        schema=build_schema(spec),
+        messages=build_messages(
+            spec,
+            record,
+            context,
+            condition_context,
+            before_task=before_task,
+            after_task=after_task,
+        ),
+        schema=build_schema(spec, extra),
     )
 
 

@@ -3,7 +3,7 @@
 # Every uv invocation passes --locked: a stale uv.lock fails the target instead
 # of being silently rewritten, so a lock change is always a deliberate commit.
 
-.PHONY: setup fmt lint type test repo check api-types web-build web-check dist dist-check
+.PHONY: setup fmt lint type test e2e repo check api-types web-build web-check dist dist-check
 
 # Written by npm ci, so its age says whether node_modules matches the lock file.
 WEB_MODULES := web/node_modules/.package-lock.json
@@ -25,8 +25,11 @@ lint:  ## report lint problems (ruff)
 type:  ## type-check (mypy, strict on src/odt)
 	uv run --locked mypy src/odt
 
-test:  ## run the test suite (pytest)
-	uv run --locked pytest
+test:  ## run the unit and integration tests (pytest)
+	uv run --locked pytest --ignore=tests/e2e
+
+e2e:  ## run the end-to-end tests: real processes, about a minute
+	uv run --locked pytest tests/e2e
 
 repo:  ## repository hygiene check, invariant I7
 	uv run --locked python scripts/check_repo.py
@@ -52,4 +55,4 @@ dist: web-build  ## build the wheel, web app included, into dist/
 dist-check: dist  ## install that wheel in an empty environment and reach the login page
 	uv run --locked python scripts/check_wheel.py dist
 
-check: lint type test repo web-check  ## everything CI runs on a pull request to v2
+check: lint type test e2e repo web-check  ## everything CI runs on a pull request to v2

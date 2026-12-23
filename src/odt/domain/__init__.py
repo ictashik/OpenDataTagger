@@ -8,7 +8,7 @@ which section of the design fixes it.
 from odt.domain.conditions import evaluate_condition
 from odt.domain.context import column_dependencies, resolve_context
 from odt.domain.messages import SYSTEM_TEXT, ConditionContext, build_messages
-from odt.domain.parsing import ParsedAnswer, parse_completion
+from odt.domain.parsing import ParsedAnswer, parse_completion, parse_reply
 from odt.domain.schema import answer_schema, build_schema
 from odt.domain.templates import render_prompt
 from odt.domain.values import effective_value
@@ -24,6 +24,7 @@ __all__ = [
     "effective_value",
     "evaluate_condition",
     "parse_completion",
+    "parse_reply",
     "render_prompt",
     "resolve_context",
 ]
