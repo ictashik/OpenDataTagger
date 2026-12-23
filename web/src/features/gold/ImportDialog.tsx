@@ -15,6 +15,13 @@ import { goldKeys, type Changes, type Column } from "./data";
 const LISTED = 5;
 
 function Result({ changes }: { changes: Changes }) {
+  if (changes.stored + changes.skipped + changes.kept_human + changes.rejected_count === 0) {
+    return (
+      <p role="status" className="text-attention">
+        Nothing to take: no answer there has been accepted or edited.
+      </p>
+    );
+  }
   const parts = [
     `${formatCount(changes.stored)} labels stored`,
     changes.skipped > 0 && `${formatCount(changes.skipped)} rows left out`,

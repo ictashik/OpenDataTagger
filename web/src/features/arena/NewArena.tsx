@@ -85,6 +85,8 @@ export function NewArena({
   return (
     <form
       onSubmit={submit}
+      // Checked here: a count over the limit in the unchosen option must not block the button.
+      noValidate
       aria-label="New comparison"
       className="grid max-w-3xl gap-3 rounded-lg border border-line bg-panel p-3"
     >
