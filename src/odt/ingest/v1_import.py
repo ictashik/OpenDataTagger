@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from odt.contracts import ColumnSpec, Condition
 from odt.db import repo_columns, repo_datasets, repo_projects
 from odt.db.connection import write
-from odt.domain.extra import ExtraError, image_of, is_image
+from odt.domain.extra import ExtraError, image_of, is_image, without_token
 from odt.ingest.csvio import decode_text, parse_delimited
 from odt.ingest.errors import IngestError
 from odt.ingest.tables import MAX_BYTES, read_table, store_table
@@ -134,7 +134,12 @@ def _column_spec(record: dict[str, str]) -> ColumnSpec:
         prompt=field("PromptTemplate"),
         context=context,
         condition=condition,
-        extra={name: field(name) for name in _EXTRA_FIELDS if field(name)},
+        extra={
+            # v1 kept a model hub token among the image settings; it stays behind (§22).
+            name: without_token(field(name)) if name == "ImageParams" else field(name)
+            for name in _EXTRA_FIELDS
+            if field(name)
+        },
     )
 
 
