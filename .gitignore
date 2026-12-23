@@ -26,3 +26,8 @@ fleet_client/
 .ruff_cache/
 dist/
 *.egg-info/
+
+# v1 runtime data: never tracked
+AthensMT/db.sqlite3
+AthensMT/projects.csv
+AthensMT/stats.csv
