@@ -9,6 +9,7 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 
 from odt.contracts import AnswerType, ColumnSpec
+from odt.domain.extra import holds_token
 from odt.domain.quality import QualityError, quality_of
 
 
@@ -42,6 +43,10 @@ def check_spec(spec: ColumnSpec) -> None:
         quality_of(spec)
     except QualityError as error:
         raise _invalid(str(error)) from error
+    if holds_token(spec):
+        raise _invalid(
+            "a model hub token is not kept in a column: give it to the image server instead"
+        )
 
 
 def check_name(name: str, others: Sequence[str], input_columns: Sequence[str]) -> None:

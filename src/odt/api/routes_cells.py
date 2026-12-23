@@ -9,8 +9,8 @@ from fastapi import APIRouter, HTTPException
 
 from odt.api import models
 from odt.api.deps import State
-from odt.db import repo_attempts, repo_cells, repo_votes
-from odt.engine import cell_prompt
+from odt.db import repo_attempts, repo_cells, repo_votes, write
+from odt.engine import RunError, cell_prompt
 from odt.engine import rerun_cell as run_again
 from odt.engine import review_cell as review
 
@@ -56,12 +56,29 @@ def get_cell(cell_id: int, state: State) -> models.CellDetail:
     )
 
 
+@router.post("/cells/rerun")
+def rerun_cells(body: models.CellsRerunIn, state: State) -> models.CellsRerunOut:
+    """Ask several cells again, in one write. A cell that cannot be is named
+    with the reason; the others still are."""
+    rerun: list[int] = []
+    refused: list[models.CellRefused] = []
+    with state.db() as conn, write(conn):
+        for cell_id in dict.fromkeys(body.cell_ids):
+            try:  # a refusal is raised before anything of that cell is written
+                run_again(conn, cell_id, same_seed=body.same_seed)
+                rerun.append(cell_id)
+            except RunError as error:
+                refused.append(models.CellRefused(cell_id=cell_id, detail=str(error)))
+    return models.CellsRerunOut(rerun=rerun, refused=refused)
+
+
 @router.post("/cells/{cell_id}/rerun")
-def rerun_cell(cell_id: int, state: State) -> models.CellView:
+def rerun_cell(cell_id: int, state: State, body: models.RerunIn | None = None) -> models.CellView:
     """Ask a done, failed or skipped cell again. Its reviews are removed."""
     with state.db() as conn:
         _view_or_404(conn, cell_id)
-        return _cell_view(run_again(conn, cell_id))
+        same_seed = body.same_seed if body else False
+        return _cell_view(run_again(conn, cell_id, same_seed=same_seed))
 
 
 @router.post("/cells/{cell_id}/review")
