@@ -3,6 +3,8 @@ import { InlineError } from "@/components/states";
 import { DataTable } from "@/components/table";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { useSchedule } from "@/features/schedule/data";
+import { MachineHours } from "@/features/schedule/MachineHours";
 import { formatCount } from "@/lib/format";
 import {
   commonVersion,
@@ -31,6 +33,8 @@ export function MachineTable({ hosts }: { hosts: Host[] }) {
   );
   const usual = commonVersion(rows.map((row) => row.machine));
   const usage = useUsage();
+  const schedule = useSchedule();
+  const hours = new Map(schedule.data?.machines.map((found) => [found.machine_id, found]));
   const used = new Map(usage.data?.map((found) => [found.machine_id, found]));
   /** A dash until counted: nothing done and not yet known are not the same. */
   const counted = (id: string, key: "cells" | "prompt_tokens" | "completion_tokens") =>
@@ -45,6 +49,7 @@ export function MachineTable({ hosts }: { hosts: Host[] }) {
     <>
       <InlineError error={change.error} />
       <InlineError error={usage.error} />
+      <InlineError error={schedule.error} />
       {usual && (
         <p className="text-attention">
           Machines run different versions; most run {usual}. Answers can differ between versions.
@@ -144,6 +149,13 @@ export function MachineTable({ hosts }: { hosts: Host[] }) {
                   {row.machine.drained ? "Resume" : "Drain"}
                 </Button>
               </span>
+            ),
+          },
+          {
+            id: "hours",
+            header: "Hours",
+            cell: ({ machine, label }) => (
+              <MachineHours label={label} found={hours.get(machine.id)} now={schedule.data?.now} />
             ),
           },
         ]}

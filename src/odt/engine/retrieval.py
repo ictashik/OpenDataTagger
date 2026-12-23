@@ -29,6 +29,7 @@ from array import array
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Protocol, TypeVar
@@ -49,6 +50,7 @@ from odt.domain.chunking import (
 from odt.domain.extra import ExtraError, Retrieval
 from odt.engine.runs import (
     CHAT,
+    Clock,
     MachineChoice,
     assess_machine,
     csv_files_with,
@@ -103,9 +105,10 @@ def embedders(
     *,
     project_machines: Collection[str] | None,
     run_machines: Collection[str] | None = None,
+    moment: datetime | None = None,
 ) -> tuple[list[Embedder], list[MachineChoice]]:
     """The machines that would take an embedding call now (I4), and what was
-    found of every ``ollama`` machine."""
+    found of every ``ollama`` machine. ``moment``: as for ``assess_machine``."""
     choices: list[MachineChoice] = []
     usable: list[Embedder] = []
     for machine in machines:
@@ -118,6 +121,7 @@ def embedders(
             models=(model,),
             run_machines=run_machines,
             project_machines=project_machines,
+            moment=moment,
         )
         choices.append(choice)
         if choice.usable:
@@ -198,9 +202,12 @@ class Lookups:
     #: Seconds a file rests after its first failure; doubling.
     retry_base_s = 2.0
 
-    def __init__(self, data_dir: Path, provider: Callable[[fleet.Host], object]) -> None:
+    def __init__(
+        self, data_dir: Path, provider: Callable[[fleet.Host], object], clock: Clock
+    ) -> None:
         self.data_dir = data_dir
         self._provider = provider
+        self._clock = clock  # the time of day, for §24
         self._lock = threading.Lock()
         self._task: asyncio.Task[None] | None = None
         self._stopping = False
@@ -245,6 +252,7 @@ class Lookups:
             machines.values(),
             first.embedding_model,
             project_machines=project.allowed_machines if project else (),
+            moment=self._clock(),
         )
         if not eligible:
             why = no_embedder(choices, first.embedding_model)
@@ -281,6 +289,7 @@ class Lookups:
             model,
             project_machines=project.allowed_machines,
             run_machines=run.snapshot.machine_ids or None,
+            moment=self._clock(),
         )
         if not eligible:
             return (
@@ -490,7 +499,11 @@ class Lookups:
             if project is None:
                 continue
             eligible, _choices = embedders(
-                hosts, machines, model, project_machines=project.allowed_machines
+                hosts,
+                machines,
+                model,
+                project_machines=project.allowed_machines,
+                moment=self._clock(),
             )
             if eligible:
                 yield file_id, model, tuple(eligible)

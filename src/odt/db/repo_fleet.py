@@ -261,6 +261,13 @@ def set_drained(conn: sqlite3.Connection, machine_id: str, drained: bool) -> Non
         conn.execute("UPDATE machines SET drained = ? WHERE id = ?", (int(drained), machine_id))
 
 
+def set_hours(conn: sqlite3.Connection, machine_id: str, hours: str | None) -> None:
+    """When the machine may take new work (§24), as ``schedule.encode_hours``
+    writes it; None for any time. A person's setting: a probe leaves it."""
+    with write(conn):
+        conn.execute("UPDATE machines SET hours = ? WHERE id = ?", (hours, machine_id))
+
+
 def set_healthy(conn: sqlite3.Connection, machine_id: str, healthy: bool) -> None:
     """A health probe result; ``seen_at`` is stamped so callers can age out."""
     with write(conn):
