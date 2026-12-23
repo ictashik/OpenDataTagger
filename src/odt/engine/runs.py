@@ -27,7 +27,7 @@ from odt.contracts import (
     RunSnapshot,
     Think,
 )
-from odt.db import open_db, write
+from odt.db import open_db, repo_reference, write
 from odt.db import repo_cells as cells
 from odt.db import repo_columns as columns
 from odt.db import repo_datasets as datasets
@@ -46,6 +46,7 @@ from odt.domain import (
     render_prompt,
     resolve_context,
 )
+from odt.domain.chunking import lookup_of, pending_block, reference_block
 from odt.domain.extra import ExtraError, ImageSettings, image_of, is_image
 from odt.domain.quality import (
     Quality,
@@ -336,6 +337,7 @@ def preview_run(
         if image is not None and not image.model:
             raise InvalidRequestError(f"column {spec.name!r}: choose an image model")
     _refuse_unmakeable(specs, images)
+    embedding_model = _lookup_model(conn, project_id, specs)
     tags = tuple(dict.fromkeys(tag.strip() for tag in models if tag.strip()))
     if not tags and any(image is None for image in images):
         raise InvalidRequestError("name at least one model")
@@ -378,6 +380,19 @@ def preview_run(
                     "none of the selected machines is trusted and allowed by the project" + what
                 )
     choices = tuple(choice for found in by_kind.values() for choice in found)
+    no_vectors = None
+    if embedding_model is not None and not any(
+        assess_machine(
+            machine,
+            host,
+            models=(embedding_model,),
+            run_machines=None if machine_ids is None else set(machine_ids),
+            project_machines=project.allowed_machines,
+        ).usable
+        for machine, host in known
+        if host.kind == "ollama"
+    ):
+        no_vectors = f"no allowed ollama machine can make vectors with {embedding_model}"
     with_machines = {machine.host_id for machine, _ in known}
     return RunPreview(
         project_id=project.id,
@@ -399,7 +414,7 @@ def preview_run(
                 for kind, found in by_kind.items()
                 if not any(choice.usable for choice in found)
             ),
-            None,
+            no_vectors,
         ),
         needs=tuple(
             ModelNeed(
@@ -425,6 +440,31 @@ def preview_run(
             for role, wanted in calls_of(mode, tags if image is None else (image.model,))
         ),
     )
+
+
+def _lookup_model(
+    conn: sqlite3.Connection, project_id: str, specs: Sequence[ColumnSpec]
+) -> str | None:
+    """The embedding model a run of these columns looks things up with, None
+    when none of them does (§23). A run that could never start is refused."""
+    try:
+        wanting = [spec.name for spec in specs if lookup_of(spec) is not None]
+    except ExtraError as error:
+        raise InvalidRequestError(str(error)) from error
+    if not wanting:
+        return None
+    files = repo_reference.list_files(conn, project_id)
+    if not files:
+        raise InvalidRequestError(
+            f"column {wanting[0]!r} looks things up; add a reference file first"
+        )
+    failed = next((found for found in files if found.status == "failed"), None)
+    if failed is not None:
+        raise InvalidRequestError(
+            f"reference file {failed.filename!r} could not be indexed: {failed.error}."
+            " Add the file again to retry it, or remove it"
+        )
+    return files[0].embedding_model
 
 
 def _refuse_unmakeable(specs: Sequence[ColumnSpec], images: Sequence[ImageSettings | None]) -> None:
@@ -949,7 +989,16 @@ def cell_prompt(conn: sqlite3.Connection, cell_id: int) -> CellPrompt:
         i for i, (column_id, _, _) in enumerate(run.snapshot.columns) if column_id == cell.column_id
     )
     outputs = {c.column_id: c for c in cells.row_cells(conn, run.id, cell.row_idx)}
-    additions = first_call_additions(run.snapshot.columns[position][2])
+    spec = run.snapshot.columns[position][2]
+    additions = first_call_additions(spec)
+    wanted = lookup_of(spec)
+    if wanted is not None:  # the block that was sent, or where it will go
+        files = repo_reference.files_of_run(conn, run.project_id, run.created_at)
+        found = repo_reference.passages(
+            conn, [f.id for f in files], repo_reference.cell_sources(conn, cell_id)
+        )
+        block = reference_block(found) if found else pending_block(wanted.top_k)
+        additions["before_task"] = (block,)
     return build_prompt(run.snapshot, position, dataset.columns, row, outputs, **additions)
 
 

@@ -275,12 +275,16 @@ def verify_messages(
     context: Mapping[str, str],
     prompt: str,
     answer: str,
+    *,
+    before_task: Sequence[str] = (),
 ) -> tuple[dict[str, str], ...]:
     """The system and user messages of a verify call, exactly as DESIGN §20
     fixes them. ``record``, ``context`` and ``prompt`` are those of the answer
-    call (see :func:`~odt.domain.messages.build_messages`)."""
+    call (see :func:`~odt.domain.messages.build_messages`), and ``before_task``
+    the blocks that call showed before ``Task:`` (§23)."""
     lines = [f"  {name}: {value}" for name, value in record if name in context]
     blocks = ["\n".join(["Record:", *lines])] if lines else []
+    blocks.extend(before_task)
     blocks.append(f"Task: {render_prompt(prompt, context)}")
     blocks.append(f"Proposed answer: {answer}")
     blocks.append(VERIFY_QUESTION)
