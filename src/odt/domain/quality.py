@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from odt.contracts import AnswerType, ColumnSpec
+from odt.domain.chunking import options_source
 from odt.domain.extra import is_image
 from odt.domain.stats import matches
 from odt.domain.templates import render_prompt
@@ -149,8 +150,10 @@ def _cascade(spec: ColumnSpec, body: Mapping[str, Any], field: str) -> Cascade:
         if spec.type not in (AnswerType.BOOL, AnswerType.CATEGORY):
             raise QualityError(f"{field}.values", "only bool and category columns have values")
         options = ("yes", "no") if spec.type is AnswerType.BOOL else spec.options
+        # Options taken from each cell's passages (§23) are not known here.
+        looked_up = options_source(spec) is not None
         for value in values:
-            if value not in options:
+            if not looked_up and value not in options:
                 raise QualityError(f"{field}.values", f"{value!r} is not one of the answers")
     return Cascade(to, tuple(values), not_sure)
 

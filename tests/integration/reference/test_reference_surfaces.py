@@ -157,6 +157,30 @@ def test_a_columns_lookup_settings_are_checked_and_previewed(client: TestClient)
     assert run.status_code == 422 and "add a reference file first" in run.json()["detail"]
 
 
+def test_options_from_a_reference_column(client: TestClient) -> None:
+    project_id = project(client)
+    lookup = {"retrieval": {"top_k": 5, "options_from": "code"}}
+    for fields, said in (
+        ({"type": "category", "options": ["a"], "extra": lookup}, "not both"),
+        ({"type": "text", "extra": lookup}, "for a category column"),
+        ({"type": "category"}, "needs options"),
+    ):
+        refused = column(client, project_id, **fields)
+        assert refused.status_code == 422 and said in refused.json()["detail"]
+    made = column(client, project_id, type="category", extra=lookup)
+    assert made.status_code == 201, made.text
+    preview = ok(
+        client,
+        "POST",
+        f"/api/projects/{project_id}/preview",
+        json={"column_id": made.json()["id"], "row_idx": 0},
+    )
+    assert preview["schema"]["properties"]["answer"] == {"type": "string"}
+    upload(client, project_id)
+    run = client.post(f"/api/projects/{project_id}/runs", json={"models": [MODEL]})
+    assert run.status_code == 201, run.text
+
+
 async def test_a_cells_detail_names_the_passages_it_was_answered_with(
     client: TestClient, conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
 ) -> None:

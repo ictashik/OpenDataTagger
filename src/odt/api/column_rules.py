@@ -23,7 +23,17 @@ def check_spec(spec: ColumnSpec) -> None:
         raise _invalid("a column name cannot be blank or start or end with a space")
     if not spec.prompt.strip():
         raise _invalid("the column needs a prompt")
-    if spec.type is AnswerType.CATEGORY:
+    try:
+        lookup = retrieval_of(spec)
+    except ExtraError as error:
+        raise _invalid(str(error)) from error
+    options_from = None if lookup is None else lookup.options_from
+    if options_from is not None:
+        if spec.type is not AnswerType.CATEGORY:
+            raise _invalid("retrieval.options_from is for a category column")
+        if spec.options:
+            raise _invalid("give options or retrieval.options_from, not both")
+    elif spec.type is AnswerType.CATEGORY:
         if not spec.options or any(not option.strip() for option in spec.options):
             raise _invalid("a category column needs options, none of them blank")
         if len(set(spec.options)) != len(spec.options):
@@ -42,10 +52,6 @@ def check_spec(spec: ColumnSpec) -> None:
     try:
         quality_of(spec)
     except QualityError as error:
-        raise _invalid(str(error)) from error
-    try:
-        retrieval_of(spec)
-    except ExtraError as error:
         raise _invalid(str(error)) from error
     if spec.extra.get("retrieval") is not None and is_image(spec):
         raise _invalid("an image column cannot look things up")

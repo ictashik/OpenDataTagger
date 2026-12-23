@@ -217,6 +217,16 @@ def longest(conn: sqlite3.Connection, file_ids: Sequence[str], limit: int) -> li
     return [int(row[0]) for row in rows]
 
 
+def first_texts(conn: sqlite3.Connection, file_ids: Sequence[str]) -> dict[str, str]:
+    """The text of the first passage of each file."""
+    rows = conn.execute(
+        "SELECT file_id, text FROM reference_chunks"
+        f" WHERE ord = 0 AND file_id IN ({_marks(file_ids)})",
+        tuple(file_ids),
+    )
+    return {str(row[0]): str(row[1]) for row in rows}
+
+
 def cell_sources(conn: sqlite3.Connection, cell_id: int) -> list[str]:
     """The sources the cell's model saw, empty when it looked nothing up."""
     row = conn.execute("SELECT sources FROM cells WHERE id = ?", (cell_id,)).fetchone()

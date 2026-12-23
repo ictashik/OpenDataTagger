@@ -32,11 +32,12 @@ from reference_helpers import (
     server,
 )
 
+from odt.contracts import AnswerType, ColumnSpec
 from odt.db import repo_fleet, repo_reference, repo_runs
-from odt.engine import InvalidRequestError, cell_prompt, create_run
+from odt.engine import InvalidRequestError, cell_prompt, create_run, review_cell
 from odt.ingest import export_run, read_table
 from odt.ingest.reference import remove_reference
-from odt.testing import FakeServer
+from odt.testing import FakeServer, LoggedRequest
 
 
 def file_of(conn: sqlite3.Connection, file_id: str) -> repo_reference.ReferenceFile:
@@ -340,3 +341,68 @@ async def test_a_narrowed_run_keeps_a_machine_that_makes_vectors(
     await finish(data_dir, run.run_id)
 
     assert counts(conn, run.run_id) == {"done": 1}
+
+
+def coded(**extra: object) -> ColumnSpec:
+    """A list answered from a table too long to be its options (§23)."""
+    retrieval = {"top_k": 2, "options_from": "code"}
+    return looking(type=AnswerType.CATEGORY, extra={"retrieval": retrieval, **extra})
+
+
+def offered(request: LoggedRequest) -> list[str]:
+    schema = request.json_body()["response_format"]["json_schema"]["schema"]
+    return list(schema["properties"]["answer"]["enum"])
+
+
+async def test_the_options_of_a_cell_come_from_the_rows_found_for_it(
+    conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
+) -> None:
+    fake = await fleet.add("local", server(), trusted=True)
+    project = make_rows(conn, [coded()], ["fracture of the arm", "high blood sugar"])
+    attach(conn, data_dir, project)
+    attach(conn, data_dir, project, "notes.txt", b"fracture of the arm, high blood sugar")
+    run = create_run(conn, project, models=[MODEL])
+
+    await finish(data_dir, run.run_id)
+
+    arm, sugar = sorted(completions(fake), key=lambda r: "blood" in user_text(r))
+    assert offered(arm) == ["S52", "S82"]
+    assert offered(sugar)[0] == "E11"
+    # Only a table with the column is searched.
+    assert "notes.txt" not in user_text(arm) + user_text(sugar)
+    for view, request in zip(cell_views(conn, run.run_id), (arm, sugar), strict=True):
+        assert view.status == "done" and view.value in offered(request)
+        shown = cell_prompt(conn, view.id).schema["properties"]["answer"]["enum"]
+        assert shown == offered(request)
+    # A person may correct to any code: which ones the row offered is not known.
+    first = cell_views(conn, run.run_id)[0]
+    assert review_cell(conn, first.id, "edit", " R50 ").effective_value == "R50"
+    with pytest.raises(InvalidRequestError, match="empty"):
+        review_cell(conn, first.id, "edit", "  ")
+
+
+async def test_an_answer_that_was_not_offered_is_not_stored(
+    conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
+) -> None:
+    fake = server()
+    fake.script = lambda _model, _request: {"answer": "E11"}  # not among the two offered
+    await fleet.add("local", fake, trusted=True)
+    project = make_rows(conn, [coded()])
+    attach(conn, data_dir, project)
+    run = create_run(conn, project, models=[MODEL])
+
+    await finish(data_dir, run.run_id)
+
+    [view] = cell_views(conn, run.run_id)
+    assert view.status == "failed" and view.value is None
+    assert outcomes(conn, run.run_id) == {"invalid": 3}
+
+
+def test_the_reference_table_must_have_the_column(
+    conn: sqlite3.Connection, data_dir: Path
+) -> None:
+    project = make_rows(conn, [coded()])
+    attach(conn, data_dir, project, "codes.csv", b"term,icd\nfracture,S52\n")
+
+    with pytest.raises(InvalidRequestError, match="no reference CSV of the project has"):
+        create_run(conn, project, models=[MODEL])
