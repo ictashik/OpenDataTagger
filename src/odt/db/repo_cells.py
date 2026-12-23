@@ -1152,6 +1152,30 @@ def count_needs_review(conn: sqlite3.Connection, run_id: str) -> int:
     return int(row[0])
 
 
+def count_by_reason(conn: sqlite3.Connection, run_id: str, reason: str) -> dict[str, int]:
+    """``{column id: cells}`` with no review that are ``failed`` with an error
+    beginning with ``reason``, or ``done`` with a flag that holds it
+    (``RunSummary.cut_off``, §11).
+
+    Two selects, so that each reads only the failed or the flagged cells: the
+    summary is made every second. The ``+`` keeps the second off the status
+    index, which would walk every answered cell."""
+    rows = conn.execute(
+        "SELECT column_id, COUNT(*) FROM ("
+        " SELECT c.id, c.column_id FROM cells c"
+        " WHERE c.run_id = ? AND c.status = 'failed' AND instr(c.error, ?) = 1"
+        " UNION ALL"
+        " SELECT c.id, c.column_id FROM cells c"
+        " WHERE c.run_id = ? AND c.flag IS NOT NULL AND +c.status = 'done'"
+        " AND instr(c.flag, ?) > 0"
+        ") AS found"
+        " WHERE NOT EXISTS (SELECT 1 FROM reviews r WHERE r.cell_id = found.id)"
+        " GROUP BY column_id",
+        (run_id, reason, run_id, reason),
+    ).fetchall()
+    return {str(row[0]): int(row[1]) for row in rows}
+
+
 def machine_activity(
     conn: sqlite3.Connection, run_id: str, window_s: float = 60.0
 ) -> list[MachineActivity]:

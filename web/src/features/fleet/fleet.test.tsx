@@ -112,6 +112,7 @@ describe("machine lanes", () => {
           cancelled: 0,
         },
         needs_review: 0,
+        cut_off: [],
         rate_per_min: 0,
         eta_seconds: null,
         last_seq: 0,
