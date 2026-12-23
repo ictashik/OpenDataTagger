@@ -295,8 +295,9 @@ def labels_from_file(
     *,
     source: str = "human",
 ) -> Changes:
-    """A table with the columns ``row`` and ``value``. A row is the number the
-    exports and MCP's results give, from 0. An empty value is left out."""
+    """A table with the columns ``row`` and ``value``. A row is its index from 0,
+    as ``odt gold show`` and the web API give it: one less than the number MCP's
+    results give. An empty value is left out."""
     table = read_table(path)
     if not set(FILE_COLUMNS) <= set(table.columns):
         raise InvalidRequestError("the labels file needs the columns row and value")
