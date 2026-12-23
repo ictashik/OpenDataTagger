@@ -1,0 +1,59 @@
+/*
+ * React Flow in the app's tokens (DESIGN §13). Its own rules are in a cascade
+ * layer, so these unlayered ones win. Yellow stays "working": wires are muted,
+ * and green when they are the ones you are looking at.
+ */
+.odt-graph .react-flow {
+  color-scheme: inherit;
+  --xy-background-color: var(--bg);
+  --xy-edge-stroke: var(--muted);
+  --xy-edge-stroke-width: 1.5;
+  --xy-edge-stroke-selected: var(--accent);
+  --xy-connectionline-stroke: var(--accent);
+  --xy-connectionline-stroke-width: 2;
+  --xy-handle-background-color: var(--muted);
+  --xy-attribution-background-color: transparent;
+}
+
+.odt-graph .react-flow__handle {
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--panel);
+  border-radius: 9999px;
+}
+
+/* A bigger target than the dot that is drawn. */
+.odt-graph .react-flow__handle::after {
+  content: "";
+  position: absolute;
+  inset: -7px;
+}
+
+.odt-graph .react-flow__handle.connectionindicator:hover,
+.odt-graph .react-flow__handle.valid {
+  background-color: var(--accent);
+}
+
+.odt-graph .wire-condition .react-flow__edge-path {
+  stroke-dasharray: 6 4;
+}
+
+.odt-graph .wire-lit .react-flow__edge-path,
+.odt-graph .react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+}
+
+.odt-graph .wire-dim:not(.selected) {
+  opacity: 0.2;
+}
+
+.odt-graph .react-flow__controls-button {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.odt-graph .react-flow__attribution a {
+  color: var(--muted);
+}
