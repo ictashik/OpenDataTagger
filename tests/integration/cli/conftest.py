@@ -3,33 +3,18 @@ loopback and synthetic files."""
 
 from __future__ import annotations
 
-import json
 import socket
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 import pytest
+from cli_helpers import Result, Run
 
 from odt.cli import main
 from odt.testing import FakeServer, LoopbackServer
 
 DATA = "id,note\n1,the parcel arrived early\n2,the box was torn\n3,nothing to report\n"
 CONFIG = "OutputColumn,PromptTemplate\nmood,Say the mood of the note\n"
-
-
-@dataclass
-class Result:
-    code: int
-    out: str
-    err: str
-
-    def json(self) -> Any:
-        return json.loads(self.out)
-
-
-Run = Callable[..., Result]
 
 
 @pytest.fixture
