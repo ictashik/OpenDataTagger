@@ -1,5 +1,10 @@
-# requirements.txt
-flask==2.0.1
-requests==2.26.0
-numpy==1.21.2
-pandas==1.3.3
+# Not a dependency list — this file is a pointer.
+#
+# OpenDataTagger v1 is a Django app; its real dependencies live in
+# AthensMT/requirements.txt. Install them with:
+#
+#     pip install -r AthensMT/requirements.txt
+#
+# (This file used to pin a stale Flask-era list that v1 does not use.)
+#
+# The image-generation server has its own list: sd_server/requirements.txt.
