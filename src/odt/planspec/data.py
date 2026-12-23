@@ -112,6 +112,20 @@ class _Files:
         return real
 
 
+def checked_file(
+    given: str, base_dir: str | os.PathLike[str], roots: Sequence[Path], *, at: str = ""
+) -> Path:
+    """The real path of a file that may be read under ``roots``, by the rules of
+    the data sources; raises ``PlanError``."""
+    return _Files(Path(base_dir), roots).file(given, at)
+
+
+def path_refusal(real: Path, roots: Sequence[Path]) -> str:
+    """Why the resolved path ``real`` may not be read or written under
+    ``roots``, or "". It need not exist."""
+    return _Files(Path(), roots).refusal(real)
+
+
 def _is_binary(data: bytes) -> bool:
     if b"\x00" in data:
         return True

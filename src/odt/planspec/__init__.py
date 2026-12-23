@@ -12,7 +12,15 @@ The engine does not know PlanSpec exists.
 
 from odt.planspec.checks import validate
 from odt.planspec.compiler import Compiled, RunRequest, compile
-from odt.planspec.data import LoadedData, SkippedFile, data_dir, load_data, plan_roots
+from odt.planspec.data import (
+    LoadedData,
+    SkippedFile,
+    checked_file,
+    data_dir,
+    load_data,
+    path_refusal,
+    plan_roots,
+)
 from odt.planspec.machines import MachineChoice
 from odt.planspec.previews import ColumnPreview, Preview, capabilities, preview
 from odt.planspec.problems import PlanError, Problem
@@ -34,9 +42,11 @@ __all__ = [
     "SkippedFile",
     "apply",
     "capabilities",
+    "checked_file",
     "compile",
     "data_dir",
     "load_data",
+    "path_refusal",
     "plan_roots",
     "preview",
     "validate",
