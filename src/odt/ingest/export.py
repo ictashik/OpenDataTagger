@@ -3,6 +3,9 @@ output column its effective value, explanation and, when asked, provenance
 (with ``name_flag`` when a cell of the column is flagged), then ``name_sources``
 when a cell of it was answered with reference data.
 
+An image column holds the name its image has in the zip, ``images/<name>.png``
+(§22), and has no explanation.
+
 The rows are those the run has cells for: every row of the dataset for a full
 run, the sampled rows for a sample. A value that could run as a spreadsheet
 formula is prefixed with ``'`` in CSV and XLSX when a model (or a reviewer)
@@ -24,8 +27,10 @@ from openpyxl.cell import Cell, WriteOnlyCell
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 from odt.db import repo_cells, repo_datasets, repo_projects, repo_runs
+from odt.domain.extra import is_image
 from odt.ingest.csvio import write_csv
 from odt.ingest.errors import IngestError
+from odt.ingest.images import name_images
 
 FORMATS = ("csv", "xlsx", "jsonl")
 
@@ -130,6 +135,12 @@ def _collect(
     if dataset is None:  # pragma: no cover — a foreign key holds it
         raise IngestError("the run's data is gone")
     columns = run.snapshot.columns
+    pictured = {column_id for column_id, _, spec in columns if is_image(spec)}
+    pictures = {  # the path a cell holds is written as the name its file gets
+        (image.row_idx, image.column_id): image.name
+        for image in name_images(conn, run)
+        if image.shown
+    }
     found: list[tuple[list[str], dict[str, _Output]]] = []
     unfinished = 0
     offset = 0
@@ -141,6 +152,9 @@ def _collect(
         sources = repo_cells.sources_by_row_range(conn, run.id, rows[0][0], rows[-1][0])
         for view in repo_cells.cells_by_row_range(conn, run.id, rows[0][0], rows[-1][0]):
             output, waiting = _output(view)
+            name = pictures.get((view.row_idx, view.column_id))
+            if name is not None:
+                output = replace(output, value=name)
             found_in = sources.get((view.row_idx, view.column_id))
             if found_in and view.status == "done":
                 output = replace(output, sources="; ".join(found_in))
@@ -158,7 +172,7 @@ def _collect(
     empty = _Output()
     for column_id, _version_id, spec in columns:
         wanted = [(spec.name, "value")]
-        if spec.explain:
+        if spec.explain and column_id not in pictured:
             wanted.append((f"{spec.name}_exp", "explanation"))
         if provenance:
             wanted.append((f"{spec.name}_machine", "machine"))
