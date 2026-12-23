@@ -8,6 +8,8 @@ import { DataTable } from "@/components/table";
 import { Button } from "@/components/ui/button";
 import { columnsQuery, goldQuery } from "@/features/gold/data";
 import { NeedsSetup } from "@/features/gold/NeedsSetup";
+import { NewImageArena } from "@/features/images/NewImageArena";
+import { isImageSpec } from "@/features/images/spec";
 import { keys, useProjectScreen, type Project } from "@/features/projects/data";
 import { formatCount } from "@/lib/format";
 import { arenasQuery } from "./data";
@@ -105,11 +107,14 @@ function Setup({ project }: { project: Project }) {
   });
   const active = (columns.data ?? []).filter((c) => !c.archived);
   const column = active.find((c) => c.id === params.get("column")) ?? active[0];
+  // Pictures have no gold: their form compares image models.
+  const pictures = column !== undefined && isImageSpec(column.spec);
   const gold = useQuery({
     ...goldQuery(project.id, column?.id ?? ""),
-    enabled: !!column && !!project.dataset,
+    enabled: !!column && !!project.dataset && !pictures,
     refetchOnMount: "always",
   });
+  const choose = (id: string) => setParams({ column: id }, { replace: true });
 
   return (
     <QueryState query={columns}>
@@ -118,7 +123,16 @@ function Setup({ project }: { project: Project }) {
           <NeedsSetup projectId={project.id} hasData={!!project.dataset} />
         ) : (
           <QueryState query={hosts}>
-            {(list) => (
+            {(list) => pictures ? (
+              <NewImageArena
+                key={column.id}
+                project={project}
+                columns={active}
+                column={column}
+                onColumn={choose}
+                hosts={list}
+              />
+            ) : (
               <QueryState query={gold}>
                 {(found) => (
                   <NewArena
@@ -126,7 +140,7 @@ function Setup({ project }: { project: Project }) {
                     project={project}
                     columns={active}
                     column={column}
-                    onColumn={(id) => setParams({ column: id }, { replace: true })}
+                    onColumn={choose}
                     hosts={list}
                     gold={found}
                   />
