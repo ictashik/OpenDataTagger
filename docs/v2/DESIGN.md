@@ -877,12 +877,16 @@ compact JSON, the way the stored value holds it. The calls follow the answer in 
 a time, and a restart continues where it stopped: which item comes next is read from the verdict votes the
 cell holds, never from memory. The stored value is still the generator's (verify only flags). An empty list
 makes no verdict call and is never flagged. A verdict `ok: false` rejects its item; when every item has one,
-the cell is flagged `verify: item 2: <reason>` — every rejected item, in order, `; ` apart, 200 characters
-at most. A verdict call given up leaves its item unverified: the cell is flagged `unverified: item 2: <error>`
-and done, and the items after it are not asked about. Without `items`, the whole list is one call, as above.
+the cell is flagged `verify: item 2: <reason>` — every rejected item, in order, `; ` apart. A verdict call
+given up leaves its item unverified, and the items after it are not asked about: the cell is done and flagged
+`unverified: item 2: <error>` (`items 2 to 3` when more follow), behind the items already rejected:
+`verify: item 1: <reason>; unverified: items 2 to 3: <error>`. The flag is 200 characters at most; the
+reasons and the error are shortened first, so that the items stay named. A preview counts one verdict for each
+item up to the schema's `maxItems`; a list without one counts as one item, so the run can make more calls.
+Without `items`, the whole list is one call, as above.
 
-**Flags after giving up** (§19): `escalation failed: …`, `only 2 of 3 answered`, `unverified: …` (and
-`unverified: item 2: …`, naming the item whose verdict was given up). A flagged
+**Flags after giving up** (§19): `escalation failed: …`, `only 2 of 3 answered`, `unverified: …` (naming
+the items, above, when a list is verified item by item). A flagged
 cell is `done`: dependent columns use it, and it counts in `needs_review` until someone reviews it.
 
 A model that no allowed machine serves leaves the run `waiting`, naming the model. The start dialog and
