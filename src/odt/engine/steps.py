@@ -212,11 +212,16 @@ def _extensions() -> tuple[ModuleType, ...]:
     return tuple(importlib.import_module(f"odt.engine.{name}") for name in names)
 
 
-def steps_for(spec: ColumnSpec) -> Steps:
-    """The steps of a column: the first extension that claims its spec, else a
+def extension_steps(spec: ColumnSpec) -> Steps | None:
+    """The steps of the first extension that claims a column's spec; None for a
     plain column."""
     for module in _extensions():
         found: Steps | None = module.steps_for(spec)
         if found is not None:
             return found
-    return _PLAIN
+    return None
+
+
+def steps_for(spec: ColumnSpec) -> Steps:
+    """The steps of a column: an extension's, else a plain column's."""
+    return extension_steps(spec) or _PLAIN

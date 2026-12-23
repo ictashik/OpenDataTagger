@@ -801,7 +801,9 @@ class Engine:
                     unserved, unserved_kind = call.models, call.kind
                     continue
                 # I4: what may not be sent is not offered to the scheduler, nor to a router.
-                call = replace(call, models=permitted_models(call.models))
+                # Cloud tags are Ollama's (§15): an image server's models are its own.
+                if call.kind == CHAT:
+                    call = replace(call, models=permitted_models(call.models))
                 characters = sum(len(message["content"]) for message in call.messages)
                 tokens = math.ceil(characters / 3.5) + call.max_tokens
                 fits = tuple(
@@ -1006,7 +1008,10 @@ def _capacity(hosts: dict[str, fleet.Host], machines: dict[str, fleet.Machine]) 
     return sum(
         m.slots
         for m in machines.values()
-        if m.trusted and m.healthy and not m.drained and m.host_id in hosts
+        if m.trusted
+        and m.healthy
+        and not m.drained
+        and m.host_id in hosts
         and hosts[m.host_id].enabled
     )
 
