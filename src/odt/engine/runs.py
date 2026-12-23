@@ -55,7 +55,14 @@ from odt.domain.chunking import (
     reference_block,
     value_in,
 )
-from odt.domain.extra import MAX_SEED, ExtraError, ImageSettings, image_of, is_image
+from odt.domain.extra import (
+    MAX_SEED,
+    ExtraError,
+    ImageSettings,
+    image_of,
+    is_image,
+    with_image_model,
+)
 from odt.domain.quality import (
     Quality,
     QualityError,
@@ -292,15 +299,17 @@ def preview_run(
     column_ids: Collection[str] | None = None,
     version_ids: Mapping[str, str] | None = None,
     dataset_id: str | None = None,
+    image_models: Mapping[str, str] | None = None,
 ) -> RunPreview:
     """Check a run request and state what it would do. Writes nothing.
 
     ``machine_ids`` only narrows: it can never add a machine the project does
     not allow or a person has not trusted (I4).
 
-    The last four narrow or pin what is run (an arena's contender, §21): the
+    The last five narrow or pin what is run (an arena's contender, §21): the
     row indexes instead of every row, some of the columns, a version of a
-    column other than its latest, and a dataset other than the newest. The
+    column other than its latest, a dataset other than the newest, and the
+    model an image column makes its pictures with instead of its own. The
     columns a chosen one depends on are the caller's to name.
     """
     project = projects.get(conn, project_id)
@@ -328,7 +337,10 @@ def preview_run(
         row_count = len(set(rows))
     if row_count == 0:
         raise InvalidRequestError("the data has no rows")
-    specs = [spec for _, _, spec in _columns(conn, project_id, column_ids, version_ids)]
+    specs = [
+        spec
+        for _, _, spec in _columns(conn, project_id, column_ids, version_ids, image_models)
+    ]
     if not specs:
         raise InvalidRequestError("the project has no output columns; add one first")
     modes: list[Quality | None] = []
@@ -580,6 +592,7 @@ def create_run(
     arena_id: str | None = None,
     arena_label: str | None = None,
     seeds_from: str | None = None,
+    image_models: Mapping[str, str] | None = None,
 ) -> CreatedRun:
     """Freeze the configuration (I2), materialise the cells and start the run.
 
@@ -611,6 +624,7 @@ def create_run(
             column_ids=column_ids,
             version_ids=version_ids,
             dataset_id=dataset_id,
+            image_models=image_models,
         )
         project = projects.get(conn, project_id)
         assert project is not None  # preview_run checked, in this transaction
@@ -618,7 +632,7 @@ def create_run(
             source = runs.get_run(conn, seeds_from)
             if source is None or source.project_id != project_id:
                 raise InvalidRequestError("seeds_from: the project has no run with that id")
-        chosen = tuple(_columns(conn, project_id, column_ids, version_ids))
+        chosen = tuple(_columns(conn, project_id, column_ids, version_ids, image_models))
         snapshot = RunSnapshot(
             columns=chosen,
             context_columns=project.context_columns,
@@ -669,9 +683,11 @@ def _columns(
     project_id: str,
     column_ids: Collection[str] | None,
     version_ids: Mapping[str, str] | None,
+    image_models: Mapping[str, str] | None = None,
 ) -> list[tuple[str, str, ColumnSpec]]:
     """The columns a run freezes: :func:`_latest_columns`, or those of
-    ``column_ids``, each in the version ``version_ids`` names for it."""
+    ``column_ids``, each in the version ``version_ids`` names for it, an image
+    column with the model ``image_models`` names for it."""
     latest = _latest_columns(conn, project_id)
     known = {column_id for column_id, _, _ in latest}
     wanted = known if column_ids is None else set(column_ids)
@@ -688,6 +704,8 @@ def _columns(
             if version is None or version.column_id != column_id:
                 raise NotFoundError(f"the column {spec.name!r} has no version with id {pinned}")
             version_id, spec = version.id, version.spec
+        if (model := (image_models or {}).get(column_id)) is not None:
+            spec = with_image_model(spec, model)
         found.append((column_id, version_id, spec))
     return found
 
