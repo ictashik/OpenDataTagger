@@ -1,0 +1,20 @@
+{
+  "planspec": 1,
+  "name": "code-list",
+  "description": "Pick a code from a long list: the closest rows of the list are the only answers offered.",
+  "data": {"records": [
+    {"diagnosis": "broke an arm falling off a bicycle"},
+    {"diagnosis": "a high temperature for a week"}
+  ]},
+  "references": {"embedding_model": "nomic-embed-text:latest", "files": ["./codes.csv"]},
+  "columns": [
+    {
+      "name": "code",
+      "type": "category",
+      "prompt": "Which code fits this diagnosis?",
+      "retrieval": {"top_k": 3, "options_from": "code"},
+      "explain": false
+    }
+  ],
+  "run": {"models": ["qwen3:8b"]}
+}

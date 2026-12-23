@@ -21,6 +21,7 @@ from odt.db import (
     repo_projects,
     repo_runs,
 )
+from odt.domain.extra import is_image
 from odt.engine import default_data_dir, run_summary
 from odt.mcp_server.jobs import JobError
 from odt.planspec.compiler import UNSURE
@@ -185,6 +186,8 @@ def summary(conn: sqlite3.Connection, run_id: str) -> dict[str, Any]:
             if group.value is None:
                 continue
             answered += group.count
+            if is_image(spec):  # a file per cell: counting the names says nothing
+                continue
             found = [group.value]
             if labels:
                 try:
@@ -201,7 +204,7 @@ def summary(conn: sqlite3.Connection, run_id: str) -> dict[str, Any]:
         top = sorted(values.items(), key=lambda item: (-item[1], item[0]))[:TOP_VALUES]
         column: dict[str, Any] = {
             "name": spec.name,
-            "type": "labels" if labels else str(spec.type),
+            "type": "labels" if labels else "image" if is_image(spec) else str(spec.type),
             "answered": answered,
             "distinct_values": len(values),
             "values": [{"value": cut(value, VALUE_LIMIT), "count": count} for value, count in top],

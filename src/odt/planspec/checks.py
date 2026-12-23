@@ -4,6 +4,7 @@ beyond the schema"). No model is called and no database is touched."""
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,9 +14,17 @@ import jsonschema
 
 from odt.config import cloud_models_allowed, cloud_refusal, is_cloud_model
 from odt.contracts import AnswerType, ColumnSpec
-from odt.domain import answer_schema, column_dependencies, resolve_context
+from odt.domain import answer_schema, column_dependencies, resolve_context, schedule
+from odt.domain.extra import (
+    ExtraError,
+    image_inputs_of,
+    image_of,
+    images_waited_for,
+    retrieval_of,
+)
 from odt.domain.quality import QualityError, calls_of, quality_of
 from odt.engine.runs import InvalidRequestError, canonical_value
+from odt.planspec.assets import ReferenceData, data_image_problems, read_references
 from odt.planspec.compiler import (
     THIS_COMPUTER,
     UNSURE,
@@ -25,7 +34,7 @@ from odt.planspec.compiler import (
     example_answer,
     options_of,
 )
-from odt.planspec.data import LoadedData, load_data
+from odt.planspec.data import LoadedData, load_data, plan_roots
 from odt.planspec.problems import PlanError, Problem, pointer
 from odt.planspec.schema import NO_RETRIEVAL, schema_problems
 
@@ -37,6 +46,7 @@ class Checked:
     problems: list[Problem]
     compiled: Compiled | None = None
     loaded: LoadedData | None = None
+    references: tuple[ReferenceData, ...] = ()
 
 
 def _external_refs(schema: Any) -> bool:
@@ -68,6 +78,15 @@ def _column_problems(index: int, column: dict[str, Any]) -> list[Problem]:
                 Problem(at, "'unsure' is added by \"unsure\": true", "remove this option")
             )
         seen.add(folded)
+    if column.get("retrieval", {}).get("options_from") is not None:
+        if column["type"] != "category":
+            at = pointer("columns", index, "retrieval", "options_from")
+            problems.append(Problem(at, "options_from is for a category column", "use category"))
+        for key in ("options", "unsure"):
+            if key in column and column["type"] == "category":
+                at = pointer("columns", index, key)
+                said = f"{key!r} does not go with retrieval.options_from"
+                problems.append(Problem(at, said, f"remove {key!r}, or remove options_from"))
     if column.get("minimum", float("-inf")) > column.get("maximum", float("inf")):
         at = pointer("columns", index, "minimum")
         problems.append(Problem(at, "minimum is above maximum", "swap them"))
@@ -104,6 +123,19 @@ def _plan_problems(plan: dict[str, Any]) -> list[Problem]:
     for place, model in enumerate(run.get("models", [])):
         if not model.strip():
             problems.append(Problem(pointer("run", "models", place), "the tag is blank", "name it"))
+    start_after = run.get("schedule", {}).get("start_after")
+    if isinstance(start_after, str):
+        try:
+            schedule.start_time(start_after)
+        except schedule.ScheduleError:
+            problems.append(
+                Problem(
+                    pointer("run", "schedule", "start_after"),
+                    f"{start_after!r} is not a time with an offset",
+                    "write an ISO-8601 time with an offset, like 2026-12-24T22:00:00+01:00,"
+                    " or leave run.schedule out to start at once",
+                )
+            )
     here = run.get("machines") == THIS_COMPUTER
     for at, model in _named_models(plan):
         if not is_cloud_model(model):
@@ -138,7 +170,31 @@ def _named_models(plan: dict[str, Any]) -> list[tuple[str, str]]:
                 (pointer("columns", index, "quality", mode, key, place), model)
                 for place, model in enumerate(listed)
             ]
+    if "references" in plan:
+        at = pointer("references", "embedding_model")
+        found.append((at, plan["references"]["embedding_model"]))
+    for index, column in enumerate(plan["columns"]):
+        listed = column.get("image", {}).get("check", {}).get("models", [])
+        found += [
+            (pointer("columns", index, "image", "check", "models", place), model)
+            for place, model in enumerate(listed)
+        ]
     return found
+
+
+def _setting_problems(compiled: Compiled) -> list[Problem]:
+    """The image, image-input and lookup settings, as a run would read them."""
+    problems: list[Problem] = []
+    for index, spec in enumerate(compiled.columns):
+        try:
+            image_of(spec)
+            image_inputs_of(spec)
+            retrieval_of(spec)
+        except ExtraError as error:
+            at = pointer("columns", index, *re.findall(r"[^.\[\]]+", error.field))
+            said = str(error).removeprefix(f"{error.field}: ")
+            problems.append(Problem(at, said, "change or remove it"))
+    return problems
 
 
 def _quality_problems(compiled: Compiled) -> list[Problem]:
@@ -170,13 +226,13 @@ def _shown_to(
             inputs,
             names[:i],
             spec.condition.field if spec.condition is not None else "",
+            images_waited_for(spec),
         )
         wanted.update(names.index(name) for name in needed if name in names[:i])
     for i in sorted(wanted):
         spec = compiled.columns[i]
-        if data_column in resolve_context(
-            spec.context, compiled.context_columns, inputs, names[:i]
-        ):
+        shown = resolve_context(spec.context, compiled.context_columns, inputs, names[:i])
+        if data_column in shown or data_column in images_waited_for(spec):
             return names[i]
     return None
 
@@ -232,6 +288,36 @@ def _gold_problems(compiled: Compiled, loaded: LoadedData) -> list[Problem]:
                 problems.append(
                     Problem(at, f"not an answer of this column: {error}", "give a valid answer")
                 )
+    return problems
+
+
+def _image_name_problems(plan: dict[str, Any], inputs: Sequence[str]) -> list[Problem]:
+    """``images`` and ``image.name_from`` against the columns."""
+    problems: list[Problem] = []
+    names = [column["name"] for column in plan["columns"]]
+    imported = set(plan["data"].get("images", []))
+    made: list[str] = []  # the image columns before this one
+    for index, column in enumerate(plan["columns"]):
+        for place, wanted in enumerate(column.get("images", [])):
+            if wanted in made or (wanted in inputs and wanted in imported):
+                continue
+            at = pointer("columns", index, "images", place)
+            if wanted in inputs:
+                said = f"the image files of data column {wanted!r} are not imported"
+                problems.append(Problem(at, said, "add it to data.images"))
+            else:
+                said = f"{wanted!r} is not an earlier image column or a column of data.images"
+                problems.append(Problem(at, said, "name a column that holds images"))
+        image = column.get("image")
+        if image is None:
+            continue
+        made.append(column["name"])
+        name_from = (image.get("name_from") or "").strip()
+        others = [*inputs, *(name for name in names if name != column["name"])]
+        if name_from and name_from not in others:
+            at = pointer("columns", index, "image", "name_from")
+            said = f"{name_from!r} is not a data column or another output"
+            problems.append(Problem(at, said, f"use one of {', '.join(others)}"))
     return problems
 
 
@@ -339,8 +425,12 @@ def check(
     base_dir: str | os.PathLike[str],
     *,
     roots: Sequence[Path] | None = None,
+    relative_images: bool = True,
 ) -> Checked:
-    """Validate, and keep what was built on the way. Never raises on bad input."""
+    """Validate, and keep what was built on the way. Never raises on bad input.
+
+    ``relative_images`` False refuses a relative path in a ``data.images``
+    column: for a caller with no folder such a path could start from."""
     try:
         problems = schema_problems(plan)
         if problems:
@@ -348,16 +438,25 @@ def check(
         problems = _plan_problems(plan)
         compiled = build(plan)
         problems.extend(_quality_problems(compiled))
+        problems.extend(_setting_problems(compiled))
         problems.extend(_example_problems(plan, compiled))
+        allowed = plan_roots(base_dir) if roots is None else tuple(roots)
+        references, found = read_references(compiled, base_dir, allowed)
+        problems.extend(found)
         try:
             loaded = load_data(plan, base_dir, roots=roots)
         except PlanError as error:
             return Checked([*problems, *error.problems], compiled)
-        problems.extend(_name_problems(plan, loaded.table.columns))
-        problems.extend(_placeholder_problems(plan, loaded.table.columns))
+        columns = loaded.table.columns
+        problems.extend(_name_problems(plan, columns))
+        problems.extend(_image_name_problems(plan, columns))
+        problems.extend(_placeholder_problems(plan, columns))
+        problems.extend(
+            data_image_problems(compiled, loaded.table, base_dir, allowed, relative_images)
+        )
         if not problems:  # the gold checks take the columns to be sound
             problems.extend(_gold_problems(compiled, loaded))
-        return Checked(problems, compiled, loaded)
+        return Checked(problems, compiled, loaded, references)
     except Exception as error:  # "never raises on bad input"
         return Checked(
             [Problem("", f"the plan could not be checked ({type(error).__name__})", "simplify it")]
@@ -369,6 +468,9 @@ def validate(
     base_dir: str | os.PathLike[str],
     *,
     roots: Sequence[Path] | None = None,
+    relative_images: bool = True,
 ) -> list[Problem]:
-    """Everything wrong with ``plan``; an empty list means it can be applied."""
-    return check(plan, base_dir, roots=roots).problems
+    """Everything wrong with ``plan``; an empty list means it can be applied
+    (what the project already holds is checked by :func:`preview` with a
+    database, and by :func:`apply`)."""
+    return check(plan, base_dir, roots=roots, relative_images=relative_images).problems
