@@ -1,0 +1,64 @@
+"""One cell: its detail, running it again, reviewing it (§11)."""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import asdict
+
+from fastapi import APIRouter, HTTPException
+
+from odt.api import models
+from odt.api.deps import State
+from odt.db import repo_attempts, repo_cells
+from odt.engine import cell_prompt
+from odt.engine import rerun_cell as run_again
+from odt.engine import review_cell as review
+
+router = APIRouter(tags=["cells"])
+
+#: A cell id is a SQLite integer; a larger number names nothing.
+_MAX_ID = 2**63 - 1
+
+
+def _view_or_404(conn: sqlite3.Connection, cell_id: int) -> repo_cells.CellView:
+    view = repo_cells.get_cell_view(conn, cell_id) if 0 < cell_id <= _MAX_ID else None
+    if view is None:
+        raise HTTPException(404, "no such cell")
+    return view
+
+
+def _cell_view(view: repo_cells.CellView) -> models.CellView:
+    return models.CellView.model_validate(asdict(view))
+
+
+@router.get("/cells/{cell_id}")
+def get_cell(cell_id: int, state: State) -> models.CellDetail:
+    with state.db(readonly=True) as conn:
+        view = _view_or_404(conn, cell_id)
+        cell = repo_cells.get_cell(conn, cell_id)
+        attempts = repo_attempts.list_for_cell(conn, cell_id)
+        prompt = cell_prompt(conn, cell_id)
+    return models.CellDetail.model_validate(
+        {
+            **asdict(view),
+            "run_id": cell.run_id,
+            "attempts": [asdict(attempt) for attempt in attempts],
+            "prompt": {"messages": list(prompt.messages), "schema": prompt.schema},
+        }
+    )
+
+
+@router.post("/cells/{cell_id}/rerun")
+def rerun_cell(cell_id: int, state: State) -> models.CellView:
+    """Ask a done, failed or skipped cell again. Its reviews are removed."""
+    with state.db() as conn:
+        _view_or_404(conn, cell_id)
+        return _cell_view(run_again(conn, cell_id))
+
+
+@router.post("/cells/{cell_id}/review")
+def review_cell(cell_id: int, body: models.ReviewIn, state: State) -> models.CellView:
+    """Accept, edit or reject. The model's answer is never overwritten."""
+    with state.db() as conn:
+        _view_or_404(conn, cell_id)
+        return _cell_view(review(conn, cell_id, body.action, body.value))
