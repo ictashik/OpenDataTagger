@@ -44,7 +44,7 @@ from odt.planspec.machines import (
 )
 from odt.planspec.problems import PlanError, Problem
 from odt.planspec.schema import SCHEMA
-from odt.planspec.submit import NOTHING_ALLOWED, find_project
+from odt.planspec.submit import NOTHING_ALLOWED, find_project, would_archive
 
 #: Stands for the name an imported image file gets, which is its project's.
 _IMPORTED = "<a copy of the image file>"
@@ -84,6 +84,9 @@ class Preview:
     """At most: rows × the calls of every column, tries again not counted, nor
     the request for vectors before a lookup."""
     machines: tuple[MachineChoice, ...] = ()  # empty without a database
+    will_archive: tuple[str, ...] = ()
+    """The project's columns the plan does not list, which ``apply`` would
+    archive. Empty without a database."""
     skipped_files: tuple[SkippedFile, ...] = ()
     needs: tuple[Need, ...] = ()
     """Empty without a database or a run, and when every column takes one call
@@ -295,6 +298,7 @@ def preview(
     return Preview(
         problems=tuple(problems),
         input_columns=table.columns,
+        will_archive=() if conn is None else would_archive(conn, compiled),
         columns=_columns(compiled, table.columns, table.rows[0]),
         rows=rows,
         calls=rows * sum(_most_calls(spec) for spec in compiled.columns),

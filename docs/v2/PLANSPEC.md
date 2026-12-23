@@ -228,7 +228,7 @@ A plan is applied, not just run, so submitting twice is safe (agents retry).
 | Part | What happens |
 |---|---|
 | `name` | the project of that name, created if missing |
-| columns | a changed spec becomes a new column version; a missing one is archived; nothing is deleted |
+| columns | a changed spec becomes a new column version; a missing one is archived, and `validate` and `submit` name it; nothing is deleted |
 | data | same content → same dataset; otherwise a new dataset. Earlier runs keep theirs |
 | `data.images` | the files are copied into the project before anything else changes; a refused plan leaves no copy |
 | `references` | the files are attached; one attached already, with the same content, is left as it is |
