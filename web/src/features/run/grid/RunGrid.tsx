@@ -289,6 +289,8 @@ export function RunGrid() {
       />
       <RunNotices
         waiting={summary.status === "waiting" ? (summary.wait_reason ?? "no machine is free") : null}
+        cutOff={summary.cut_off}
+        projectId={summary.project_id}
         stream={ready ? live.stream : null}
         actionError={live.actionError}
         loadError={store.error() ?? index.error ?? frozen.error}

@@ -8,6 +8,7 @@ import { ProgressBar } from "@/components/progress-bar";
 import { InlineError, QueryState } from "@/components/states";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
+import { CutOffNotice } from "@/features/run/CutOffNotice";
 import { formatCount, formatDuration, percent } from "@/lib/format";
 
 type Summary = components["schemas"]["RunSummary"];
@@ -119,6 +120,7 @@ function Status({ run }: { run: Summary }) {
           </p>
         </div>
       )}
+      <CutOffNotice columns={run.cut_off} className="rounded-[10px] border border-attention p-3" />
       <dl>
         <Line label="Done" value={`${formatCount(finished)} of ${formatCount(counts.total)} cells`} />
         <Line
