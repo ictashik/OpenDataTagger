@@ -22,6 +22,7 @@ export function ColumnEditor({
   saving,
   saveError,
   isNew,
+  optionsFrom,
   onSave,
   onRevert,
   extraActions,
@@ -42,6 +43,8 @@ export function ColumnEditor({
   onSave: () => void;
   onRevert: () => void;
   extraActions?: ReactNode;
+  /** The reference column the options are taken from (§23), if any. */
+  optionsFrom?: string;
 }) {
   const prompt = useRef<HTMLTextAreaElement>(null);
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) =>
@@ -143,7 +146,15 @@ export function ColumnEditor({
       </div>
 
       {draft.type === "category" && (
-        <Field label="Options" error={errors.options} hint="One per line.">
+        <Field
+          label="Options"
+          error={errors.options}
+          hint={
+            optionsFrom
+              ? `Leave empty: they are the values of “${optionsFrom}” in the reference passages.`
+              : "One per line."
+          }
+        >
           {(control) => (
             <Textarea
               {...control}

@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { EMPTY_DRAFT, toSpec } from "@/features/columns/form";
 import { column, fakeApi, fakeFormData, host, machine, project, type Call } from "@/features/projects/fakeApi";
 import { fakeRun } from "@/features/run/test/fakeRun";
 import { renderApp } from "@/test/renderApp";
@@ -118,8 +119,7 @@ async function openColumn(spec: Record<string, unknown>, files: unknown[] = [fil
       would_skip: false,
     },
     "PATCH /api/columns/c1": (call: Call) => {
-      const body = call.body as { extra?: Record<string, unknown> };
-      saved = [column("c1", "code", { ...spec, extra: body.extra ?? {} })];
+      saved = [column("c1", "code", { ...spec, ...(call.body as Record<string, unknown>) })];
       return saved[0];
     },
   });
@@ -189,5 +189,48 @@ describe("the sources in the inspector", () => {
     const section = await screen.findByRole("region", { name: "Sources" }, slow);
     expect(section).toHaveTextContent("[1] codes.csv — row 0");
     expect(section).toHaveTextContent("[2] guide.pdf p.2");
+  });
+});
+
+describe("options from a reference column", () => {
+  it("replaces the column's own list in one request, and asks for one to go back", async () => {
+    const { patched, section, user } = await openColumn({
+      type: "category",
+      options: ["a", "b"],
+      extra: { retrieval: { top_k: 3 } },
+    });
+    await user.type(
+      section.getByRole("textbox", { name: "Take the options from a reference column" }),
+      "code",
+    );
+    await user.click(section.getByRole("button", { name: "Save reference data" }));
+    await waitFor(
+      () =>
+        expect(patched()).toEqual({
+          extra: { retrieval: { top_k: 3, options_from: "code" } },
+          options: [],
+        }),
+      slow,
+    );
+  });
+
+  it("needs options again when the files stop giving them", async () => {
+    const { patched, section, user } = await openColumn({
+      type: "category",
+      options: [],
+      extra: { retrieval: { top_k: 3, options_from: "code" } },
+    });
+    await user.click(section.getByRole("checkbox", { name: /look things up/i }));
+    const save = section.getByRole("button", { name: "Save reference data" });
+    expect(save).toBeDisabled();
+    await user.type(section.getByRole("textbox", { name: "Options of this column" }), "x\ny");
+    await user.click(save);
+    await waitFor(() => expect(patched()).toEqual({ extra: {}, options: ["x", "y"] }), slow);
+  });
+
+  it("saves the column's other settings with no options of its own", () => {
+    const draft = { ...EMPTY_DRAFT, name: "code", prompt: "p", type: "category" as const };
+    expect(toSpec(draft).errors.options).toBeTruthy();
+    expect(toSpec(draft, true).spec).toMatchObject({ options: [] });
   });
 });
