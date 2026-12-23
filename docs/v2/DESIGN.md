@@ -1127,9 +1127,11 @@ M3  GET|POST /api/projects/{id}/gold          ?column_id ; POST {column_id, labe
     GET      /api/arenas/{id}/rows?offset&limit
     POST     /api/projects/{id}/runs/preview  {models[], sample_rows?, priority?} → what a run would do; writes nothing
 M4  GET      /api/images?project_id&filter&offset&limit     GET /api/images/{id}/file
-    GET      /api/images/options              LoRAs and schedulers
+             also ?run_id and ?cell_id → {total, offset, counts, items[] of image cells with their images[]}
+    GET      /api/images/options              models, LoRAs and schedulers of the image servers
     POST     /api/images/zip                  {project_id? | cell_ids?}
-    POST     /api/cells/rerun                 {cell_ids, same_seed?}
+    POST     /api/cells/rerun                 {cell_ids, same_seed?} → {rerun[], refused[{cell_id, detail}]}
+    POST     /api/cells/{id}/rerun            also {same_seed?}
     GET|POST /api/projects/{id}/references    DELETE /api/references/{id}
     GET      /api/runs/{id}/counts?column_id
     GET      /api/projects/{id}/graph         PUT /api/columns/{id}/position
