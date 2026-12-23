@@ -1,4 +1,4 @@
-"""Upgrading a database that is in use to the M4 schema (0005 to 0007).
+"""Upgrading a database that is in use to the M4 schema (0005 to 0008).
 
 0005 drops and rebuilds ``hosts``, which ``machines`` references with ``ON
 DELETE CASCADE``. So a database at the previous schema is filled in every table,
@@ -23,13 +23,14 @@ from odt.db import applied_versions, connect, migrate, open_db, repo_cells, repo
 from odt.db.migrate import _split_statements, migration_files
 
 _OLD = ["0001_init", "0002_reviews_cell_id", "0003_query_indexes", "0004_trust"]
-_NEW = ["0005_images", "0006_reference", "0007_schedule"]
+_NEW = ["0005_images", "0006_reference", "0007_schedule", "0008_thinking"]
 _AT = "2026-01-02T03:04:05+00:00"
 #: What each upgraded table gains; the rows that were there hold NULL in it.
 _ADDED = {
     "cells": {"seed", "sources"},
     "runs": {"seeds_from", "start_after"},
     "machines": {"hours"},
+    "attempts": {"thinking", "thinking_chars"},
 }
 
 
