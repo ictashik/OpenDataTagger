@@ -27,9 +27,9 @@ _MAX_DEPTH = 40
 
 _SOURCES = "records, file, folder, lines or count"
 #: Keys of later milestones (PLANSPEC §7).
-_LATER = frozenset(
-    {"quality", "references", "image", "images", "schedule", "gold", "verify", "votes", "cascade"}
-)
+_LATER = frozenset({"references", "image", "images", "retrieval", "schedule", "votes"})
+#: Keys that belong inside a column's ``quality``.
+_QUALITY_KEYS = frozenset({"cascade", "consensus", "verify", "gold"})
 _TYPE_NAMES = {
     "object": "an object",
     "array": "a list",
@@ -100,6 +100,8 @@ def _explain(error: jsonschema.ValidationError) -> list[Problem]:
                 continue
             if key in _LATER:
                 fix = "this build does not support it yet (see capabilities); remove it"
+            elif key in _QUALITY_KEYS and path[:1] == ["columns"] and len(path) == 2:
+                fix = "put it under the column's quality"
             else:
                 fix = f"remove it; the keys allowed here are {', '.join(allowed)}"
             out.append(Problem(pointer(*path, key), f"unknown key {key!r}", fix))
@@ -110,6 +112,9 @@ def _explain(error: jsonschema.ValidationError) -> list[Problem]:
         ]
     if rule == "dependentRequired":
         return [Problem(at, "'list' only goes with 'fields'", "add 'fields' or remove 'list'")]
+    if rule == "not" and path[-1:] == ["quality"]:
+        modes = "cascade, consensus, verify"
+        return [Problem(at, f"give one of {modes}, not two", "keep one of them")]
     if rule == "not" and isinstance(found, dict):
         kind = found.get("type")
         return [
@@ -118,6 +123,8 @@ def _explain(error: jsonschema.ValidationError) -> list[Problem]:
             if key in found
         ]
     if rule == "oneOf":
+        if path[-1:] == ["gold"]:
+            return [Problem(at, "gold needs exactly one of 'labels' and 'column'", "keep one")]
         if path == ["data"]:
             return [Problem(at, "data needs exactly one source", f"give one of {_SOURCES}")]
         if isinstance(found, dict) and "type" in found and "prompt" in found:

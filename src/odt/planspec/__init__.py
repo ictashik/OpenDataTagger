@@ -4,14 +4,14 @@
 - :func:`compile` — the plan as ``ColumnSpec``s and a run request (pure);
 - :func:`load_data` — its rows, under the path rules;
 - :func:`preview` — what it would do, without doing it;
-- :func:`apply` — bring the database to what it says;
+- :func:`apply` — bring the database to what it says, gold labels included;
 - :func:`capabilities` — what this build supports.
 
 The engine does not know PlanSpec exists.
 """
 
 from odt.planspec.checks import validate
-from odt.planspec.compiler import Compiled, RunRequest, compile
+from odt.planspec.compiler import Compiled, GoldRequest, RunRequest, compile
 from odt.planspec.data import (
     LoadedData,
     SkippedFile,
@@ -22,19 +22,22 @@ from odt.planspec.data import (
     plan_roots,
 )
 from odt.planspec.machines import MachineChoice
-from odt.planspec.previews import ColumnPreview, Preview, capabilities, preview
+from odt.planspec.previews import ColumnPreview, Need, Preview, capabilities, preview
 from odt.planspec.problems import PlanError, Problem
 from odt.planspec.schema import SCHEMA
-from odt.planspec.submit import Applied, CreateRun, apply
+from odt.planspec.submit import Applied, AppliedGold, CreateRun, apply
 
 __all__ = [
     "SCHEMA",
     "Applied",
+    "AppliedGold",
     "ColumnPreview",
     "Compiled",
     "CreateRun",
+    "GoldRequest",
     "LoadedData",
     "MachineChoice",
+    "Need",
     "PlanError",
     "Preview",
     "Problem",

@@ -46,12 +46,9 @@ from odt.domain import (
     resolve_context,
 )
 from odt.domain.quality import (
-    SAME,
-    Cascade,
-    Consensus,
     Quality,
     QualityError,
-    Verify,
+    calls_of,
     first_call_additions,
     quality_of,
 )
@@ -367,22 +364,9 @@ def preview_run(
                 ),
             )
             for spec, mode in zip(specs, modes, strict=True)
-            for role, wanted in _roles(mode, tags)
+            for role, wanted in calls_of(mode, tags)
         ),
     )
-
-
-def _roles(mode: Quality | None, tags: tuple[str, ...]) -> list[tuple[str, tuple[str, ...]]]:
-    """``(role, models)`` of every different call a column may make."""
-    wanted = [("answer", tags)]
-    match mode:
-        case Cascade():
-            wanted.append(("escalation", mode.to))
-        case Consensus():
-            wanted += [("voter", tags if v == SAME else (v,)) for v in mode.voters]
-        case Verify():
-            wanted.append(("verdict", mode.by))
-    return list(dict.fromkeys(wanted))
 
 
 def create_run(

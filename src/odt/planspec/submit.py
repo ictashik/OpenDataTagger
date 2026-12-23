@@ -9,13 +9,14 @@ from __future__ import annotations
 import os
 import sqlite3
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
 from odt.db import repo_columns, repo_datasets, repo_projects, repo_runs
 from odt.db.connection import write
-from odt.ingest import store_table
+from odt.engine.runs import RunError
+from odt.ingest import gold, store_table
 from odt.planspec.checks import check
 from odt.planspec.compiler import Compiled, RunRequest
 from odt.planspec.data import LoadedData, SkippedFile
@@ -53,6 +54,23 @@ class CreateRun(Protocol):
 
 
 @dataclass(frozen=True)
+class AppliedGold:
+    """What one column's ``quality.gold`` did to the gold set."""
+
+    column: str
+    source: str
+    """As recorded, which through MCP is ``agent``."""
+    stored: int
+    kept_human: int
+    """An agent's labels left out because a person's is there."""
+    skipped: int
+    """Rows whose answer column is empty."""
+    rejected: tuple[gold.Rejected, ...]
+    """Values of the answer column that are not answers of the column; their
+    ``row`` counts from 1, as the plan's does."""
+
+
+@dataclass(frozen=True)
 class Applied:
     project_id: str
     dataset_id: str
@@ -62,6 +80,7 @@ class Applied:
     skipped_files: tuple[SkippedFile, ...]
     machines: tuple[MachineChoice, ...]  # empty when the plan has no run
     warnings: tuple[str, ...]
+    gold: tuple[AppliedGold, ...] = ()
 
 
 def find_project(conn: sqlite3.Connection, compiled: Compiled) -> repo_projects.Project | None:
@@ -195,6 +214,55 @@ def _outside_warnings(conn: sqlite3.Connection, project: repo_projects.Project) 
     ]
 
 
+def _set_up_gold(
+    conn: sqlite3.Connection,
+    project_id: str,
+    dataset_id: str,
+    compiled: Compiled,
+    columns: list[tuple[str, str]],
+    gold_source: str | None,
+) -> list[AppliedGold]:
+    """Put the plan's labels into the gold set of this data (§25). Nothing is
+    removed; a person's label is never replaced by an agent's."""
+    ids = {spec.name: column[0] for spec, column in zip(compiled.columns, columns, strict=True)}
+    done = []
+    for request in compiled.gold:
+        source = gold_source or request.source
+        column_id = ids[request.column]
+        if request.data_column is None:
+            changes = gold.set_labels(
+                conn,
+                project_id,
+                column_id,
+                request.labels or (),
+                source=source,
+                dataset_id=dataset_id,
+            )
+        else:
+            try:  # reads the project's current data, which this is
+                changes = gold.labels_from_column(
+                    conn, project_id, column_id, request.data_column, source=source
+                )
+            except RunError as error:
+                at = [spec.name for spec in compiled.columns].index(request.column)
+                where = pointer("columns", at, "quality", "gold", "column")
+                raise fail(where, str(error), "choose another column, or give labels") from None
+        done.append(
+            AppliedGold(
+                column=request.column,
+                source=source,
+                stored=changes.stored,
+                kept_human=changes.kept_human,
+                skipped=changes.skipped,
+                rejected=tuple(
+                    replace(item, row=item.row + 1) if isinstance(item.row, int) else item
+                    for item in changes.rejected
+                ),
+            )
+        )
+    return done
+
+
 def apply(
     plan: Any,
     conn: sqlite3.Connection,
@@ -203,9 +271,13 @@ def apply(
     create_run: CreateRun | None = None,
     force_new_run: bool = False,
     roots: Sequence[Path] | None = None,
+    gold_source: str | None = None,
 ) -> Applied:
     """Apply a plan in one transaction. Raises :class:`PlanError`, and then
     nothing has changed. ``create_run`` is needed when the plan has a ``run``.
+
+    ``gold_source`` records every gold label as that source instead of the one
+    the plan claims: MCP passes ``agent`` (§21).
     """
     checked = check(plan, base_dir, roots=roots)
     if checked.problems:
@@ -223,6 +295,7 @@ def apply(
         project = _set_up_project(conn, compiled, requested)
         columns = _set_up_columns(conn, project.id, compiled)
         dataset = _set_up_dataset(conn, project.id, loaded)
+        labelled = _set_up_gold(conn, project.id, dataset.id, compiled, columns, gold_source)
         warnings = _outside_warnings(conn, project)
         run_id, existing, machines = None, False, []
         if request is not None and create_run is not None:
@@ -259,4 +332,5 @@ def apply(
         skipped_files=loaded.skipped,
         machines=tuple(machines),
         warnings=tuple(warnings),
+        gold=tuple(labelled),
     )
