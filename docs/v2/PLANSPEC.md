@@ -162,6 +162,21 @@ A plan is applied, not just run, so submitting twice is safe (agents retry).
 
 To tag new rows later, submit the same plan with only the new rows: same project, new dataset, new run.
 
+### Archiving needs a yes
+
+A project can hold columns a plan does not list: a person added one in the web app, or the plan was written to
+add columns. `submit` archives such a column only when this submission says so.
+
+| Surface | Says so with |
+|---|---|
+| `odt plan submit FILE` | `--archive-unlisted` |
+| MCP `submit` | `archive_unlisted: true` (default `false`) |
+
+Without it, a plan that would archive an active column is refused at `/columns`, naming each one, and nothing
+changes. With it, the columns are archived and the result names them. `validate` names them either way, and
+they are not one of its problems. It is not a plan key: it answers for the project as it is at this
+submission, and a saved plan file must not carry leave to remove columns added later.
+
 ## 5. Safety
 
 - **A plan can only narrow where data goes (I4).** `run.machines` is intersected with what the project already
