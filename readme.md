@@ -26,22 +26,43 @@ cell at a time, shares the work between them, and shows you every answer as it l
 ## Quick start
 
 You need [uv](https://docs.astral.sh/uv/), Node 22.22.2 or newer, `make`, and [Ollama](https://ollama.com)
-with a model pulled. Clone this repository, then in its folder:
+with a model pulled (the demo below needs no Ollama). Clone this repository, then in its folder:
 
 ```bash
 make dist                        # build, web app included
 uv tool install dist/odt-*.whl   # install the odt command
-odt serve                        # start it
+odt serve                        # start it, and leave it running
 ```
+
+If your shell says `odt: command not found`, run `uv tool update-shell` and open a new terminal.
 
 Open <http://127.0.0.1:8600> and sign in with the token `odt serve` printed the first time. Add your Ollama
 (`http://127.0.0.1:11434`) under **Fleet** and probe it. Then, under **Projects**, drop in a file, add the
 columns you want, try a sample and run it all.
 
-No Ollama to hand? The [demo](demo/README.md) runs a whole job — twelve invented letters to a town council —
-against a stand-in model server, on one computer.
+### No Ollama to hand? Run the demo
 
-Docker, settings and using a phone: [install guide](docs/v2/README.md).
+Twelve invented letters to a town council, answered by a stand-in model server. With `odt serve` still running,
+open a second terminal in the same folder:
+
+```bash
+uvx --from dist/odt-*.whl python demo/fake_model.py   # the stand-in; leave it running
+```
+
+When it says it is up, in a third terminal, again in that folder:
+
+```bash
+odt host add demo http://127.0.0.1:48802 --kind ollama
+odt plan submit demo/planspec.json     # makes the project, starts the run, prints the run's id
+odt status                             # repeat until it says finished
+odt export RUN_ID --out results.csv    # RUN_ID: that id, or its first 8 characters
+```
+
+The run is in the browser too, under **Projects** → **council-letters**. When you are done, stop the stand-in
+with Ctrl-C, use **Delete project…** on the project's **Data** page, and remove the `demo` host under **Fleet**.
+More about [the demo](demo/README.md).
+
+Docker (with its own demo steps), settings and using a phone: [install guide](docs/v2/README.md).
 
 > [!NOTE]
 > How far to trust it: one trial of an earlier build (text columns, 12 synthetic rows) ran on real Ollama
