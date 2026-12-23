@@ -14,7 +14,7 @@ import jsonschema
 
 from odt.config import cloud_models_allowed, cloud_refusal, is_cloud_model
 from odt.contracts import AnswerType, ColumnSpec
-from odt.domain import answer_schema, column_dependencies, resolve_context
+from odt.domain import answer_schema, column_dependencies, resolve_context, schedule
 from odt.domain.extra import (
     ExtraError,
     image_inputs_of,
@@ -123,6 +123,19 @@ def _plan_problems(plan: dict[str, Any]) -> list[Problem]:
     for place, model in enumerate(run.get("models", [])):
         if not model.strip():
             problems.append(Problem(pointer("run", "models", place), "the tag is blank", "name it"))
+    start_after = run.get("schedule", {}).get("start_after")
+    if isinstance(start_after, str):
+        try:
+            schedule.start_time(start_after)
+        except schedule.ScheduleError:
+            problems.append(
+                Problem(
+                    pointer("run", "schedule", "start_after"),
+                    f"{start_after!r} is not a time with an offset",
+                    "write an ISO-8601 time with an offset, like 2026-12-24T22:00:00+01:00,"
+                    " or leave run.schedule out to start at once",
+                )
+            )
     here = run.get("machines") == THIS_COMPUTER
     for at, model in _named_models(plan):
         if not is_cloud_model(model):

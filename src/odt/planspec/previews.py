@@ -6,6 +6,7 @@ import os
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ from odt.planspec.data import SkippedFile
 from odt.planspec.machines import (
     VECTORS,
     MachineChoice,
+    judging_moment,
     machine_choices,
     narrow,
     requested_ids,
@@ -181,7 +183,10 @@ def _most_calls(spec: ColumnSpec) -> int:
 
 
 def _machines(
-    conn: sqlite3.Connection, compiled: Compiled, references: Sequence[ReferenceData]
+    conn: sqlite3.Connection,
+    compiled: Compiled,
+    references: Sequence[ReferenceData],
+    moment: datetime | None,
 ) -> tuple[list[MachineChoice], list[Problem]]:
     """Which machines would take the work, and what ``apply`` would refuse."""
     problems: list[Problem] = []
@@ -203,12 +208,18 @@ def _machines(
             problems.extend(unserved(conn, compiled, requested, allowed))
     vectors = embedding_model(compiled, attached_files(conn, project))
     choices = machine_choices(
-        conn, **wanted_models(compiled, vectors), allowed=allowed, requested=requested
+        conn,
+        **wanted_models(compiled, vectors),
+        allowed=allowed,
+        requested=requested,
+        moment=moment,
     )
     return choices, problems
 
 
-def _needs(conn: sqlite3.Connection, compiled: Compiled) -> tuple[Need, ...]:
+def _needs(
+    conn: sqlite3.Connection, compiled: Compiled, moment: datetime | None
+) -> tuple[Need, ...]:
     """Who would give each answer of a plan whose columns take more than one
     call of ``run.models``."""
     run = compiled.run
@@ -237,6 +248,7 @@ def _needs(conn: sqlite3.Connection, compiled: Compiled) -> tuple[Need, ...]:
             vector_models=models if kind == VECTORS else (),
             allowed=allowed,
             requested=requested,
+            moment=moment,
         )
         return Need(column, role, models, tuple(choices))
 
@@ -277,8 +289,9 @@ def preview(
     machines: list[MachineChoice] = []
     needs: tuple[Need, ...] = ()
     if conn is not None:
-        machines, problems = _machines(conn, compiled, checked.references)
-        needs = _needs(conn, compiled)
+        moment = judging_moment(compiled.run.start_after if compiled.run else None)
+        machines, problems = _machines(conn, compiled, checked.references, moment)
+        needs = _needs(conn, compiled, moment)
     return Preview(
         problems=tuple(problems),
         input_columns=table.columns,
@@ -300,7 +313,7 @@ def capabilities() -> dict[str, Any]:
         "quality": True,
         "references": True,
         "images": True,
-        "schedule": False,
+        "schedule": True,
         "keys": [
             "columns[].quality",
             "references",
@@ -308,5 +321,6 @@ def capabilities() -> dict[str, Any]:
             "columns[].image",
             "columns[].images",
             "data.images",
+            "run.schedule",
         ],
     }

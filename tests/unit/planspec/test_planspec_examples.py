@@ -23,6 +23,7 @@ ROWS = {
     "conversation-acts": 4,
     "invoice-extraction": 2,
     "log-lines": 3,
+    "night-shift": 2,
     "photo-sorting": 2,
     "picture-cards": 2,
     "posters": 2,

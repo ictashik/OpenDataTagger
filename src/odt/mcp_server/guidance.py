@@ -71,6 +71,7 @@ USES = (
     ("Caption, read or classify pictures", "`data.images` and a column's `images`"),
     ("Make pictures from text", "a `text` column with `image`"),
     ("Keep only pictures that pass a test", "`image.check` with a vision model"),
+    ("Run overnight", "`run.schedule` with `start_after`"),
 )
 
 EXAMPLE: dict[str, Any] = {

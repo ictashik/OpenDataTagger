@@ -11,12 +11,14 @@ import ipaddress
 import sqlite3
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from urllib.parse import urlsplit
 
 from odt.db import repo_fleet
 from odt.domain.chunking import lookup_of
 from odt.domain.extra import ExtraError, image_of
-from odt.engine.runs import CHAT, HOST_KINDS, IMAGE, kinds_of
+from odt.domain.schedule import machine_closed
+from odt.engine.runs import CHAT, HOST_KINDS, IMAGE, kinds_of, local_now
 from odt.planspec.compiler import THIS_COMPUTER, Compiled
 from odt.planspec.problems import Problem, pointer
 
@@ -189,6 +191,16 @@ def unserved(
     return problems
 
 
+def judging_moment(start_after: str | None) -> datetime | None:
+    """When a run with this ``start_after`` would be judged: the start time
+    when it is still to come, else None (now). A machine's hours decide
+    whether it takes the work then (DESIGN §24)."""
+    if start_after is None:
+        return None
+    moment = datetime.fromisoformat(start_after)
+    return moment if moment > local_now() else None
+
+
 def machine_choices(
     conn: sqlite3.Connection,
     *,
@@ -197,10 +209,12 @@ def machine_choices(
     requested: frozenset[str] | None,
     image_models: Sequence[str] = (),
     vector_models: Sequence[str] = (),
+    moment: datetime | None = None,
 ) -> list[MachineChoice]:
     """Every known machine, with whether this run would use it and why not.
     ``models`` are the chat models; an ``sd`` machine is judged by
-    ``image_models``, an ``ollama`` one by ``vector_models`` too."""
+    ``image_models``, an ``ollama`` one by ``vector_models`` too. ``moment``
+    is when the work would be sent, for a machine's hours; None: now."""
     wanted = {
         "ollama": {*models, *vector_models},
         "router": set(models),
@@ -221,6 +235,8 @@ def machine_choices(
             reason = "drained"
         elif not machine.healthy:
             reason = "not responding at the last probe"
+        elif (closed := machine_closed(machine.hours, moment or local_now())) is not None:
+            reason = closed
         elif not wanted[host.kind]:
             reason = "no column asks anything of it"
         elif not wanted[host.kind] & set(machine.models):  # exact tags, as the engine matches

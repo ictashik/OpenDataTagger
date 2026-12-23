@@ -450,6 +450,18 @@
             { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[^/]+/[^/]+$" } }
           ],
           "description": "Narrows where this project's rows may go. It can never widen it."
+        },
+        "schedule": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["start_after"],
+          "properties": {
+            "start_after": {
+              "type": "string",
+              "minLength": 1,
+              "description": "An ISO-8601 time with an offset, like 2026-12-24T22:00:00+01:00. The run waits until then; one that has passed starts it at once."
+            }
+          }
         }
       }
     }

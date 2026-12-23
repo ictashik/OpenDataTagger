@@ -8,6 +8,7 @@ import json
 import shutil
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +16,11 @@ import pytest
 from mcp_helpers import Agent
 
 from odt.cli import main
-from odt.db import repo_fleet
-from odt.engine import probe_host
+from odt.db import repo_fleet, repo_runs
+from odt.engine import dispatcher, probe_host
+from odt.engine import runs as engine_runs
 from odt.mcp_server.server import build_server
+from odt.planspec import machines as plan_machines
 from odt.testing import FakeServer, LoopbackServer
 from odt.testing.fake_sd import FakeSdServer
 
@@ -26,7 +29,14 @@ Work = Callable[[], Awaitable[None]]
 REPOSITORY = Path(__file__).parents[3]
 EXAMPLES = REPOSITORY / "docs" / "v2" / "planspec" / "examples"
 FIXTURES = REPOSITORY / "tests" / "fixtures" / "planspec"
-M4_EXAMPLES = ["codebook-coding", "code-list", "picture-cards", "photo-sorting", "posters"]
+M4_EXAMPLES = [
+    "codebook-coding",
+    "code-list",
+    "night-shift",
+    "picture-cards",
+    "photo-sorting",
+    "posters",
+]
 
 CHAT = "qwen3:8b"
 VISION = "qwen2.5vl:7b"
@@ -133,7 +143,7 @@ async def finished(agent: Agent, work: Work, name: str) -> tuple[str, list[dict[
 
 
 def test_there_is_a_run_for_every_example_of_an_m4_key() -> None:
-    keys = ('"references"', '"retrieval"', '"image"', '"images"')
+    keys = ('"references"', '"retrieval"', '"image"', '"images"', '"schedule"')
     using = [
         path.stem
         for path in EXAMPLES.glob("*.json")
@@ -226,17 +236,59 @@ async def test_a_plan_of_images_needs_no_model_and_keeps_every_candidate(
 async def test_capabilities_and_models_say_what_a_plan_can_use(agent: Agent) -> None:
     told = await agent.call("capabilities")
     keys = told["supports"]["keys"]
-    assert {"references", "columns[].image", "data.images"} <= set(keys)
+    assert {"references", "columns[].image", "data.images", "run.schedule"} <= set(keys)
     assert told["supports"]["references"] and told["supports"]["images"]
+    assert told["supports"]["schedule"]
     hosts = {h["name"]: h for h in (await agent.call("models"))["hosts"]}
     assert hosts["easel"]["kind"] == "sd"
     assert PICTURES in hosts["easel"]["machines"][0]["models"]
 
 
 @pytest.mark.usefixtures("studio")
-async def test_a_submit_says_what_it_attached_and_copied(
-    agent: Agent, examples: Path
+async def test_a_scheduled_plan_waits_until_its_time_and_then_finishes(
+    agent: Agent,
+    examples: Path,
+    work: Work,
+    models: FakeServer,
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The example starts at 2030-01-01T00:00:00+00:00; the test holds the
+    clock, so nothing waits for real time."""
+    held = [datetime(2029, 6, 1, tzinfo=timezone.utc)]
+
+    def clock() -> datetime:
+        return held[0]
+
+    monkeypatch.setattr(engine_runs, "local_now", clock)
+    monkeypatch.setattr(dispatcher, "local_now", clock)
+    monkeypatch.setattr(plan_machines, "local_now", clock)
+
+    submitted = await agent.call("submit", path="night-shift.json")
+    run = submitted["run"]
+    assert run is not None
+    stored = repo_runs.get_run(conn, run["id"])
+    assert stored is not None and stored.start_after is not None
+    assert datetime.fromisoformat(stored.start_after) == datetime(2030, 1, 1, tzinfo=timezone.utc)
+    assert run["status"] == "waiting"
+    assert run["wait_reason"] == f"scheduled to start at {stored.start_after}"
+
+    await work()
+    assert chats(models) == []  # nothing is leased before the start
+
+    held[0] = datetime(2030, 6, 1, tzinfo=timezone.utc)
+    await work()
+    status = await agent.call("status", run=run["id"])
+    assert status["status"] == "finished"
+    page = await agent.call("results", run=run["id"], limit=10)
+    assert len(page["rows"]) == 2
+
+    again = await agent.call("submit", path="night-shift.json")
+    assert again["run"]["id"] == run["id"] and again["existing"]
+
+
+@pytest.mark.usefixtures("studio")
+async def test_a_submit_says_what_it_attached_and_copied(agent: Agent, examples: Path) -> None:
     coded = await agent.call("submit", path="codebook-coding.json")
     assert coded["references"] == [
         {"filename": "codebook.md", "passages": 1, "status": "pending", "added": True}
@@ -254,9 +306,7 @@ async def test_a_path_outside_the_roots_is_refused(
     coded = json.loads((examples / "codebook-coding.json").read_text(encoding="utf-8"))
     coded["references"]["files"] = [str(tmp_path / "elsewhere.md")]
     sorting = json.loads((examples / "photo-sorting.json").read_text(encoding="utf-8"))
-    (examples / "photos.csv").write_text(
-        "note,photo\nfirst,../elsewhere.png\n", encoding="utf-8"
-    )
+    (examples / "photos.csv").write_text("note,photo\nfirst,../elsewhere.png\n", encoding="utf-8")
 
     for tool in ("validate", "submit"):
         if tool == "validate":

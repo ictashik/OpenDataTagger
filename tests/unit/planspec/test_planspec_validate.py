@@ -191,7 +191,7 @@ def test_capabilities() -> None:
         "quality": True,
         "references": True,
         "images": True,
-        "schedule": False,
+        "schedule": True,
         "keys": [
             "columns[].quality",
             "references",
@@ -199,5 +199,6 @@ def test_capabilities() -> None:
             "columns[].image",
             "columns[].images",
             "data.images",
+            "run.schedule",
         ],
     }
