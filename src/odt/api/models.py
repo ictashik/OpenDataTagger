@@ -240,6 +240,11 @@ class RunIn(_Input):
     models: list[str] = Field(default_factory=list, max_length=50)
     """The chat models. Empty only when every column makes images (§12)."""
     sample_rows: int | None = Field(default=None, ge=1)
+    sample_mode: Literal["first", "random"] | None = None
+    """Which rows the sample takes: ``first`` (the default) is rows 0…N-1,
+    ``random`` is N of them drawn at random."""
+    sample_seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    """For a random sample: an earlier run's seed, to take the same rows."""
     priority: int = Field(default=0, ge=-1000, le=1000)
     seeds_from: str | None = None
     """A run of this project whose image seeds are used again (§22)."""
@@ -356,6 +361,8 @@ class RunSummary(BaseModel):
 class RunListItem(RunSummary):
     models: list[str]
     sample_rows: int | None
+    sample_seed: int | None
+    """The seed of a random sample; null for a full run or the first rows."""
     priority: int
     created_at: str
 

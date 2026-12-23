@@ -19,6 +19,7 @@ _VERSIONS = [
     "0006_reference",
     "0007_schedule",
     "0008_thinking",
+    "0009_sample_seed",
 ]
 
 
@@ -33,6 +34,7 @@ def test_migration_files_finds_0001_init():
         "0006_reference.sql",
         "0007_schedule.sql",
         "0008_thinking.sql",
+        "0009_sample_seed.sql",
     ]
 
 

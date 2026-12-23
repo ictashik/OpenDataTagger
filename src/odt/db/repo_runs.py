@@ -35,6 +35,9 @@ class Run:
     snapshot: RunSnapshot
     priority: int
     sample_rows: int | None
+    sample_seed: int | None
+    """The seed a random sample was drawn with (§5 Sampling); None for full
+    runs and first-N samples."""
     created_at: str
     started_at: str | None
     finished_at: str | None
@@ -107,6 +110,7 @@ def _row_to_run(row: sqlite3.Row) -> Run:
         snapshot=decode_snapshot(str(row["snapshot"])),
         priority=int(row["priority"]),
         sample_rows=int(row["sample_rows"]) if row["sample_rows"] is not None else None,
+        sample_seed=int(row["sample_seed"]) if row["sample_seed"] is not None else None,
         created_at=str(row["created_at"]),
         started_at=str(row["started_at"]) if row["started_at"] is not None else None,
         finished_at=str(row["finished_at"]) if row["finished_at"] is not None else None,
@@ -119,8 +123,8 @@ def _row_to_run(row: sqlite3.Row) -> Run:
 
 _SELECT = (
     "SELECT id, project_id, dataset_id, number, status, wait_reason, snapshot,"
-    " priority, sample_rows, created_at, started_at, finished_at, arena_id, arena_label,"
-    " seeds_from, start_after FROM runs"
+    " priority, sample_rows, sample_seed, created_at, started_at, finished_at,"
+    " arena_id, arena_label, seeds_from, start_after FROM runs"
 )
 
 
@@ -134,6 +138,7 @@ def create_run(
     status: str = "draft",
     priority: int = 0,
     sample_rows: int | None = None,
+    sample_seed: int | None = None,
     arena_id: str | None = None,
     arena_label: str | None = None,
     start_after: str | None = None,
@@ -154,6 +159,7 @@ def create_run(
         snapshot=snapshot,
         priority=priority,
         sample_rows=sample_rows,
+        sample_seed=sample_seed,
         created_at=now(),
         started_at=None,
         finished_at=None,
@@ -164,9 +170,9 @@ def create_run(
     with write(conn):
         conn.execute(
             "INSERT INTO runs (id, project_id, dataset_id, number, status, wait_reason,"
-            " snapshot, priority, sample_rows, created_at, started_at, finished_at,"
+            " snapshot, priority, sample_rows, sample_seed, created_at, started_at, finished_at,"
             " arena_id, arena_label, start_after)"
-            " VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)",
+            " VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)",
             (
                 run.id,
                 run.project_id,
@@ -176,6 +182,7 @@ def create_run(
                 encode_snapshot(run.snapshot),
                 run.priority,
                 run.sample_rows,
+                run.sample_seed,
                 run.created_at,
                 run.arena_id,
                 run.arena_label,
