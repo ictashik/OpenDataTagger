@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from odt.contracts import AnswerType, ColumnSpec
+from odt.domain.extra import is_image
 from odt.domain.stats import matches
 from odt.domain.templates import render_prompt
 
@@ -101,7 +102,7 @@ def quality_of(spec: ColumnSpec) -> Quality | None:
         return None
     if not isinstance(raw, Mapping):
         raise QualityError(QUALITY, "must be an object")
-    if "image" in spec.extra:
+    if is_image(spec):
         raise QualityError(QUALITY, "an image column has no quality settings")
     _only(raw, MODES, QUALITY)
     if len(raw) > 1:

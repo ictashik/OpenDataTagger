@@ -13,7 +13,8 @@ Each tick:
 2. for every ``running`` or ``waiting`` run, take its ready cells, skip those
    whose condition is false, and ask each column's steps (``steps.py``) for the
    next call of the rest;
-3. ``scheduler.plan`` assigns them; they are leased in one transaction;
+3. ``scheduler.plan`` assigns them, once per kind of call with the hosts that
+   take it (§22); they are leased in one transaction;
 4. settle each run's status: finished, waiting (with the reason) or running,
    and tell the operator's webhook, if there is one, what changed.
 
@@ -30,9 +31,11 @@ import math
 import os
 import sqlite3
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import TypeVar
@@ -59,6 +62,8 @@ from odt.db import repo_votes as votes
 from odt.db import write
 from odt.db._common import now
 from odt.domain import ParsedAnswer, evaluate_condition
+from odt.domain.extra import image_of
+from odt.domain.schedule import not_started
 from odt.engine import notify
 from odt.engine.health import (
     PROBE_TIMEOUT_S,
@@ -73,11 +78,15 @@ from odt.engine.retry import (
     no_capacity_backoff_s,
 )
 from odt.engine.runs import (
+    CHAT,
+    HOST_KINDS,
+    IMAGE,
     MachineChoice,
     assess_machine,
     build_prompt,
     default_data_dir,
     describe_wait,
+    kind_of,
     open_database,
     skip_value,
 )
@@ -89,6 +98,7 @@ from odt.engine.steps import (
     Decision,
     Done,
     Failed,
+    Kept,
     Steps,
     steps_for,
 )
@@ -101,6 +111,8 @@ TICK_S = 0.2
 PROBE_INTERVAL_S = 10.0
 #: A lease outlives the longest possible call by this much (§10).
 LEASE_MARGIN_S = 30.0
+#: How long a tick waits for an image server to take a cancel.
+CANCEL_TIMEOUT_S = 5.0
 #: How long to wait for the lock: a moment, so that somebody asking whether an
 #: engine runs cannot make one fail to start.
 LOCK_WAIT_S = 0.5
@@ -156,6 +168,7 @@ class _InFlight:
     model: str
     task: asyncio.Task[None] | None = None
     replied: bool = False
+    kind: str = CHAT
 
 
 @dataclass
@@ -210,6 +223,7 @@ class _Launch:
     state: CellState
     call: Call
     max_tries: int
+    project_id: str
 
 
 @dataclass(frozen=True)
@@ -373,11 +387,14 @@ class Engine:
         tasks: list[asyncio.Task[None]] = list(self._probes.values())
         for probe in tasks:
             probe.cancel()
+        abandoned: list[_InFlight] = []
         for entry in list(self._in_flight.values()):
             if entry.task is not None:
                 if not entry.replied:
                     entry.task.cancel()
+                    abandoned.append(entry)
                 tasks.append(entry.task)
+        await self._cancel_generations(abandoned)
         await asyncio.gather(*tasks, return_exceptions=True)
         if self._posts:  # "finished" is often the last thing an engine does
             _, late = await asyncio.wait(self._posts, timeout=notify.TIMEOUT_S)
@@ -479,12 +496,17 @@ class Engine:
     async def _tick(self) -> bool:
         """One round. True when something moved, so the next is due at once."""
         planned = await self._db(partial(self._plan_tick, state=self._state()))
+        abandoned: list[_InFlight] = []
         for cell_id in planned.cancel:
             entry = self._in_flight.get(cell_id)
             if entry is not None and entry.task is not None and not entry.replied:
                 entry.task.cancel()
+                abandoned.append(entry)
+        await self._cancel_generations(abandoned)
         for launch in planned.launches:
-            entry = _InFlight(launch.run_id, launch.host.id, launch.request.model)
+            entry = _InFlight(
+                launch.run_id, launch.host.id, launch.request.model, kind=launch.call.kind
+            )
             self._in_flight[launch.cell_id] = entry
             self._last_model[launch.host.id] = (launch.run_id, launch.request.model)
             entry.task = asyncio.create_task(self._run_call(launch, entry))
@@ -495,6 +517,20 @@ class Engine:
         self._send(planned.notices)
         self._active = planned.active
         return bool(planned.launches or planned.skipped)
+
+    async def _cancel_generations(self, entries: list[_InFlight]) -> None:
+        """An image server goes on generating when its caller leaves, so it is
+        told to stop (§22). Only a host with one of these generations in flight
+        is told. Before anything new is sent there."""
+        for host_id in sorted({e.host_id for e in entries if e.kind == IMAGE}):
+            cached = self._providers.get(host_id)
+            cancel = getattr(cached[1], "cancel", None) if cached else None
+            if cancel is None:
+                continue
+            try:
+                await asyncio.wait_for(cancel(), CANCEL_TIMEOUT_S)
+            except Exception as failure:  # best effort: the server may be gone
+                log.warning("host %s was not told to cancel: %s", host_id, type(failure).__name__)
 
     def _state(self) -> _State:
         moment = time.monotonic()
@@ -541,19 +577,29 @@ class Engine:
         active = runs.list_runs_by_status(conn, _ACTIVE, arenas=True)
         cancel = self._reconcile_leases(conn, active, state)
 
-        wanted = max(0, _capacity(hosts, machines) - len(state.in_flight))
+        busy = Counter(
+            _kind_of_host(hosts.get(host_id)) for _, host_id, _, _ in state.in_flight.values()
+        )
+        wanted = {
+            kind: max(0, _capacity(_of_kind(hosts, kind), machines) - busy[kind])
+            for kind in HOST_KINDS
+        }
         skipped = 0
         work: list[_RunWork] = []
         for run in active:
-            found, run_skipped = self._collect(conn, run, hosts, machines, state, wanted)
+            found, run_skipped = self._collect_run(conn, run, hosts, machines, state, wanted)
             work.append(found)
             skipped += run_skipped
 
         ready = [cell for item in work for cell in item.ready]
-        targets = _rest(_targets(hosts, machines, ready, state), state.failing)
         prepared = {cell_id: p for item in work for cell_id, p in item.prepared.items()}
         launches: list[_Launch] = []
-        assignments = plan(ready, targets)
+        assignments: list[Assignment] = []
+        for kind in HOST_KINDS:  # §22: each kind of call has its own hosts
+            of_kind = [cell for cell in ready if prepared[cell.cell_id].call.kind == kind]
+            if of_kind:
+                targets = _targets(_of_kind(hosts, kind), machines, of_kind, state)
+                assignments += plan(of_kind, _rest(targets, state.failing))
         if assignments:
             with write(conn):
                 for assignment in assignments:
@@ -587,6 +633,41 @@ class Engine:
             if not replied and cell_id not in leased
         ]
 
+    def _collect_run(
+        self,
+        conn: sqlite3.Connection,
+        run: runs.Run,
+        hosts: dict[str, fleet.Host],
+        machines: dict[str, fleet.Machine],
+        state: _State,
+        wanted: dict[str, int],
+    ) -> tuple[_RunWork, int]:
+        """:meth:`_collect` once per kind of column, so that cells waiting for a
+        busy image server do not hide those a chat host could take now."""
+        kinds = {column_id: kind_of(spec) for column_id, _, spec in run.snapshot.columns}
+        merged = _RunWork(run)
+        merged.stalled = not_started(run.start_after, datetime.now().astimezone())
+        if merged.stalled is not None:
+            return merged, 0
+        skipped = 0
+        for kind in dict.fromkeys(kinds.values()):
+            group = (
+                None
+                if len(set(kinds.values())) == 1
+                else {column_id for column_id, k in kinds.items() if k == kind}
+            )
+            found, count = self._collect(
+                conn, run, hosts, machines, state, wanted[kind], kind, group
+            )
+            skipped += count
+            merged.ready += found.ready
+            merged.prepared |= found.prepared
+            merged.stalled = merged.stalled or found.stalled
+            merged.scanned_far = merged.scanned_far or found.scanned_far
+        if merged.ready:  # something moves: the run is not waiting
+            merged.stalled, merged.scanned_far = None, False
+        return merged, skipped
+
     def _collect(
         self,
         conn: sqlite3.Connection,
@@ -595,8 +676,11 @@ class Engine:
         machines: dict[str, fleet.Machine],
         state: _State,
         wanted: int,
+        kind: str,
+        group: set[str] | None,
     ) -> tuple[_RunWork, int]:
-        """The run's ready cells with their next calls and usable machines.
+        """The ready cells of the columns in ``group`` (None: all) with their
+        next calls and usable machines; ``kind`` is that of their first call.
 
         Cells whose condition is false are skipped here, without a call.
         """
@@ -609,11 +693,11 @@ class Engine:
         if dataset is None or project is None:
             return work, 0
 
-        assessed: dict[tuple[str, ...], list[MachineChoice]] = {}
+        assessed: dict[tuple[str, tuple[str, ...]], list[MachineChoice]] = {}
 
-        def choices_for(models: tuple[str, ...] | None) -> list[MachineChoice]:
-            """Every machine for a call of ``models``; None: whatever model."""
-            key = models if models is not None else ()
+        def choices_for(models: tuple[str, ...] | None, kind: str) -> list[MachineChoice]:
+            """Every machine for a ``kind`` of call of ``models``; None: whatever model."""
+            key = (kind, models if models is not None else ())
             if key not in assessed:
                 found = [
                     assess_machine(
@@ -624,6 +708,7 @@ class Engine:
                         project_machines=project.allowed_machines,
                     )
                     for machine in machines.values()
+                    if hosts[machine.host_id].kind in HOST_KINDS[kind]
                 ]
                 assessed[key] = [
                     replace(choice, reason="its router answered no_eligible_backend")
@@ -634,25 +719,30 @@ class Engine:
                 ]
             return assessed[key]
 
-        def usable_for(models: tuple[str, ...] | None) -> list[fleet.Machine]:
-            return [machines[c.machine_id] for c in choices_for(models) if c.usable]
+        def usable_for(models: tuple[str, ...] | None, kind: str) -> list[fleet.Machine]:
+            return [machines[c.machine_id] for c in choices_for(models, kind) if c.usable]
 
         column_steps = [self._steps_for(spec) for _, _, spec in run.snapshot.columns]
         multi_call = any(steps.multi_call for steps in column_steps)
-        # A column that makes several calls may use other models than the run's.
-        open_ = usable_for(None if multi_call else run.snapshot.models)
-        sticky = {
-            model for run_id, model in state.last_model.values() if multi_call and run_id == run.id
-        }
+        # A column that makes several calls may use other models than the run's,
+        # and an image column names its own.
+        own = multi_call or kind == IMAGE
+        first = _image_models(run) if kind == IMAGE else run.snapshot.models
+        if multi_call:
+            open_ = [m for each in HOST_KINDS for m in usable_for(None, each)]
+        else:
+            open_ = usable_for(None if own else run.snapshot.models, kind)
+        sticky = {model for run_id, model in state.last_model.values() if own and run_id == run.id}
         positions = {column_id: i for i, (column_id, _, _) in enumerate(run.snapshot.columns)}
         skipped = 0
         limit = wanted + _READY_MARGIN
         rows: dict[int, dict[str, str]] = {}
         unserved: tuple[str, ...] = ()
+        unserved_kind = kind
         while True:
             work.ready.clear()
             work.prepared.clear()
-            found = cells.ready_pending_cells(conn, run.id, limit=limit)
+            found = cells.ready_pending_cells(conn, run.id, limit=limit, column_ids=group)
             candidates: list[tuple[cells.Cell, int, dict[str, str], dict[str, cells.RowCell]]] = []
             skipped_now = 0
             for cell in found:
@@ -702,14 +792,18 @@ class Engine:
                     made,
                     escalated,
                     build=build_prompt,
+                    tries=cell.tries,
+                    seed=cell.seed,
                 )
                 call = steps.next_call(cell_state)
-                usable = usable_for(call.models)
+                usable = usable_for(call.models, call.kind)
                 if not usable:
-                    unserved = call.models
+                    unserved, unserved_kind = call.models, call.kind
                     continue
                 # I4: what may not be sent is not offered to the scheduler, nor to a router.
-                call = replace(call, models=permitted_models(call.models))
+                # Cloud tags are Ollama's (§15): an image server's models are its own.
+                if call.kind == CHAT:
+                    call = replace(call, models=permitted_models(call.models))
                 characters = sum(len(message["content"]) for message in call.messages)
                 tokens = math.ceil(characters / 3.5) + call.max_tokens
                 fits = tuple(
@@ -745,10 +839,10 @@ class Engine:
         if found and not work.ready and not in_flight:
             looked_far = limit > wanted + _READY_MARGIN
             if not open_:
-                work.stalled = describe_wait(choices_for(run.snapshot.models))
+                work.stalled = describe_wait(choices_for(first, kind), kind)
             elif unserved:  # names the model no usable machine has
                 work.scanned_far = looked_far
-                work.stalled = describe_wait(choices_for(unserved))
+                work.stalled = describe_wait(choices_for(unserved, unserved_kind), unserved_kind)
             elif too_large:
                 work.scanned_far = looked_far
                 work.stalled = (
@@ -766,6 +860,7 @@ class Engine:
         clock = time.monotonic()
         result: CompletionResult | None = None
         parsed: ParsedAnswer | None = None
+        kept: Kept | None = None
         error = disallowed = None
         try:
             provider = self._provider(launch.host)
@@ -774,7 +869,10 @@ class Engine:
             async with asyncio.timeout(request.timeout_s):
                 if call.prepare is not None:
                     call = await call.prepare()
-                    request = replace(request, messages=call.messages, schema=call.schema)
+                    request = replace(
+                        request, messages=call.messages, schema=call.schema, images=call.images
+                    )
+                    launch = replace(launch, call=call)
                 result = await provider.complete(request)
             parsed = call.parse(result)
             outcome, error = parsed.outcome, parsed.error or None
@@ -791,6 +889,21 @@ class Engine:
             outcome = Outcome.SERVER_ERROR
             error = f"unexpected {type(failure).__name__}"
         entry.replied = True
+        if outcome is Outcome.OK and call.keep is not None:
+            assert result is not None and parsed is not None
+            try:
+                kept = await asyncio.to_thread(
+                    call.keep, result, self.data_dir, launch.project_id
+                )
+                parsed = replace(parsed, value=kept.value)
+            except Exception as failure:  # nothing was stored, so nothing is claimed (I1)
+                log.error(
+                    "the result of cell %s could not be kept: %s",
+                    launch.cell_id,
+                    type(failure).__name__,
+                )
+                outcome = Outcome.SERVER_ERROR
+                error = f"the result could not be stored: {type(failure).__name__}"
         reply = _Reply(
             outcome=outcome,
             started_at=started_at,
@@ -803,17 +916,30 @@ class Engine:
         streak, occurrences = self._remember(launch, reply)
         try:
             avoid = await self._db(
-                partial(_record, launch=launch, reply=reply, streak=streak, occurrences=occurrences)
+                partial(
+                    _record,
+                    launch=launch,
+                    reply=reply,
+                    streak=streak,
+                    occurrences=occurrences,
+                    kept=kept,
+                )
             )
         except sqlite3.OperationalError:
+            if kept is not None:
+                kept.discard()
             raise  # the database's trouble, not this reply's: the cell is asked again
         except Exception as failure:
+            if kept is not None:
+                kept.discard()
             # Asking again would fail the same way for ever: fail the cell (I1).
             kind = type(failure).__name__
             log.error("the reply for cell %s could not be stored: %s", launch.cell_id, kind)
             message = f"the reply could not be stored: {kind}"
             await self._db(lambda conn: cells.fail_cell(conn, launch.cell_id, error=message))
             return
+        if kept is not None and not kept.recorded:  # the cell was no longer leased
+            kept.discard()
         if avoid is not None:
             self._avoid.setdefault(launch.cell_id, set()).add(avoid)
         elif reply.outcome is Outcome.OK:
@@ -862,12 +988,31 @@ class Engine:
         return streak, occurrences
 
 
+def _of_kind(hosts: dict[str, fleet.Host], kind: str) -> dict[str, fleet.Host]:
+    """The hosts that take a ``kind`` of call."""
+    return {host_id: host for host_id, host in hosts.items() if host.kind in HOST_KINDS[kind]}
+
+
+def _kind_of_host(host: fleet.Host | None) -> str:
+    return IMAGE if host is not None and host.kind in HOST_KINDS[IMAGE] else CHAT
+
+
+def _image_models(run: runs.Run) -> tuple[str, ...]:
+    """The models the image columns of a run name."""
+    found = (image_of(spec) for _, _, spec in run.snapshot.columns)
+    return tuple(dict.fromkeys(image.model for image in found if image is not None))
+
+
 def _capacity(hosts: dict[str, fleet.Host], machines: dict[str, fleet.Machine]) -> int:
     """How many requests could be out at once."""
     return sum(
         m.slots
         for m in machines.values()
-        if m.trusted and m.healthy and not m.drained and hosts[m.host_id].enabled
+        if m.trusted
+        and m.healthy
+        and not m.drained
+        and m.host_id in hosts
+        and hosts[m.host_id].enabled
     )
 
 
@@ -906,8 +1051,8 @@ def _targets(
         free = 0 if host.id in state.backing_off else max(0, slots - len(busy))
         contexts = [m.context_length for m in mine if m.context_length is not None]
         served = {tag for m in mine for tag in m.models}
-        busy_model = busy[0] if busy and host.kind == "ollama" else None
-        if not busy and host.kind == "ollama":
+        busy_model = busy[0] if busy and host.kind != "router" else None
+        if not busy and host.kind != "router":
             sticky = _sticky_model(host.id, {m.id for m in mine}, ready, state)
             busy_model = sticky if sticky in served else None
         targets.append(
@@ -963,11 +1108,12 @@ def _lease(
         machine = allowed[0] if len(allowed) == 1 else None
         allow_machines = tuple(m.name for m in allowed)
         allow_models = call.models
+    timeout_s = max(run.snapshot.timeout_s, call.timeout_s or 0.0)
     leased = cells.lease(
         conn,
         run.id,
         assignment.cell_id,
-        lease_seconds=run.snapshot.timeout_s + LEASE_MARGIN_S,
+        lease_seconds=timeout_s + LEASE_MARGIN_S,
         machine_id=machine.id if machine else None,
         machine_name=machine.name if machine else None,
     )
@@ -980,9 +1126,10 @@ def _lease(
         think=call.think,
         max_tokens=call.max_tokens,
         temperature=call.temperature,
-        timeout_s=run.snapshot.timeout_s,
+        timeout_s=timeout_s,
         allow_machines=allow_machines,
         allow_models=allow_models,
+        images=call.images,
     )
     return _Launch(
         assignment.cell_id,
@@ -994,6 +1141,7 @@ def _lease(
         prepared.state,
         call,
         run.snapshot.max_tries,
+        run.project_id,
     )
 
 
@@ -1108,12 +1256,16 @@ def _record(
     reply: _Reply,
     streak: int,
     occurrences: int,
+    kept: Kept | None = None,
 ) -> str | None:
     """Store the attempt and the cell in one transaction (§10).
 
     A reply for a cell that is no longer leased is ignored. Returns the machine
-    this cell should avoid next time, if any.
+    this cell should avoid next time, if any. ``kept`` is recorded with an
+    answer that is stored, and marked so.
     """
+    if kept is not None:
+        kept.recorded = False
     with write(conn):
         try:
             cell = cells.get_cell(conn, launch.cell_id)
@@ -1178,6 +1330,11 @@ def _record(
             )
             said = launch.steps.on_answer(state, launch.call, reply.answer)
             _apply(conn, launch.cell_id, said, by, tries=cell.tries + 1)
+            if launch.call.sources is not None:
+                cells.set_sources(conn, launch.cell_id, launch.call.sources)
+            if kept is not None:
+                kept.record(conn, launch.cell_id, by)
+                kept.recorded = True
             attempt(outcome, None)
             return None
         if outcome is Outcome.INVALID:

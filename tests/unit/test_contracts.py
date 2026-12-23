@@ -126,6 +126,7 @@ EXPECTED_FIELDS = {
         "timeout_s",
         "allow_machines",
         "allow_models",
+        "images",
     ],
     CompletionResult: [
         "text",

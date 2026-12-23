@@ -14,6 +14,12 @@ import pytest
 from cli_helpers import Result, Run
 
 from odt.cli import main
+from odt.contracts import ColumnSpec
+from odt.db import repo_columns, repo_projects
+from odt.domain.extra import is_image
+from odt.engine import open_database, steps
+from odt.engine.steps import PlainSteps
+from odt.ingest import load_dataset
 from odt.testing import FakeServer
 
 _ODT = [sys.executable, "-m", "odt.cli"]
@@ -258,3 +264,38 @@ def test_the_cli_works_without_the_api(
     with pytest.raises(SystemExit) as refused:
         main(["serve"])
     assert refused.value.code == 2
+
+
+def test_an_image_server_is_a_kind_of_host(odt: Run, dead_url: str) -> None:
+    added = odt("host", "add", "pictures", dead_url, "--kind", "sd", "--slots", 2)
+    assert "Added host pictures (sd)." in added.out
+    [host] = _ok(odt("host", "list", "--json")).json()
+    assert (host["name"], host["kind"]) == ("pictures", "sd")
+
+
+def test_a_run_of_image_columns_names_no_model(
+    odt: Run, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§12. The steps that make images are stood in for; no run is worked on."""
+    claims = types.SimpleNamespace(
+        steps_for=lambda column: PlainSteps() if is_image(column) else None
+    )
+    monkeypatch.setattr(steps, "_extensions", lambda: (claims,))
+    conn = open_database(data_dir)
+    try:
+        project = repo_projects.create(conn, "pictures", "image")
+        load_dataset(conn, project.id, b"note\nsynthetic\n", filename="notes.csv")
+        spec = ColumnSpec(name="p", prompt="{note}", extra={"image": {"model": "example/model"}})
+        repo_columns.create_column(conn, project.id, "p", 0, spec)
+        notes = repo_projects.create(conn, "notes")
+        load_dataset(conn, notes.id, b"note\nsynthetic\n", filename="notes.csv")
+        repo_columns.create_column(conn, notes.id, "mood", 0, ColumnSpec("mood", "Mood?"))
+    finally:
+        conn.close()
+
+    ran = _ok(odt("run", "pictures"))
+
+    assert "1 cells, with example/model." in ran.out
+    assert "Created run 1" in ran.out
+    refused = odt("run", "notes")
+    assert refused.code == 1 and "at least one model" in refused.err

@@ -11,6 +11,7 @@ import pytest
 
 from odt.contracts import ColumnSpec, Condition
 from odt.db import repo_columns, repo_datasets, repo_projects, repo_runs
+from odt.domain.extra import image_of
 from odt.ingest import ImportReport, IngestError, V1Project, import_v1
 
 REVIEWS = "11111111-1111-4111-8111-111111111111"
@@ -84,7 +85,16 @@ def test_moved_and_lost_paths_and_image_projects(
     assert pictures.project_id is not None
     stored = repo_projects.get(conn, pictures.project_id)
     assert stored is not None and stored.mode == "image"
-    assert _specs(conn, pictures.project_id)[0].extra == {"ImageParams": '{"width": 512}'}
+    [picture] = _specs(conn, pictures.project_id)
+    assert picture.extra == {
+        "ImageParams": '{"width": 512}',
+        "ImageNaming": "subject",  # v1 kept these two on the project
+        "ImageFormat": "png",
+    }
+    assert picture.explain is False  # §22
+    settings = image_of(picture)
+    assert settings is not None
+    assert (settings.width, settings.name_from, settings.format) == (512, "subject", "png")
     assert any("image" in warning for warning in pictures.warnings)
     assert len(repo_projects.list_projects(conn)) == 3
     assert "context" in report.notes[0] and "Results were not imported" in report.notes[1]

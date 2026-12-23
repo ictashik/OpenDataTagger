@@ -27,6 +27,7 @@ from odt.contracts import (
 from odt.providers._http import (
     CONNECT_TIMEOUT_S,
     PROBE_TIMEOUT_S,
+    attach_images,
     check_response,
     client_timeout,
     completion_body,
@@ -130,7 +131,7 @@ class RouterProvider:
                 request's ``allow_machines`` (I4). The reply is discarded.
         """
         refuse_cloud(request.model, *(request.allow_models or ()))  # I4
-        body = completion_body(request)
+        body = attach_images(completion_body(request), request.images, lambda uri: {"url": uri})
         _refuse_unusable_restriction(request)  # I4: before any row data travels
         headers = _fleet_headers(request)
         async with httpx.AsyncClient(
