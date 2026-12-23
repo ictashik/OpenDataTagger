@@ -11,6 +11,7 @@ from typing import Any
 
 import jsonschema
 
+from odt.config import cloud_models_allowed, cloud_refusal, is_cloud_model
 from odt.contracts import AnswerType, ColumnSpec
 from odt.domain import answer_schema, column_dependencies, resolve_context
 from odt.domain.quality import QualityError, calls_of, quality_of
@@ -36,11 +37,6 @@ class Checked:
     problems: list[Problem]
     compiled: Compiled | None = None
     loaded: LoadedData | None = None
-
-
-def is_cloud_model(tag: str) -> bool:
-    """A tag Ollama serves from its cloud, whatever address the host has."""
-    return tag.endswith(("-cloud", ":cloud"))
 
 
 def _external_refs(schema: Any) -> bool:
@@ -108,16 +104,20 @@ def _plan_problems(plan: dict[str, Any]) -> list[Problem]:
     for place, model in enumerate(run.get("models", [])):
         if not model.strip():
             problems.append(Problem(pointer("run", "models", place), "the tag is blank", "name it"))
-    if run.get("machines") == THIS_COMPUTER:
-        for at, model in _named_models(plan):
-            if is_cloud_model(model.strip()):  # the tag is used stripped
-                problems.append(
-                    Problem(
-                        at,
-                        f"{model!r} runs in Ollama's cloud, not on this computer",
-                        "use a local model, or drop machines: this_computer",
-                    )
+    here = run.get("machines") == THIS_COMPUTER
+    for at, model in _named_models(plan):
+        if not is_cloud_model(model):
+            continue
+        if not cloud_models_allowed():
+            problems.append(Problem(at, cloud_refusal(model), "use a local model"))
+        elif here:  # allowed, but this plan says where its rows stay
+            problems.append(
+                Problem(
+                    at,
+                    f"{model!r} runs in Ollama's cloud, not on this computer",
+                    "use a local model, or drop machines: this_computer",
                 )
+            )
     return problems
 
 

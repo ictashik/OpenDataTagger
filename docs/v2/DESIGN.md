@@ -656,6 +656,12 @@ focus; WCAG AA contrast; tabular numerals; 100,000 rows scroll smoothly.
 - Uploads: size limit (default 50 MB); the filename is kept as a label and never used as a path.
 - Host URLs are set only by the authenticated admin. No endpoint fetches a URL from row data.
 - Logs never contain row data or tokens.
+- **Cloud models stay off (I4).** Ollama serves some tags from its cloud through the local server: names
+  ending `-cloud` or `:cloud`. They are refused at run creation and preview, at plan validation, and at every
+  dispatch (scheduler and provider; a resumed or older run waits and says why). Only
+  `ODT_ALLOW_CLOUD_MODELS=1` in the environment of an ODT process lets that process use them; no plan key, API
+  call or MCP tool does, and a plan with `machines: this_computer` refuses them even then. A tag Ollama marks
+  `remote_host` or `remote_model` under a name that does not say cloud is never listed on its machine.
 
 ## 16. Decisions
 
@@ -1097,7 +1103,7 @@ PLANSPEC.md, the schema and `capabilities()`, exactly as here.
 | Key | Holds | Milestone |
 |---|---|---|
 | `columns[].quality` | at most one of `cascade`, `consensus`, `verify` as in §20 (compiles to `extra.quality`), and optionally `gold` | M3 |
-| `columns[].quality.gold` | `{"source": "human"\|"agent", "labels": [{"row": 0, "value": "yes"}]}` or `{"source": …, "column": "<data column>"}`. `row` is the number `results` returns. Applied to the gold set, not part of the spec | M3 |
+| `columns[].quality.gold` | `{"source": "human"\|"agent", "labels": [{"row": 1, "value": "yes"}]}` or `{"source": …, "column": "<data column>"}`. `row` is the number `results` returns, from 1. Applied to the gold set, not part of the spec | M3 |
 | `references` | `{"embedding_model": "<tag>", "files": ["./codebook.pdf"]}`, under the path rules of PLANSPEC §5 | M4 |
 | `columns[].retrieval` | §23 | M4 |
 | `columns[].image` | output: §22's `extra.image`, `check` included | M4 |
@@ -1141,3 +1147,6 @@ odt ref add PROJECT FILE --embedding-model TAG ; odt ref list|remove
 odt images zip RUN --out images.zip
 odt machine hours HOST/MACHINE 22:00-07:00|always ; odt run … --at TIME
 ```
+
+Rows a person or an agent writes or reads by hand count from 1: a plan's gold, `results`, the labels file
+(`row,value`) and `odt gold`. The HTTP API's `row` and `row_idx` count from 0.
