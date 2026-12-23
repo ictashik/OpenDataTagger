@@ -31,6 +31,15 @@ class PlanError(ValueError):
         super().__init__("; ".join(f"{p.pointer or '/'}: {p.message}" for p in self.problems))
 
 
+class PathRefused(PlanError):
+    """A path that may not be used. ``reason`` says why without quoting it, for
+    a path that came from the data, not from the plan."""
+
+    def __init__(self, at: str, given: str, reason: str, fix: str) -> None:
+        super().__init__([Problem(at, f"{given!r} {reason}", fix)])
+        self.reason = reason
+
+
 def pointer(*parts: str | int) -> str:
     """A JSON pointer (RFC 6901)."""
     return "".join("/" + str(part).replace("~", "~0").replace("/", "~1") for part in parts)

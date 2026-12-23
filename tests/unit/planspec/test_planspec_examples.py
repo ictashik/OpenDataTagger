@@ -7,7 +7,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from planspec_helpers import EXAMPLES, FIXTURES, Runs
+from planspec_helpers import EXAMPLES, FIXTURES, Runs, add_machine
 
 from odt.contracts import AnswerType
 from odt.db import repo_datasets, repo_runs
@@ -18,13 +18,32 @@ ROWS = {
     "abstract-screening": 2,
     "answer-judge": 2,
     "code-audit": 2,
+    "code-list": 2,
+    "codebook-coding": 3,
     "conversation-acts": 4,
     "invoice-extraction": 2,
     "log-lines": 3,
+    "night-shift": 2,
+    "photo-sorting": 2,
+    "picture-cards": 2,
+    "posters": 2,
     "record-matching": 2,
     "synthetic-questions": 100,
     "ticket-triage": 2,
 }
+#: At most this many calls a row, where it is not one a column: a checked image
+#: is up to three generations and three checks, then the caption.
+CALLS_PER_ROW = {"picture-cards": 7}
+
+
+@pytest.fixture
+def studio(conn: sqlite3.Connection, fleet: dict[str, str]) -> None:
+    """An image server and a machine with vision and embedding models, here."""
+    add_machine(
+        conn, "studio", "http://127.0.0.1:7860", kind="sd", models=("stabilityai/sdxl-turbo",)
+    )
+    models = ("qwen2.5vl:7b", "nomic-embed-text:latest")
+    add_machine(conn, "eyes", "http://127.0.0.1:11435", models=models)
 
 
 def test_there_is_a_row_count_for_every_example() -> None:
@@ -33,7 +52,7 @@ def test_there_is_a_row_count_for_every_example() -> None:
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda path: path.stem)
 def test_an_example_validates_compiles_loads_and_applies(
-    path: Path, conn: sqlite3.Connection, fleet: dict[str, str], runs: Runs
+    path: Path, conn: sqlite3.Connection, studio: None, runs: Runs
 ) -> None:
     plan = json.loads(path.read_text(encoding="utf-8"))
     assert validate(plan, FIXTURES) == []
@@ -45,7 +64,7 @@ def test_an_example_validates_compiles_loads_and_applies(
 
     shown = preview(plan, FIXTURES, conn)
     assert shown.problems == ()
-    assert shown.calls == shown.rows * len(compiled.columns)
+    assert shown.calls == shown.rows * CALLS_PER_ROW.get(path.stem, len(compiled.columns))
     assert shown.columns[0].messages is not None
     assert any(machine.eligible for machine in shown.machines)
 
