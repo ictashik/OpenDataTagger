@@ -23,7 +23,7 @@ export function RunInspector() {
     { keys: "R", label: "re-run" },
   ]);
   const { runId, selected, live } = useRunView();
-  const { store } = live;
+  const { store, summary } = live;
   const queryClient = useQueryClient();
   const cell = selected ? store.cell(selected.rowIdx, selected.columnId) : undefined;
 
