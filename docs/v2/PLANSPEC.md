@@ -136,7 +136,7 @@ Why: <why>                    (if given)
 |---|---|---|
 | `cascade` | the `to` models answer again when the first answer is invalid, is one of `values`, or (with `not_sure`) the model says it is not sure | `to`; `values` (`category` and `bool` only); `not_sure` |
 | `consensus` | one more call per voter; the most frequent answer wins, a tie takes the earliest; flagged when fewer than `min_agree` (default: all) agree | `voters` (tags, or `"same"` for the run's model again); `min_agree`. `category`, `bool`, `number`, `labels`, or a `json_schema` list of strings |
-| `verify` | a second model says whether the answer is right; "no" flags the cell and keeps the answer | `by` |
+| `verify` | a second model says whether the answer is right; "no" flags the cell and keeps the answer | `by`; `think` (`off`, `low`, `medium` or `high`; default `low`, whatever the column's `think` is); `max_tokens` (default: automatic) |
 
 The modes compile to the column's `extra.quality`. `gold` does not: it is applied to the project's gold set,
 which no model is shown and which the Arena scores against.

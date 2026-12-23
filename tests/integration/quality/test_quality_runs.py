@@ -24,7 +24,7 @@ from engine_helpers import (
     until,
 )
 
-from odt.contracts import AnswerType, ColumnSpec
+from odt.contracts import AnswerType, ColumnSpec, Think
 from odt.db import repo_attempts, repo_cells, repo_fleet, repo_projects, repo_runs, repo_votes
 from odt.engine import (
     InvalidRequestError,
@@ -63,6 +63,8 @@ def speaking(*models: str, **said: Says | Callable[[dict[str, Any]], Says]) -> F
     ``third``) to what it replies."""
     server = FakeServer(mode="ollama")
     server.model_tags = list(models)
+    # A verdict that thinks asks for 8000 tokens on top of its prompt (§20).
+    server.context_length = 32768
     by_model = {f"{name}-model": what for name, what in said.items()}
 
     def script(model: str, request: dict[str, Any]) -> Says:
@@ -418,6 +420,60 @@ async def test_i1_a_verifier_given_up_flags_the_answer_as_unverified(
     assert view.flag is not None and view.flag.startswith("unverified: ")
     assert calls(server) == [SMALL, BIG, BIG, BIG]
     assert said(votes) == [("answer", "good", SMALL)]
+
+
+@pytest.mark.parametrize(
+    ("columns_own", "checkers_own", "answer_body", "verdict_body"),
+    [
+        ({}, {}, ("none", 1024), ("low", 8000)),
+        ({"max_tokens": 100}, {}, ("none", 100), ("low", 8000)),
+        ({"think": Think.HIGH}, {"think": "off"}, ("high", 8000), ("none", 1024)),
+        ({}, {"think": "medium", "max_tokens": 2048}, ("none", 1024), ("medium", 2048)),
+        ({}, {"max_tokens": 100}, ("none", 1024), ("low", 512)),
+    ],
+    ids=["unsaid", "column limit", "checker off", "both said", "floor"],
+)
+async def test_the_verdict_call_thinks_and_is_limited_as_the_check_says(
+    conn: sqlite3.Connection,
+    data_dir: Path,
+    fleet: Fleet,
+    columns_own: dict[str, Any],
+    checkers_own: dict[str, Any],
+    answer_body: tuple[str, int],
+    verdict_body: tuple[str, int],
+) -> None:
+    server = speaking(SMALL, BIG, small=reply("good"), big=verdict(True, "fine"))
+    column = category(quality={"verify": {"by": [BIG], **checkers_own}}, **columns_own)
+    _, view, _ = await one_cell(conn, data_dir, fleet, server, column)
+
+    assert (view.status, view.flag) == ("done", None)
+    bodies = [request.json_body() for request in completions(server)]
+    assert [(body["reasoning_effort"], body["max_tokens"]) for body in bodies] == [
+        answer_body,
+        verdict_body,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("checkers_own", "flagged"), [({}, False), ({"think": "off"}, True)], ids=["unsaid", "off"]
+)
+async def test_i1_a_checker_that_must_think_is_read_unless_told_not_to(
+    conn: sqlite3.Connection,
+    data_dir: Path,
+    fleet: Fleet,
+    checkers_own: dict[str, Any],
+    flagged: bool,
+) -> None:
+    def must_think(request: dict[str, Any]) -> Says:
+        return "" if request["reasoning_effort"] == "none" else verdict(True, "fine")
+
+    server = speaking(SMALL, BIG, small=reply("good"), big=must_think)
+    column = category(quality={"verify": {"by": [BIG], **checkers_own}})
+    _, view, votes = await one_cell(conn, data_dir, fleet, server, column)
+
+    assert (view.status, view.value) == ("done", "good")
+    assert (view.flag or "").startswith("unverified: ") is flagged
+    assert [role for role, _, _ in said(votes)] == ["answer"] + ([] if flagged else ["verdict"])
 
 
 async def test_i1_a_column_with_verify_and_no_first_answer_fails(

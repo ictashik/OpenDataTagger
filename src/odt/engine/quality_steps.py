@@ -177,6 +177,9 @@ class VerifySteps(_QualitySteps):
         record, context = record_and_context(
             state.snapshot, state.position, state.input_columns, state.row, state.outputs
         )
+        # The reviewer is another model doing another job: how it thinks, and so
+        # how much it may write, is the verify setting's, not the column's (§20).
+        judging = replace(spec, think=self.mode.think, max_tokens=self.mode.max_tokens)
         return Call(
             role="verdict",
             models=self.mode.by,
@@ -184,8 +187,8 @@ class VerifySteps(_QualitySteps):
                 record, context, spec.prompt, held[0].value, before_task=state.before_task
             ),
             schema=dict(VERIFY_SCHEMA),
-            think=spec.think,
-            max_tokens=max(max_tokens_for(spec), VERDICT_TOKENS),
+            think=judging.think,
+            max_tokens=max(max_tokens_for(judging), VERDICT_TOKENS),
             temperature=spec.temperature,
             parse=parse_verdict,
         )
