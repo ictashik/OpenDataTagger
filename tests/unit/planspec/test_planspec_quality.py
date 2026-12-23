@@ -52,6 +52,7 @@ def labels(*values: tuple[int, Any], source: str = "human") -> dict[str, Any]:
         {"cascade": {"to": [BIG], "values": ["unsure"], "not_sure": True}},
         {"consensus": {"voters": [BIG, "same"], "min_agree": 2}},
         {"verify": {"by": [BIG]}},
+        {"verify": {"by": [BIG], "think": "off", "max_tokens": 2048}},
     ],
 )
 def test_a_mode_compiles_to_extra_quality(modes: dict[str, Any], tmp_path: Path) -> None:
@@ -100,6 +101,9 @@ def test_a_label_is_written_as_the_column_answers() -> None:
         ({"cascade": {"to": [BIG], "values": ["maybe"]}}, "/columns/0/quality/cascade/values"),
         ({"consensus": {"voters": [BIG], "min_agree": 5}}, "/columns/0/quality/consensus/min_agree"),
         ({"verify": {"by": [BIG], "how": 1}}, "/columns/0/quality/verify/how"),
+        ({"verify": {"by": [BIG], "think": "none"}}, "/columns/0/quality/verify/think"),
+        ({"verify": {"by": [BIG], "max_tokens": 0}}, "/columns/0/quality/verify/max_tokens"),
+        ({"verify": {"by": [BIG], "max_tokens": 200001}}, "/columns/0/quality/verify/max_tokens"),
         ({"vote": {}}, "/columns/0/quality/vote"),
         ({"gold": {"source": "human"}}, "/columns/0/quality/gold"),
         ({"gold": {"source": "me", "column": "note"}}, "/columns/0/quality/gold/source"),
