@@ -43,6 +43,7 @@ def test_every_route_of_the_design_exists() -> None:
     POST /api/projects/1/preview
     GET /api/projects/1/runs
     POST /api/projects/1/runs
+    POST /api/projects/1/runs/preview
     GET /api/runs/1
     POST /api/runs/1/pause
     POST /api/runs/1/resume
