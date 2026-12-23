@@ -96,6 +96,15 @@ def current_dataset(conn: sqlite3.Connection, project_id: str) -> repo_datasets.
     return dataset
 
 
+def own_dataset(conn: sqlite3.Connection, project_id: str, dataset_id: str) -> repo_datasets.Dataset:
+    """The project's dataset ``dataset_id``; labels pinned to another project's
+    data are refused, as unknown ones are."""
+    dataset = repo_datasets.get_dataset(conn, dataset_id)
+    if dataset is None or dataset.project_id != project_id:
+        raise NotFoundError(f"the project has no dataset with id {dataset_id}")
+    return dataset
+
+
 def sampled_order(column_id: str, dataset_id: str, rows: int) -> list[int]:
     """Every row index in an order that looks random and never changes, so that
     a labeller sees a sample of the data and can stop at any point."""
@@ -176,6 +185,8 @@ def set_labels(
         found = target(conn, project_id, column_id)
         if dataset_id is None:
             dataset_id = current_dataset(conn, project_id).id
+        else:
+            dataset_id = own_dataset(conn, project_id, dataset_id).id
         total = repo_datasets.count_rows(conn, dataset_id)
         stored = removed = kept = 0
         rejected: list[Rejected] = []
@@ -249,12 +260,17 @@ def labels_from_column(
     data_column: str,
     *,
     source: str = "human",
+    dataset_id: str | None = None,
 ) -> Changes:
     """A column of the data holds the right answers. Refused when the model
-    would be shown it: it would be scored on copying."""
+    would be shown it: it would be scored on copying. ``dataset_id`` reads that
+    dataset's rows instead of the project's current data."""
     with write(conn):
         found = target(conn, project_id, column_id)
-        dataset = current_dataset(conn, project_id)
+        if dataset_id is None:
+            dataset = current_dataset(conn, project_id)
+        else:
+            dataset = own_dataset(conn, project_id, dataset_id)
         if data_column not in dataset.columns:
             raise InvalidRequestError(
                 f"the data has no column {data_column!r}; it has {', '.join(dataset.columns)}"
@@ -295,9 +311,11 @@ def labels_from_file(
     *,
     source: str = "human",
 ) -> Changes:
-    """A table with the columns ``row`` and ``value``. A row is its index from 0,
-    as ``odt gold show`` and the web API give it: one less than the number MCP's
-    results give. An empty value is left out."""
+    """A table with the columns ``row`` and ``value``. A person writes it, so a
+    row counts from 1, as in ``odt gold show``, a plan's gold and results. A row
+    0 means the file counts from 0: nothing is stored. An empty value is left
+    out. The rows of the returned ``rejected`` are indexes from 0, like every
+    other function here, except those that are not a row at all (text)."""
     table = read_table(path)
     if not set(FILE_COLUMNS) <= set(table.columns):
         raise InvalidRequestError("the labels file needs the columns row and value")
@@ -306,10 +324,15 @@ def labels_from_file(
     skipped = 0
     for line in table.rows:
         row, value = line.get("row", "").strip(), line.get("value", "")
+        number = int(row) if row.isascii() and row.isdigit() and len(row) < 19 else None
+        if number == 0:  # the rest would land one row off, and nobody would see it
+            raise InvalidRequestError(
+                "rows count from 1, and this file has a row 0: nothing was stored"
+            )
         if not value.strip():
             skipped += 1
-        elif row.isascii() and row.isdigit() and len(row) < 19:
-            labels.append((int(row), value))
+        elif number is not None:
+            labels.append((number - 1, value))
         else:
             rejected.append(Rejected(row, value, "row is not a whole number"))
     changes = set_labels(conn, project_id, column_id, labels, source=source)
