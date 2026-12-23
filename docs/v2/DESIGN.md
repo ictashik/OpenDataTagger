@@ -1141,6 +1141,7 @@ M4  GET      /api/images?project_id&filter&offset&limit     GET /api/images/{id}
     GET      /api/hosts/{id}/models           POST /api/hosts/{id}/models/pull {name, kind?: model|lora, token?}
     GET      /api/hosts/{id}/models/pull/{job}
     DELETE   /api/hosts/{id}/models?name=
+    GET      /api/hosts/{id}/activity             an sd host: what it is doing, its log, its machine's load
     PATCH    /api/machines/{id}               also {hours?}
     POST     /api/projects/{id}/runs          also {seeds_from?, start_after?}
 ```
