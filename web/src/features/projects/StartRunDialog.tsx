@@ -8,6 +8,8 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Checkbox, Input } from "@/components/ui/input";
 import { formatCount } from "@/lib/format";
 import { roleInWords } from "@/features/quality/flag-in-words";
+import { startAfter } from "@/features/schedule/hours";
+import { StartAt } from "@/features/schedule/StartAt";
 import { keys, type Host, type Project } from "./data";
 import { knownModels } from "./machines";
 
@@ -34,6 +36,9 @@ function Choices({
   );
   const [sample, setSample] = useState(startAsSample);
   const [rows, setRows] = useState(String(DEFAULT_SAMPLE));
+  const [at, setAt] = useState<string | null>(null);
+  const when = startAfter(at);
+  const later = when.start ? { start_after: when.start } : {};
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -52,16 +57,22 @@ function Choices({
   // engine's alone now (I4), so the dialog asks instead of repeating it. Under
   // keys.project, so saving a column's quality (which invalidates it) refreshes.
   const preview = useQuery({
-    queryKey: [...keys.project(project.id), "run-preview", models.join(","), sample ? wanted : null],
+    queryKey: [
+      ...keys.project(project.id),
+      "run-preview",
+      models.join(","),
+      sample ? wanted : null,
+      when.start,
+    ],
     queryFn: () =>
       unwrap(
         api.POST("/api/projects/{project_id}/runs/preview", {
           params: { path: { project_id: project.id } },
-          body: { models, sample_rows: sample ? wanted : null, priority: 0 },
+          body: { models, sample_rows: sample ? wanted : null, priority: 0, ...later },
         }),
       ),
     placeholderData: keepPreviousData,
-    enabled: models.length > 0 && rowsValid && !blocker,
+    enabled: models.length > 0 && rowsValid && !blocker && !when.problem,
   });
 
   const start = useMutation({
@@ -69,7 +80,7 @@ function Choices({
       unwrap(
         api.POST("/api/projects/{project_id}/runs", {
           params: { path: { project_id: project.id } },
-          body: { models, sample_rows: sample ? wanted : null, priority: 0 },
+          body: { models, sample_rows: sample ? wanted : null, priority: 0, ...later },
         }),
       ),
     onSuccess: async (run) => {
@@ -81,7 +92,7 @@ function Choices({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!blocker && models.length > 0 && rowsValid) start.mutate();
+    if (!blocker && models.length > 0 && rowsValid && !when.problem) start.mutate();
   };
 
   return (
@@ -134,6 +145,8 @@ function Choices({
           </label>
         ))}
       </fieldset>
+
+      <StartAt value={at} problem={when.problem} onChange={setAt} />
 
       <section aria-label="Machines" className="grid gap-1">
         <h3 className="font-semibold">Machines</h3>
@@ -203,9 +216,17 @@ function Choices({
         <Button
           type="submit"
           variant="primary"
-          disabled={!!blocker || models.length === 0 || !rowsValid || start.isPending}
+          disabled={
+            !!blocker || models.length === 0 || !rowsValid || !!when.problem || start.isPending
+          }
         >
-          {start.isPending ? "Starting…" : sample ? "Run the sample" : "Start the run"}
+          {start.isPending
+            ? "Starting…"
+            : at !== null
+              ? "Schedule it"
+              : sample
+                ? "Run the sample"
+                : "Start the run"}
         </Button>
       </div>
     </form>
