@@ -30,9 +30,9 @@ const STEADY_ROWS = 3;
 /** Shows a sliver of the column before the one followed. */
 const LEAD = 48;
 /** Under this a row, following the work sideways only sways the view. */
-const QUICK_ROW_MS = 4_000;
+const QUICK_ROW_MS = 1_500;
 /** Over this a row, it is followed again. Between the two, nothing changes. */
-const CALM_ROW_MS = 6_000;
+const CALM_ROW_MS = 2_500;
 
 export function isQuick(cellsPerMin: number, answers: number, was: boolean): boolean {
   if (cellsPerMin <= 0) return was;

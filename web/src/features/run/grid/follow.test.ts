@@ -64,11 +64,12 @@ describe("where tracking looks", () => {
     expect(aim([at(6, 0)], quick, { top: 0, left: 112 }).left).toBe(112);
   });
 
-  it("calls a row under four seconds quick, and calm again over six", () => {
+  it("calls a row under a second and a half quick, and calm again over two and a half", () => {
     expect(isQuick(480, 8, false)).toBe(true); // 1 s a row
-    expect(isQuick(96, 8, false)).toBe(false); // 5 s a row
-    expect(isQuick(96, 8, true)).toBe(true);
-    expect(isQuick(60, 8, true)).toBe(false); // 8 s a row
+    expect(isQuick(150, 8, false)).toBe(false); // 3.2 s a row: followed sideways
+    expect(isQuick(240, 8, false)).toBe(false); // 2 s a row
+    expect(isQuick(240, 8, true)).toBe(true);
+    expect(isQuick(150, 8, true)).toBe(false);
     expect(isQuick(0, 8, true)).toBe(true); // no rate yet
   });
 });
