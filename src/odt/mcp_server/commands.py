@@ -53,12 +53,25 @@ def _print_preview(preview: dict[str, Any]) -> None:
     if preview["machines"]["used"] or preview["machines"]["excluded"]:
         print("\nMachines:")
         _print_machines(preview["machines"])
+    if preview["needs"]:
+        print("\nModels each column needs:")
+        for need in preview["needs"]:
+            said = ", ".join(need["machines"]) or "no machine has it; the run will wait"
+            models = " or ".join(need["models"])
+            print(f"  {need['column']}, {need['role']}: {models}: {said}")
     _print_skipped(preview["skipped_files"])
 
 
 def _print_submitted(result: dict[str, Any]) -> None:
     run = result["run"]
     print(f"Project {result['project']['name']} ({result['project']['id']}).")
+    for gold in result["gold"]:
+        line = f"Gold of {gold['column']!r}: {gold['stored']} labels stored as {gold['source']}"
+        if gold["kept_human"]:
+            line += f", {gold['kept_human']} left as a person set them"
+        if gold["rejected"]:
+            line += f", {gold['rejected']} values do not fit the column"
+        print(f"{line}.")
     if run is None:
         print("The plan has no run, so nothing was started.")
         return

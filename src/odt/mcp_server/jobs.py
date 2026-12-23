@@ -21,6 +21,8 @@ from odt.engine import create_run, engine_is_running, open_database, run_summary
 
 #: A plan file larger than this is not a plan.
 PLAN_BYTES = 20_000_000
+#: Rows named one by one in a result.
+_LISTED = 20
 
 ENGINE_RUNNING = "running"
 ENGINE_STOPPED = "not running. Start it in a terminal: odt serve (or odt engine)"
@@ -172,6 +174,15 @@ def _machines_json(choices: Sequence[planspec.MachineChoice]) -> dict[str, Any]:
     }
 
 
+def _need_json(need: planspec.Need) -> dict[str, Any]:
+    return {
+        "column": need.column,
+        "role": need.role,
+        "models": list(need.models),
+        "machines": [choice.name for choice in need.machines if choice.eligible],
+    }
+
+
 def validate(plan: Any, base: Path, roots: Sequence[Path] | None) -> dict[str, Any]:
     """Every problem of a plan, or what it would do. Changes nothing."""
     with database() as conn:
@@ -184,6 +195,7 @@ def validate(plan: Any, base: Path, roots: Sequence[Path] | None) -> dict[str, A
             "calls": found.calls,
             "columns": [_column_json(column) for column in found.columns],
             "machines": _machines_json(found.machines),
+            "needs": [_need_json(need) for need in found.needs],
             "skipped_files": [asdict(skipped) for skipped in found.skipped_files],
         }
     return {
@@ -211,10 +223,30 @@ def _create_run(
     return created.run_id
 
 
+def _gold_json(labelled: planspec.AppliedGold) -> dict[str, Any]:
+    """Rows, not values: a value of the answer column is the person's data,
+    which a result gives only when asked (PLANSPEC §5)."""
+    return {
+        "column": labelled.column,
+        "source": labelled.source,
+        "stored": labelled.stored,
+        "kept_human": labelled.kept_human,
+        "skipped": labelled.skipped,
+        "rejected": len(labelled.rejected),
+        "rejected_rows": [item.row for item in labelled.rejected[:_LISTED]],
+    }
+
+
 def submit(
-    plan: Any, base: Path, roots: Sequence[Path] | None, *, force_new_run: bool = False
+    plan: Any,
+    base: Path,
+    roots: Sequence[Path] | None,
+    *,
+    force_new_run: bool = False,
+    gold_source: str | None = None,
 ) -> dict[str, Any]:
-    """Apply a plan (PLANSPEC §4). Raises ``PlanError`` and changes nothing."""
+    """Apply a plan (PLANSPEC §4). Raises ``PlanError`` and changes nothing.
+    ``gold_source``: see ``planspec.apply``."""
     with database() as conn:
         applied = planspec.apply(
             plan,
@@ -223,6 +255,7 @@ def submit(
             create_run=_create_run,
             force_new_run=force_new_run,
             roots=roots,
+            gold_source=gold_source,
         )
         project = repo_projects.get(conn, applied.project_id)
         run = None if applied.run_id is None else run_summary(conn, applied.run_id)
@@ -242,6 +275,7 @@ def submit(
         "cells": 0 if run is None else run.counts.total,
         "skipped_files": [asdict(skipped) for skipped in applied.skipped_files],
         "warnings": list(applied.warnings),
+        "gold": [_gold_json(labelled) for labelled in applied.gold],
         "machines": _machines_json(applied.machines),
         "engine": engine_state(),
     }
