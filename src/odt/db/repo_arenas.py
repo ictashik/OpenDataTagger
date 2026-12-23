@@ -87,3 +87,16 @@ def list_for_project(conn: sqlite3.Connection, project_id: str) -> list[Arena]:
         f"{_SELECT} WHERE project_id = ? ORDER BY created_at DESC, rowid DESC", (project_id,)
     )
     return [_arena(row) for row in rows]
+
+
+def attempt_totals(conn: sqlite3.Connection, run_id: str, column_id: str) -> dict[int, tuple[int, int]]:
+    """``{cell_id: (milliseconds, tokens)}``: what every attempt on each cell of
+    one column of a run cost together. Cells never asked are left out."""
+    rows = conn.execute(
+        "SELECT c.id, COALESCE(SUM(a.elapsed_ms), 0),"
+        " COALESCE(SUM(COALESCE(a.prompt_tokens, 0) + COALESCE(a.completion_tokens, 0)), 0)"
+        " FROM cells c JOIN attempts a ON a.cell_id = c.id"
+        " WHERE c.run_id = ? AND c.column_id = ? GROUP BY c.id",
+        (run_id, column_id),
+    )
+    return {int(row[0]): (int(row[1]), int(row[2])) for row in rows}
