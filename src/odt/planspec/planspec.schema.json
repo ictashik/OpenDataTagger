@@ -198,7 +198,13 @@
           "additionalProperties": false,
           "required": ["by"],
           "description": "A second model says whether the answer is right. It only flags.",
-          "properties": { "by": { "$ref": "#/$defs/tags" } }
+          "properties": {
+            "by": { "$ref": "#/$defs/tags" },
+            "items": {
+              "type": "boolean",
+              "description": "Check each item of a list answer with its own call. For labels or another array answer."
+            }
+          }
         },
         "gold": { "$ref": "#/$defs/gold" }
       },

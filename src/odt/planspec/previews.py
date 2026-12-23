@@ -18,7 +18,14 @@ from odt.domain import (
     render_prompt,
     resolve_context,
 )
-from odt.domain.quality import calls_of, first_call_additions, max_calls, quality_of
+from odt.domain.quality import (
+    Verify,
+    calls_of,
+    first_call_additions,
+    item_limit,
+    max_calls,
+    quality_of,
+)
 from odt.planspec.checks import check
 from odt.planspec.compiler import Compiled
 from odt.planspec.data import SkippedFile
@@ -58,7 +65,9 @@ class Preview:
     columns: tuple[ColumnPreview, ...] = ()
     rows: int = 0  # rows the run would cover
     calls: int = 0
-    """At most: rows × the calls of every column, tries again not counted."""
+    """At most: rows × the calls of every column, tries again not counted. A list
+    verified item by item with no ``maxItems`` counts one item; its column's note
+    says so."""
     machines: tuple[MachineChoice, ...] = ()  # empty without a database
     skipped_files: tuple[SkippedFile, ...] = ()
     needs: tuple[Need, ...] = ()
@@ -100,6 +109,10 @@ def _columns(
                 spec, record, context, earlier, after_task=additions.get("after_task", ())
             )
         schema = build_schema(spec, first_call_additions(spec).get("extra"))
+        mode = quality_of(spec)
+        if isinstance(mode, Verify) and mode.items and item_limit(spec) is None:
+            unbounded = "one check for each item of the answer: the calls can be more than counted"
+            note = f"{note}; {unbounded}" if note else unbounded
         previews.append(ColumnPreview(spec, schema, messages, note))
         outputs.append(spec.name)
         values[spec.name] = f"<answer of {spec.name}>"
@@ -183,7 +196,7 @@ def preview(
         input_columns=table.columns,
         columns=_columns(compiled, table.columns, table.rows[0]),
         rows=rows,
-        calls=rows * sum(max_calls(quality_of(spec)) for spec in compiled.columns),
+        calls=rows * sum(max_calls(quality_of(spec), spec) for spec in compiled.columns),
         machines=tuple(machines),
         skipped_files=loaded.skipped,
         needs=needs,

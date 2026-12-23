@@ -302,3 +302,17 @@ def test_a_plan_without_quality_needs_nothing_extra(
     shown = preview(plan(), tmp_path, conn)
 
     assert (shown.calls, shown.needs) == (3, ())
+
+
+def test_a_list_checked_item_by_item_counts_its_calls(tmp_path: Path) -> None:
+    items = {"verify": {"by": [BIG], "items": True}}
+    labels_column = column(name="tags", type="labels", options=["a", "b", "c"], quality=items)
+    open_list = column(name="open", type="json", json_schema={"type": "array"}, quality=items)
+
+    shown = preview(with_columns(labels_column, open_list), tmp_path)
+
+    assert shown.problems == ()
+    # Three rows; the list without a limit counts one item.
+    assert shown.calls == 3 * ((1 + 3) + 2)
+    assert shown.columns[0].note == ""
+    assert "calls can be more than counted" in shown.columns[1].note
