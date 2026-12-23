@@ -44,6 +44,20 @@ describe("fleet", () => {
     );
   });
 
+  it("shows the cells and tokens of each machine", async () => {
+    fakeApi({
+      "GET /api/hosts": [host("a", [machine("a")]), host("b", [machine("b")])],
+      "GET /api/machines/usage": [
+        { machine_id: "m-a", cells: 1200, prompt_tokens: 34567, completion_tokens: 890 },
+      ],
+    });
+    renderApp("/fleet");
+    expect(await screen.findByText("34,567 / 890")).toBeInTheDocument();
+    const [a, b] = screen.getAllByRole("row").slice(1);
+    expect(a).toHaveTextContent("1,200");
+    expect(within(b).getByText("0 / 0")).toBeInTheDocument();
+  });
+
   it("adds a host, probes it and says when it does not answer", async () => {
     const user = userEvent.setup();
     const added = host("new", []);
