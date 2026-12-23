@@ -95,6 +95,8 @@ test("on a computer: from an empty server to an exported file", async ({ page })
   await editor.getByRole("button", { name: "Add column" }).click();
   await expect(editor.getByRole("status")).toHaveText("Saved");
   await page.getByRole("button", { name: "+ Add a column" }).click();
+  // The new, empty form replaces the saved one a moment later; type only into the new one.
+  await expect(editor.getByRole("button", { name: "Add column" })).toBeVisible();
   await editor.getByRole("textbox", { name: "Name", exact: true }).fill("urgent");
   await editor.getByLabel("Answer type").selectOption({ label: "Yes or no" });
   await editor.getByRole("textbox", { name: "Prompt" }).fill("Is {note} urgent?");
