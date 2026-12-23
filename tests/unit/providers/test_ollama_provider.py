@@ -181,6 +181,7 @@ async def test_completion_result_fields(make_request: Any) -> None:
     assert result.finish_reason == "stop"
     assert result.elapsed_ms >= 0
     assert result.thinking_chars == 0
+    assert result.thinking == ""
 
 
 async def test_thinking_text_is_counted_not_answered(make_request: Any) -> None:
@@ -191,6 +192,7 @@ async def test_thinking_text_is_counted_not_answered(make_request: Any) -> None:
     result = await provider.complete(make_request())
 
     assert result.thinking_chars == 42
+    assert result.thinking == "x" * 42
     assert result.text == server.reply_content  # the thinking stays out of the answer
 
 
@@ -203,6 +205,30 @@ async def test_thinking_falls_back_to_reasoning_content_field(make_request: Any)
     result = await provider.complete(make_request())
 
     assert result.thinking_chars == 5
+    assert result.thinking == "y" * 5
+
+
+async def test_long_thinking_is_cut_and_its_whole_length_kept(make_request: Any) -> None:
+    server = FakeServer(mode="ollama")
+    server.thinking_text = "a" * 16_384 + "b" * 100
+    provider = _provider(server)
+
+    result = await provider.complete(make_request())
+
+    assert result.thinking == "a" * 16_384
+    assert result.thinking_chars == 16_484
+
+
+async def test_half_a_surrogate_pair_in_thinking_can_still_be_stored(make_request: Any) -> None:
+    server = FakeServer(mode="ollama")
+    server.thinking_text = "before \ud800 after \U0001f600"
+    provider = _provider(server)
+
+    result = await provider.complete(make_request())
+
+    assert result.thinking == "before \ufffd after \U0001f600"
+    assert result.thinking_chars == len(result.thinking)
+    result.thinking.encode("utf-8")  # raises if it cannot be stored
 
 
 async def test_finish_reason_length_is_passed_through(make_request: Any) -> None:

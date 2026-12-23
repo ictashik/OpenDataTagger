@@ -41,6 +41,36 @@ describe("inspector", () => {
     expect(within(panel).getByText("About item 1")).toBeVisible();
   });
 
+  it("shows an attempt's thinking closed, with its characters and no token count of its own", async () => {
+    const text = "synthetic reasoning";
+    const { panel, user } = await open({ thinking: { text, chars: text.length } });
+    await user.keyboard("j");
+    await user.click(await within(panel).findByText("Attempts (1)"));
+    const summary = within(panel).getByText(/^Thinking/, { selector: "summary" });
+    expect(summary).toHaveTextContent(
+      "Thinking · 19 characters · part of 3 output tokens, not counted apart",
+    );
+    expect(within(panel).getByText(text)).not.toBeVisible();
+    await user.click(summary);
+    expect(within(panel).getByText(text)).toBeVisible();
+  });
+
+  it("says how much of a cut thinking text it holds", async () => {
+    const { panel, user } = await open({ thinking: { text: "cut \u{1F600}", chars: 20000 } });
+    await user.keyboard("j");
+    await user.click(await within(panel).findByText("Attempts (1)"));
+    expect(within(panel).getByText(/^Thinking/, { selector: "summary" })).toHaveTextContent(
+      "first 5 of 20,000 characters",
+    );
+  });
+
+  it("shows nothing about thinking when an attempt has none", async () => {
+    const { panel, user } = await open();
+    await user.keyboard("j");
+    await user.click(await within(panel).findByText("Attempts (1)"));
+    expect(within(panel).queryByText(/Thinking/)).toBeNull();
+  });
+
   it("test_i2_shows_the_row_and_column_the_run_started_with", async () => {
     const { panel, user, server } = await open({ projectChanged: true });
     await user.keyboard("j");
