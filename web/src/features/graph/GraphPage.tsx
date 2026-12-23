@@ -7,12 +7,18 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api, unwrap } from "@/api/client";
+import { useKeyHints } from "@/components/shell-slots";
 import { EmptyState, InlineError, QueryState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { keys, useProjectScreen } from "@/features/projects/data";
 import GraphCanvas from "./GraphCanvas";
 import { ViewSwitch } from "./ViewSwitch";
 import { apply, describe, inverse, type Change, type Graph } from "./wires";
+
+const HINTS = [
+  { keys: "⌫", label: "remove the selected wire" },
+  { keys: "←↑↓→", label: "move the selected column" },
+];
 
 interface Saved {
   text: string;
@@ -145,6 +151,7 @@ function Graphed({ projectId }: { projectId: string }) {
 export default function GraphPage() {
   const { projectId = "" } = useParams();
   useProjectScreen(projectId);
+  useKeyHints(HINTS);
   return (
     <div className="flex h-full min-h-0 flex-col gap-2 p-4">
       <div className="flex flex-wrap items-center gap-2">
