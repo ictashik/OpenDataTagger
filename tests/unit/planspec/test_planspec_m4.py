@@ -4,6 +4,7 @@ image inputs and ``data.images``. Synthetic data only."""
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,8 +12,9 @@ import pytest
 from PIL import Image
 from planspec_helpers import Runs, add_machine, column, plan
 
-from odt.db import repo_datasets, repo_projects, repo_reference, repo_runs
-from odt.planspec import PlanError, Problem, apply, compile, preview, validate
+from odt.db import repo_datasets, repo_fleet, repo_projects, repo_reference, repo_runs
+from odt.domain import schedule
+from odt.planspec import PlanError, Problem, apply, compile, machines, preview, validate
 
 CHAT = "qwen3:8b"
 VISION = "see:7b"
@@ -218,6 +220,26 @@ CASES: list[tuple[str, dict[str, Any], str]] = [
     ),
     ("references nobody reads", plan(references={"embedding_model": EMBED, "files": ["./rules.md"]}), "/references"),
     ("a schedule", plan(run={"models": ["m"], "schedule": {}}), "/run/schedule"),
+    (
+        "a schedule without an offset",
+        plan(run={"models": ["m"], "schedule": {"start_after": "2026-12-24T22:00:00"}}),
+        "/run/schedule/start_after",
+    ),
+    (
+        "a schedule that is not a time",
+        plan(run={"models": ["m"], "schedule": {"start_after": "tomorrow"}}),
+        "/run/schedule/start_after",
+    ),
+    (
+        "a schedule with another key",
+        plan(
+            run={
+                "models": ["m"],
+                "schedule": {"start_after": "2026-12-24T22:00:00+00:00", "hours": []},
+            }
+        ),
+        "/run/schedule/hours",
+    ),
 ]
 
 
@@ -633,3 +655,69 @@ def test_data_images_are_copied_and_the_same_data_is_the_same_dataset(
     save_picture(base / "photos" / "a.png", 99)  # the same path, another picture
     changed = apply(value, conn, base, create_run=runs)
     assert changed.dataset_id != first.dataset_id and changed.run_id != first.run_id
+
+
+# --- schedule ------------------------------------------------------------------------
+
+
+def test_run_schedule_compiles_to_the_start_time() -> None:
+    start = "2030-01-01T00:00:00+00:00"
+    value = plan(run={"models": [CHAT], "schedule": {"start_after": start}})
+    assert compile(value).run is not None and compile(value).run.start_after == start
+    assert compile(plan(run={"models": [CHAT]})).run.start_after is None
+
+
+def test_a_scheduled_plan_is_another_run_from_an_unscheduled_one(
+    conn: sqlite3.Connection, studio: dict[str, str], base: Path, runs: Runs
+) -> None:
+    start = "2030-01-01T00:00:00+00:00"
+    scheduled = plan(run={"models": [CHAT], "schedule": {"start_after": start}})
+
+    first = apply(scheduled, conn, base, create_run=runs)
+    assert first.run_id is not None and not first.existing
+    assert runs.calls[-1]["start_after"] == start
+    stored = repo_runs.get_run(conn, first.run_id)
+    assert stored is not None and stored.start_after is not None
+    assert datetime.fromisoformat(stored.start_after) == datetime.fromisoformat(start)
+
+    assert apply(scheduled, conn, base, create_run=runs).existing
+
+    # the same instant, written in another offset, is the same run
+    same = plan(run={"models": [CHAT], "schedule": {"start_after": "2030-01-01T01:00:00+01:00"}})
+    assert apply(same, conn, base, create_run=runs).existing
+
+    # another time is another run, and so is no time at all
+    later = plan(run={"models": [CHAT], "schedule": {"start_after": "2030-01-02T00:00:00+00:00"}})
+    third = apply(later, conn, base, create_run=runs)
+    assert third.run_id != first.run_id and not third.existing
+    assert not apply(plan(run={"models": [CHAT]}), conn, base, create_run=runs).existing
+
+
+def test_the_preview_judges_a_machines_hours_at_the_start_time(
+    conn: sqlite3.Connection, base: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The machine works 22:00-07:00. The preview of a run starting at 23:00
+    counts it; one starting at noon, or with no schedule, does not."""
+    noon = datetime(2026, 1, 5, 12, 0).astimezone()
+    monkeypatch.setattr(machines, "local_now", lambda: noon)
+    machine = add_machine(conn, "local", "http://127.0.0.1:11434", models=(CHAT,))
+    repo_fleet.set_hours(
+        conn, machine, schedule.encode_hours([schedule.parse_window("22:00-07:00")])
+    )
+
+    shown = preview(plan(run={"models": [CHAT]}), base, conn)
+    assert shown.problems == ()
+    assert [choice.eligible for choice in shown.machines] == [False]
+    assert "outside its hours until" in shown.machines[0].reason
+
+    tonight = datetime(2026, 1, 5, 23, 0).astimezone()
+    planned = plan(run={"models": [CHAT], "schedule": {"start_after": tonight.isoformat()}})
+    shown = preview(planned, base, conn)
+    assert shown.problems == ()
+    assert [choice.eligible for choice in shown.machines] == [True]
+
+    # a start time that has passed is judged as now
+    passed = plan(run={"models": [CHAT], "schedule": {"start_after": noon.isoformat()}})
+    shown = preview(passed, base, conn)
+    assert shown.problems == ()
+    assert [choice.eligible for choice in shown.machines] == [False]

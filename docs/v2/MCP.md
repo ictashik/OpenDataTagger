@@ -60,8 +60,9 @@ Then ask, for example: "Use odt to tag the sentiment of every row of `reviews.cs
 | `arena_report` | each model's accuracy and interval, kappa, failures and seconds per cell, best first |
 | `export` | CSV, XLSX or JSONL to a new file |
 
-Adding hosts, trusting or draining a machine, widening where a project's data may go and deleting are not
-tools: a person does them.
+Adding hosts, trusting or draining a machine, setting a machine's hours, widening where a project's data
+may go and deleting are not tools: a person does them. A plan's `run.schedule` only says when a run may
+start; it never changes a machine's hours.
 
 Gold labels in a submitted plan are recorded as an agent's, whatever the plan says, and never replace a
 person's; agreement with them is reported apart and is not accuracy.

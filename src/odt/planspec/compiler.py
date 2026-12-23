@@ -23,12 +23,14 @@ THIS_COMPUTER = "this_computer"
 class RunRequest:
     """The plan's ``run``. ``machines`` is None (no narrowing),
     ``"this_computer"`` or ``("host/machine", …)``. ``models`` is empty only
-    when every column makes images."""
+    when every column makes images. ``start_after`` is the plan's
+    ``run.schedule.start_after``, as written (DESIGN §24)."""
 
     models: tuple[str, ...]
     sample: int | None
     priority: int
     machines: str | tuple[str, ...] | None
+    start_after: str | None = None
 
 
 @dataclass(frozen=True)
@@ -279,6 +281,7 @@ def build(plan: Mapping[str, Any]) -> Compiled:
             sample=int(raw["sample"]) if "sample" in raw else None,
             priority=int(raw.get("priority", 0)),
             machines=tuple(machines) if isinstance(machines, list) else machines,
+            start_after=raw.get("schedule", {}).get("start_after"),
         )
     references = None
     if "references" in plan:

@@ -224,11 +224,17 @@ def _create_run(
     models: tuple[str, ...],
     sample_rows: int | None,
     priority: int,
+    start_after: str | None,
 ) -> str:
     """``planspec.CreateRun``: the engine runs the project's current dataset,
     which ``apply`` has just made ``dataset_id``."""
     created = create_run(
-        conn, project_id, models=models, sample_rows=sample_rows, priority=priority
+        conn,
+        project_id,
+        models=models,
+        sample_rows=sample_rows,
+        priority=priority,
+        start_after=start_after,
     )
     assert created.preview.dataset_id == dataset_id
     return created.run_id

@@ -27,7 +27,7 @@ _MAX_DEPTH = 40
 
 _SOURCES = "records, file, folder, lines or count"
 #: Keys of later milestones (PLANSPEC §7).
-_LATER = frozenset({"schedule", "votes"})
+_LATER = frozenset({"votes"})
 #: What a column or its image settings must never carry (DESIGN D11).
 _TOKENS = frozenset({"hf_token", "token"})
 #: Keys that belong inside a column's ``quality``.

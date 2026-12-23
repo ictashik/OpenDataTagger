@@ -209,6 +209,18 @@ earlier image column or a column of `data.images`. The model must be able to see
 its tag. A row without a picture for a named column is not asked about: its cell fails, unless a `condition`
 (such as `is_not_empty`) skips it.
 
+### `run.schedule`: a run that starts later
+
+```json
+"run": { "models": ["<tag>"], "schedule": { "start_after": "2026-12-24T22:00:00+01:00" } }
+```
+
+The run is `waiting` from creation and takes no work until `start_after` (DESIGN §24); `status` says until
+when. It is an ISO-8601 time **with an offset**, so it means one instant; one that has passed starts the run
+at once. A different start time makes a different run: submitting the same plan with and without the schedule
+does not reuse one run for the other. Machine hours are a person's ( `odt machine hours`, the Fleet page);
+no plan key sets them, and a plan never widens where its rows may go (§5).
+
 ## 4. Submitting
 
 A plan is applied, not just run, so submitting twice is safe (agents retry).
@@ -221,7 +233,7 @@ A plan is applied, not just run, so submitting twice is safe (agents retry).
 | `data.images` | the files are copied into the project before anything else changes; a refused plan leaves no copy |
 | `references` | the files are attached; one attached already, with the same content, is left as it is |
 | `quality.gold` | its labels are set on that dataset. A changed `quality` mode is a new column version; changed labels are not |
-| `run` | if an identical run (specs, dataset, models, sample, and the reference files if a column looks things up) exists and is not stopped, it is returned with `existing: true`; `force_new_run` starts another. A `sample` of every row is the full run, and an unfinished run none of whose machines is still allowed is not reused |
+| `run` | if an identical run (specs, dataset, models, sample, the reference files if a column looks things up, and the start time) exists and is not stopped, it is returned with `existing: true`; `force_new_run` starts another. A `sample` of every row is the full run, and an unfinished run none of whose machines is still allowed is not reused |
 | no `run` | the project is set up and nothing is called |
 
 To tag new rows later, submit the same plan with only the new rows: same project, new dataset, new run.
@@ -265,8 +277,8 @@ To tag new rows later, submit the same plan with only the new rows: same project
 
 ## 7. Uses
 
-**v1** works on the M1 engine. **M3** adds `quality` and the Arena, **M4** reference files and images; both are
-built, except `run.schedule`. Keys are added to the schema with the feature; until then the compiler rejects
+**v1** works on the M1 engine. **M3** adds `quality` and the Arena, **M4** reference files, images and
+`run.schedule`; all are built. Keys are added to the schema with the feature; until then the compiler rejects
 them, and `capabilities` says what this build supports.
 
 | Someone wants to | How | When |
@@ -306,7 +318,7 @@ them, and `capabilities` says what this build supports.
 | Tag against a policy or codebook document | `references`, `retrieval` | M4 |
 | Caption, read or classify pictures | `data.images`, `images` | M4 |
 | Make pictures, keep those that pass a test | `image`, `image.check` | M4 |
-| Run overnight | scheduling | M4, not built |
+| Run overnight | `run.schedule` | M4 |
 
 ### Not planned
 

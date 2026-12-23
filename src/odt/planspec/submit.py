@@ -10,6 +10,7 @@ import os
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -29,6 +30,7 @@ from odt.planspec.compiler import Compiled, RunRequest
 from odt.planspec.data import LoadedData, SkippedFile, plan_roots
 from odt.planspec.machines import (
     MachineChoice,
+    judging_moment,
     machine_choices,
     narrow,
     requested_ids,
@@ -52,7 +54,8 @@ class CreateRun(Protocol):
     (``odt.db.write`` joins the transaction), do not commit and do not open
     another connection. An exception undoes everything ``apply`` did. The
     project's ``allowed_machines`` is already what the plan narrowed it to; the
-    snapshot's machines must stay within it (I4).
+    snapshot's machines must stay within it (I4). ``start_after`` is the plan's
+    ``run.schedule.start_after`` (DESIGN §24), or None.
     """
 
     def __call__(
@@ -64,6 +67,7 @@ class CreateRun(Protocol):
         models: tuple[str, ...],
         sample_rows: int | None,
         priority: int,
+        start_after: str | None,
     ) -> str: ...
 
 
@@ -218,6 +222,17 @@ def _same_references(conn: sqlite3.Connection, project_id: str, run: repo_runs.R
     return {found.id for found in then} == {found.id for found in now}
 
 
+def _same_start(planned: str | None, stored: str | None) -> bool:
+    """Whether a run's start time is the instant a plan asks for: both absent,
+    or the same moment written in whatever offset (§24)."""
+    if planned is None or stored is None:
+        return planned is None and stored is None
+    try:
+        return datetime.fromisoformat(planned) == datetime.fromisoformat(stored)
+    except ValueError:
+        return False
+
+
 def _find_run(
     conn: sqlite3.Connection,
     project: repo_projects.Project,
@@ -226,16 +241,19 @@ def _find_run(
     request: RunRequest,
     sample: int | None,
 ) -> repo_runs.Run | None:
-    """The newest run with the same specs, data, models, sample and reference
-    files that is not stopped. The engine applies the project's machines as they are now (I4), so
-    narrowing them does not make a run another run; but an unfinished run with
-    none of its machines still allowed could never go on, and is passed over."""
+    """The newest run with the same specs, data, models, sample, start time and
+    reference files that is not stopped. The engine applies the project's
+    machines as they are now (I4), so narrowing them does not make a run another
+    run; but an unfinished run with none of its machines still allowed could
+    never go on, and is passed over."""
     for run in reversed(repo_runs.list_runs(conn, project.id)):
         snapshot = run.snapshot
         if run.status == "stopped" or run.dataset_id != dataset_id or run.sample_rows != sample:
             continue
         specs = [(cid, repo_columns.encode_spec(spec)) for cid, _v, spec in snapshot.columns]
         if specs != columns or snapshot.context_columns != project.context_columns:
+            continue
+        if not _same_start(request.start_after, run.start_after):
             continue
         if not _same_references(conn, project.id, run):
             continue
@@ -443,6 +461,7 @@ def apply(
                     **wanted_models(compiled, vectors),
                     allowed=project.allowed_machines,
                     requested=requested,
+                    moment=judging_moment(request.start_after),
                 )
                 found = None
                 if not force_new_run:
@@ -457,6 +476,7 @@ def apply(
                         models=request.models,
                         sample_rows=sample,
                         priority=request.priority,
+                        start_after=request.start_after,
                     )
     except BaseException:  # the rows are rolled back: so are the files
         assets.discard(folder, attached)
