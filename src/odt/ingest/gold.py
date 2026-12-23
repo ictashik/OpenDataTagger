@@ -25,8 +25,7 @@ from odt.db import (
     repo_runs,
     write,
 )
-from odt.domain import column_dependencies, resolve_context
-from odt.domain.extra import images_waited_for
+from odt.domain import columns_needed, resolve_context
 from odt.engine.runs import InvalidRequestError, NotFoundError, canonical_value
 from odt.ingest.tables import read_table
 
@@ -133,22 +132,13 @@ def needed_columns(
     position = {cid: i for i, (cid, _) in enumerate(specs)}
     if column_id not in position:
         raise NotFoundError(f"the project has no column with id {column_id}")
-    by_name = {spec.name: i for i, (_, spec) in enumerate(specs)}
-    wanted = {position[column_id]}
-    for i in range(position[column_id], -1, -1):  # dependencies point backwards
-        if i not in wanted:
-            continue
-        spec = specs[i][1]
-        names = column_dependencies(
-            spec.context,
-            project.context_columns,
-            input_columns,
-            [other.name for _, other in specs[:i]],
-            spec.condition.field if spec.condition is not None else "",
-            images_waited_for(spec),
-        )
-        wanted.update(by_name[name] for name in names)
-    return {cid: spec for i, (cid, spec) in enumerate(specs) if i in wanted}
+    taken = columns_needed(
+        [spec for _, spec in specs],
+        project.context_columns,
+        input_columns,
+        {position[column_id]},
+    )
+    return {specs[place][0]: specs[place][1] for place in taken}
 
 
 def _shown_to(
