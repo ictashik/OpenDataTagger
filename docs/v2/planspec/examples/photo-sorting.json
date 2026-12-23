@@ -1,0 +1,17 @@
+{
+  "planspec": 1,
+  "name": "photo-sorting",
+  "description": "Sort photos that come with the data.",
+  "data": {"file": "./photos.csv", "images": ["photo"]},
+  "context": ["note"],
+  "columns": [
+    {
+      "name": "colour",
+      "type": "category",
+      "prompt": "What is the main colour of the shape in the photo?",
+      "options": ["red", "blue", "other"],
+      "images": ["photo"]
+    }
+  ],
+  "run": {"models": ["qwen2.5vl:7b"], "machines": "this_computer"}
+}

@@ -106,7 +106,12 @@ def test_sample_full_and_stopped_runs(
 ) -> None:
     sample = plan(run={"models": ["qwen3:8b"], "sample": 2, "priority": 4})
     first = _apply(conn, runs, sample)
-    assert runs.calls[-1] == {"models": ("qwen3:8b",), "sample_rows": 2, "priority": 4}
+    assert runs.calls[-1] == {
+        "models": ("qwen3:8b",),
+        "sample_rows": 2,
+        "priority": 4,
+        "start_after": None,
+    }
     full = _apply(conn, runs, plan())
     assert full.run_id != first.run_id and runs.calls[-1]["sample_rows"] is None
     # a sample of every row is the full run

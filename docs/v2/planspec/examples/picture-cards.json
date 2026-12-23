@@ -1,0 +1,35 @@
+{
+  "planspec": 1,
+  "name": "picture-cards",
+  "description": "A picture for each word, checked by a vision model, then captioned from the picture alone.",
+  "data": {"records": [{"word": "lighthouse"}, {"word": "bicycle"}]},
+  "columns": [
+    {
+      "name": "card",
+      "type": "text",
+      "prompt": "A simple flat illustration of a {word} on a plain background",
+      "image": {
+        "model": "stabilityai/sdxl-turbo",
+        "width": 512,
+        "height": 512,
+        "steps": 4,
+        "guidance": 0,
+        "name_from": "word",
+        "check": {
+          "models": ["qwen2.5vl:7b"],
+          "prompt": "Does the picture show a {word}, with no writing in it?",
+          "max_attempts": 3
+        }
+      }
+    },
+    {
+      "name": "caption",
+      "type": "text",
+      "prompt": "Describe the picture in one sentence.",
+      "context": [],
+      "images": ["card"],
+      "explain": false
+    }
+  ],
+  "run": {"models": ["qwen2.5vl:7b"]}
+}

@@ -17,7 +17,7 @@ import hashlib
 import io
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -88,6 +88,18 @@ class Imported:
     :func:`discard` when the data is not stored after all."""
 
 
+class ImageFileError(IngestError):
+    """One image file of the data that cannot be used. ``why`` quotes no value
+    of the data, for a caller whose messages leave this computer."""
+
+    def __init__(self, row: int, column: str, why: str, said: str) -> None:
+        super().__init__(f"row {row}, column {column!r}: {said}")
+        self.row = row
+        """The row's number, from 1."""
+        self.column = column
+        self.why = why
+
+
 def import_images(
     data_dir: Path,
     project_id: str,
@@ -96,58 +108,99 @@ def import_images(
     *,
     base_dir: str | os.PathLike[str],
     roots: Sequence[Path] | None = None,
+    relative: bool = True,
 ) -> Imported:
     """Copy the image files that ``columns`` of ``table`` name into the project.
 
-    Paths are relative to ``base_dir``, and are read only under ``roots`` (by
-    default :func:`~odt.planspec.data.plan_roots`): the rules of PLANSPEC §5.
-    An empty value stays empty. A copy is named after its content, so the same
-    data gives the same rows when it is imported again. All of it or nothing:
+    Paths are relative to ``base_dir`` (refused when ``relative`` is False), and
+    are read only under ``roots`` (by default
+    :func:`~odt.planspec.data.plan_roots`): the rules of PLANSPEC §5. An empty
+    value stays empty. A copy is named after its content, so the same data gives
+    the same rows when it is imported again. All of it or nothing:
     :class:`IngestError` names the row (from 1) and column that cannot be read.
     """
-    # planspec reads data through this package
-    from odt.planspec.data import checked_file, plan_roots
-    from odt.planspec.problems import PlanError
-
     if not _PROJECT_ID.fullmatch(project_id):
         raise IngestError("not a place an image can be written")
+    copied: dict[str, str] = {}  # the path as written -> the copy's name
+    created: list[str] = []
+    try:
+        for given, data, extension in _named_files(
+            table, columns, base_dir=base_dir, roots=roots, relative=relative
+        ):
+            copied[given], new = _keep(data_dir, project_id, data, extension)
+            if new:
+                created.append(copied[given])
+    except BaseException:
+        discard(data_dir, created)
+        raise
+    rows = [dict(row) for row in table.rows]
+    for row in rows:
+        for column in columns:
+            row[column] = copied.get(row.get(column, "").strip(), "")
+    return Imported(Table(table.columns, rows), tuple(created))
+
+
+def check_images(
+    table: Table,
+    columns: Sequence[str],
+    *,
+    base_dir: str | os.PathLike[str],
+    roots: Sequence[Path] | None = None,
+    relative: bool = True,
+) -> None:
+    """Raise what :func:`import_images` would, and write nothing."""
+    for _ in _named_files(table, columns, base_dir=base_dir, roots=roots, relative=relative):
+        pass
+
+
+def _named_files(
+    table: Table,
+    columns: Sequence[str],
+    *,
+    base_dir: str | os.PathLike[str],
+    roots: Sequence[Path] | None,
+    relative: bool,
+) -> Iterator[tuple[str, bytes, str]]:
+    """``(path as written, bytes, extension)`` of every different file the
+    columns name, read one at a time."""
+    # planspec reads data through this package
+    from odt.planspec.data import checked_file, plan_roots
+    from odt.planspec.problems import PathRefused
+
     missing = [name for name in columns if name not in table.columns]
     if missing:
         raise IngestError(f"there is no column {missing[0]!r} in the data")
     allowed = plan_roots(base_dir) if roots is None else tuple(roots)
-    rows = [dict(row) for row in table.rows]
-    copied: dict[str, str] = {}  # the path as written -> the copy's name
-    created: list[str] = []
+    seen: set[str] = set()
     total = 0
-    try:
-        for number, row in enumerate(rows, start=1):
-            for column in dict.fromkeys(columns):
-                given = row.get(column, "").strip()
-                if not given:
-                    row[column] = ""
-                    continue
-                if given not in copied:
-                    where = f"row {number}, column {column!r}"
-                    try:
-                        if Path(given).suffix.lower() not in _SUFFIXES:
-                            raise IngestError("is not a PNG or JPEG file")
-                        path = checked_file(given, base_dir, allowed)
-                        data, extension = _read_image(path)
-                    except PlanError as error:
-                        raise IngestError(f"{where}: {error.problems[0].message}") from error
-                    except IngestError as error:
-                        raise IngestError(f"{where}: {given[:100]!r} {error}") from error
-                    total += len(data)
-                    if total > MAX_TOTAL_BYTES:
-                        raise IngestError("the images are larger than 2 GB together")
-                    copied[given], new = _keep(data_dir, project_id, data, extension)
-                    if new:
-                        created.append(copied[given])
-                row[column] = copied[given]
-    except BaseException:
-        discard(data_dir, created)
-        raise
-    return Imported(Table(table.columns, rows), tuple(created))
+    for number, row in enumerate(table.rows, start=1):
+        for column in dict.fromkeys(columns):
+            given = row.get(column, "").strip()
+            if not given or given in seen:
+                continue
+            seen.add(given)
+            try:
+                if Path(given).suffix.lower() not in _SUFFIXES:
+                    raise IngestError("is not a PNG or JPEG file")
+                if not relative and not given.startswith("~") and not os.path.isabs(given):
+                    raise IngestError("is a relative path, and there is no folder to start from")
+                path = checked_file(given, base_dir, allowed)
+                data, extension = _read_image(path)
+            except PathRefused as error:
+                why = f"the path {error.reason}"
+                raise ImageFileError(number, column, why, error.problems[0].message) from error
+            except IngestError as error:
+                raise ImageFileError(
+                    number, column, f"the file {error}", f"{given[:100]!r} {error}"
+                ) from error
+            except (OSError, ValueError, RuntimeError) as error:  # a name no disk takes
+                raise ImageFileError(
+                    number, column, "the path cannot be used", f"{given[:100]!r} cannot be used"
+                ) from error
+            total += len(data)
+            if total > MAX_TOTAL_BYTES:
+                raise IngestError("the images are larger than 2 GB together")
+            yield given, data, extension
 
 
 def discard(data_dir: Path, files: Sequence[str]) -> None:
