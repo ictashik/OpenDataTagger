@@ -1,7 +1,11 @@
 /**
  * Which machines a run started now would use, and why each other one would not.
- * The server has no preview route, so this repeats `assess_machine` of
- * odt.engine.runs: keep the order of the reasons the same.
+ *
+ * The start dialog does not use this any more (T36): it asks the server, which
+ * answers with the engine's own rule at POST /api/projects/{id}/runs/preview
+ * (DESIGN §26). assessMachines below repeats `assess_machine` of
+ * odt.engine.runs for the arena screen's per-tag hint until that screen asks
+ * the route too; keep the order of the reasons the same.
  */
 import type { Host } from "./data";
 

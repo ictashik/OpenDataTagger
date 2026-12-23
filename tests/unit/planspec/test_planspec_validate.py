@@ -29,7 +29,7 @@ def test_a_good_plan_has_no_problems(tmp_path: Path) -> None:
 
 CASES: list[tuple[str, dict[str, Any], str]] = [
     ("an unknown key", plan(extra=1), "/extra"),
-    ("a later feature", plan(columns=[column(quality={})]), "/columns/0/quality"),
+    ("a later feature", plan(columns=[column(image={})]), "/columns/0/image"),
     ("no version", plan(planspec=None), ""),
     ("another version", plan(planspec=2), "/planspec"),
     ("a bad name", plan(name="Not A Name"), "/name"),
@@ -188,7 +188,7 @@ def test_capabilities() -> None:
         "planspec": 1,
         "types": ["category", "labels", "bool", "number", "text", "json"],
         "sources": ["records", "file", "folder", "lines", "count"],
-        "quality": False,
+        "quality": True,
         "references": False,
         "images": False,
         "schedule": False,

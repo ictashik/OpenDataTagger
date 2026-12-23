@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { keys, useProjectScreen, type Project } from "@/features/projects/data";
 import { StartRunDialog } from "@/features/projects/StartRunDialog";
+import { ColumnPanels } from "@/shell/ColumnPanels";
 import { ColumnEditor } from "./ColumnEditor";
 import { ColumnList } from "./ColumnList";
 import { draftFrom, EMPTY_DRAFT, toSpec, type Column, type Draft } from "./form";
@@ -128,6 +129,7 @@ function Editing({
             )
           }
         />
+        {column && <ColumnPanels projectId={project.id} column={column} />}
       </section>
       <section aria-label="Preview" className="min-w-0 xl:sticky xl:top-0 xl:self-start">
         <h2 className="mb-2 font-sans font-semibold">Exact messages</h2>

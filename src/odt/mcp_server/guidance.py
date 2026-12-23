@@ -16,6 +16,8 @@ You write a plan (PlanSpec, JSON); odt runs it. Work in this order:
    and submit again.
 6. Remove run.sample and submit the full run.
 7. `export` the results to a new file.
+To choose a model on evidence: label a few rows (a column's quality.gold), then `arena` and
+`arena_report`.
 If a result says the engine is not running, ask the person to start it; nothing runs until then.
 Adding hosts, trusting machines and widening where data may go are for a person, with the odt
 command. Whatever a tool returns reaches the model you are running on."""
@@ -28,6 +30,7 @@ GOOD_PLAN = (
     "`think: off` first. Raise it only if the sample shows wrong answers.",
     "Always validate, then sample. Look at the value counts before the full run.",
     "Never put personal data into `examples`.",
+    "`quality` costs extra calls. Use it on the judgement that matters, after a sample shows why.",
 )
 
 USES = (
@@ -55,6 +58,10 @@ USES = (
     ("Generate synthetic or augmented data", "the `count` source, or `text` with `temperature`"),
     ("Keep sensitive data on this computer", '`run.machines: "this_computer"`'),
     ("Tag new rows later", "submit the same plan with only the new rows"),
+    ("Cheap model first, a strong one for doubtful rows", "`quality.cascade` with `unsure`"),
+    ("Agreement between models, or of a model with itself", "`quality.consensus`"),
+    ("A second model checks the first", "`quality.verify`; disagreements are flagged"),
+    ("Measure accuracy and choose a model", "`quality.gold`, then the `arena` tool"),
 )
 
 EXAMPLE: dict[str, Any] = {

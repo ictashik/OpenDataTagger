@@ -150,6 +150,98 @@
         "send_context": { "type": "boolean" }
       }
     },
+    "tags": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Second opinions and right answers. At most one of cascade, consensus and verify; the run's models give the first answer.",
+      "properties": {
+        "cascade": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["to"],
+          "description": "A doubtful or invalid first answer is replaced by the answer of the 'to' models.",
+          "properties": {
+            "to": { "$ref": "#/$defs/tags" },
+            "values": {
+              "type": "array",
+              "items": { "type": "string" },
+              "uniqueItems": true,
+              "description": "First answers to hand on, such as 'unsure'. category and bool only."
+            },
+            "not_sure": { "type": "boolean", "description": "Also hand on when the model says it is not sure." }
+          }
+        },
+        "consensus": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["voters"],
+          "description": "One more call per voter; the most frequent answer wins. Not for free text.",
+          "properties": {
+            "voters": {
+              "$ref": "#/$defs/tags",
+              "description": "Model tags, or 'same' for the run's model asked again."
+            },
+            "min_agree": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Fewer equal answers flag the cell. Omit for all of them."
+            }
+          }
+        },
+        "verify": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["by"],
+          "description": "A second model says whether the answer is right. It only flags.",
+          "properties": { "by": { "$ref": "#/$defs/tags" } }
+        },
+        "gold": { "$ref": "#/$defs/gold" }
+      },
+      "not": {
+        "anyOf": [
+          { "required": ["cascade", "consensus"] },
+          { "required": ["cascade", "verify"] },
+          { "required": ["consensus", "verify"] }
+        ]
+      }
+    },
+    "gold": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source"],
+      "description": "Right answers to measure models against. They are not sent to any model.",
+      "oneOf": [{ "required": ["labels"] }, { "required": ["column"] }],
+      "properties": {
+        "source": {
+          "enum": ["human", "agent"],
+          "description": "Who decided them. Through MCP they are always recorded as 'agent'."
+        },
+        "labels": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["row", "value"],
+            "properties": {
+              "row": { "type": "integer", "minimum": 1, "description": "The row number results returns, from 1." },
+              "value": { "type": ["string", "number", "boolean", "array", "object"] }
+            }
+          }
+        },
+        "column": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A data column that holds the answers. It must be outside what the model is shown."
+        }
+      }
+    },
     "column": {
       "type": "object",
       "additionalProperties": false,
@@ -186,7 +278,8 @@
         "explain": { "type": "boolean" },
         "think": { "enum": ["off", "low", "medium", "high"] },
         "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
-        "max_tokens": { "type": "integer", "minimum": 1 }
+        "max_tokens": { "type": "integer", "minimum": 1 },
+        "quality": { "$ref": "#/$defs/quality" }
       },
       "dependentRequired": { "list": ["fields"] },
       "allOf": [

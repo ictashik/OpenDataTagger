@@ -35,3 +35,8 @@ AthensMT/stats.csv
 # end-to-end test output
 web/test-results/
 web/playwright-report/
+
+# v1 secret and uploads
+.secret_key
+media/
+!tests/fixtures/**/media/

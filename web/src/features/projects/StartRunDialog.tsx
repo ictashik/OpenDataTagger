@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, unwrap } from "@/api/client";
@@ -7,8 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Checkbox, Input } from "@/components/ui/input";
 import { formatCount } from "@/lib/format";
+import { roleInWords } from "@/features/quality/flag-in-words";
 import { keys, type Host, type Project } from "./data";
-import { assessMachines, knownModels } from "./machines";
+import { knownModels } from "./machines";
 
 const DEFAULT_SAMPLE = 10;
 
@@ -16,24 +17,27 @@ function Choices({
   project,
   hosts,
   sample: startAsSample,
+  initialModels,
   onDone,
 }: {
   project: Project;
   hosts: Host[];
   sample: boolean;
+  initialModels?: readonly string[];
   onDone: () => void;
 }) {
-  const known = knownModels(hosts, project.allowed_machines);
-  const [picked, setPicked] = useState<string[] | null>(null);
+  const served = knownModels(hosts, project.allowed_machines);
+  // A model asked for stays in the list even when no machine lists it now.
+  const known = [...served, ...(initialModels ?? []).filter((tag) => !served.includes(tag))];
+  const [picked, setPicked] = useState<string[] | null>(() =>
+    initialModels ? [...initialModels] : null,
+  );
   const [sample, setSample] = useState(startAsSample);
   const [rows, setRows] = useState(String(DEFAULT_SAMPLE));
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const models = picked ?? known.slice(0, 1);
-  const machines = assessMachines(hosts, models, project.allowed_machines);
-  const used = machines.filter((m) => m.reason === null);
-  const unprobed = hosts.filter((h) => h.machines.length === 0);
   const total = project.dataset?.row_count ?? 0;
   const wanted = Number(rows);
   const rowsValid = !sample || (Number.isInteger(wanted) && wanted >= 1);
@@ -43,6 +47,22 @@ function Choices({
     : project.column_count === 0
       ? "Add an output column first."
       : null;
+
+  // What the run would do, from the server (T36): the machine rule is the
+  // engine's alone now (I4), so the dialog asks instead of repeating it. Under
+  // keys.project, so saving a column's quality (which invalidates it) refreshes.
+  const preview = useQuery({
+    queryKey: [...keys.project(project.id), "run-preview", models.join(","), sample ? wanted : null],
+    queryFn: () =>
+      unwrap(
+        api.POST("/api/projects/{project_id}/runs/preview", {
+          params: { path: { project_id: project.id } },
+          body: { models, sample_rows: sample ? wanted : null, priority: 0 },
+        }),
+      ),
+    placeholderData: keepPreviousData,
+    enabled: models.length > 0 && rowsValid && !blocker,
+  });
 
   const start = useMutation({
     mutationFn: () =>
@@ -117,40 +137,66 @@ function Choices({
 
       <section aria-label="Machines" className="grid gap-1">
         <h3 className="font-semibold">Machines</h3>
-        {hosts.length === 0 && <p className="text-muted">None yet.</p>}
-        <ul className="grid gap-1">
-          {machines.map((m) => (
-            <li key={m.id} className="flex flex-wrap items-baseline gap-x-2">
-              <span aria-hidden className={m.reason ? "text-muted" : "text-accent"}>
-                {m.reason ? "○" : "✓"}
-              </span>
-              <span className={m.reason ? "text-muted" : "font-semibold"}>{m.label}</span>
-              <span className="text-muted">{m.reason ?? "will be used"}</span>
-            </li>
-          ))}
-          {unprobed.map((host) => (
-            <li key={host.id} className="text-muted">
-              ○ {host.name}: never answered a probe
-            </li>
-          ))}
-        </ul>
-        {models.length > 0 && used.length === 0 && (
-          <p className="text-attention">
-            No machine can take this now. The run will wait until one can.{" "}
-            <Link to="/fleet" className="underline">
-              Open Fleet
-            </Link>{" "}
-            to trust or resume a machine.
+        {preview.data ? (
+          <>
+            <ul className="grid gap-1">
+              {preview.data.machines.map((m) => (
+                <li key={m.machine_id} className="flex flex-wrap items-baseline gap-x-2">
+                  <span aria-hidden className={m.reason ? "text-muted" : "text-accent"}>
+                    {m.reason ? "○" : "✓"}
+                  </span>
+                  <span className={m.reason ? "text-muted" : "font-semibold"}>{m.label}</span>
+                  <span className="text-muted">{m.reason ?? "will be used"}</span>
+                </li>
+              ))}
+              {preview.data.unprobed_hosts.map((name) => (
+                <li key={name} className="text-muted">
+                  ○ {name}: never answered a probe
+                </li>
+              ))}
+            </ul>
+            {preview.data.wait_reason && (
+              <p className="text-attention">
+                The run will wait: {preview.data.wait_reason}.{" "}
+                <Link to="/fleet" className="underline">
+                  Open Fleet
+                </Link>
+                .
+              </p>
+            )}
+            {preview.data.needs.some((need) => need.role !== "answer") && (
+              <div className="grid gap-1">
+                <h3 className="font-semibold">Models each column needs</h3>
+                <ul className="grid gap-1">
+                  {preview.data.needs.map((need) => (
+                    <li key={`${need.column}:${need.role}`} className="text-[11px]">
+                      {need.column}, {roleInWords(need.role)}:{" "}
+                      {need.models.join(" or ") || "none"}:{" "}
+                      {need.machines.join(", ") || "no machine has it; the run will wait"}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
+        ) : hosts.length === 0 ? (
+          <p className="text-muted">None yet.</p>
+        ) : (
+          <p className="text-muted">
+            {models.length === 0
+              ? "Choose a model to see which machines would take the run."
+              : "Checking…"}
           </p>
         )}
       </section>
 
       {blocker && <p className="text-attention">{blocker}</p>}
+      <InlineError error={preview.error} />
       <InlineError error={start.error} />
       <div className="flex items-center justify-end gap-2">
         {!blocker && rowsValid && (
           <span className="mr-auto text-muted tabular-nums">
-            {formatCount(runRows * project.column_count)} cells
+            {formatCount(preview.data?.cells ?? runRows * project.column_count)} cells
           </span>
         )}
         <Button onClick={onDone}>Cancel</Button>
@@ -166,7 +212,12 @@ function Choices({
   );
 }
 
-function Body(props: { project: Project; sample: boolean; onDone: () => void }) {
+function Body(props: {
+  project: Project;
+  sample: boolean;
+  initialModels?: readonly string[];
+  onDone: () => void;
+}) {
   const hosts = useQuery({
     queryKey: keys.hosts,
     queryFn: () => unwrap(api.GET("/api/hosts")),
@@ -180,10 +231,13 @@ export function StartRunDialog({
   project,
   open,
   onClose,
+  models,
 }: {
   project: Project;
   open: "full" | "sample" | null;
   onClose: () => void;
+  /** Chosen when the dialog opens (the Arena's "Use this model"). */
+  models?: readonly string[];
 }) {
   return (
     <Dialog open={open !== null} onOpenChange={(next) => !next && onClose()}>
@@ -191,7 +245,14 @@ export function StartRunDialog({
         title="Start a run"
         description="The columns are frozen as they are saved now."
       >
-        {open && <Body project={project} sample={open === "sample"} onDone={onClose} />}
+        {open && (
+          <Body
+            project={project}
+            sample={open === "sample"}
+            initialModels={models}
+            onDone={onClose}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

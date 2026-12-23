@@ -56,10 +56,23 @@ Then ask, for example: "Use odt to tag the sentiment of every row of `reviews.cs
 | `summary` | how often each value occurs per column, and failed, blocked, unsure and pending cells |
 | `results` | one page of rows; input values only with `include_inputs` |
 | `pause`, `resume`, `stop`, `retry_failed` | run control; `retry_failed` is refused when a person reviewed a failed cell |
+| `arena` | compares models on one column: a run per model over the rows with a gold label, or over `rows` rows without scores |
+| `arena_report` | each model's accuracy and interval, kappa, failures and seconds per cell, best first |
 | `export` | CSV, XLSX or JSONL to a new file |
 
 Adding hosts, trusting or draining a machine, widening where a project's data may go and deleting are not
 tools: a person does them.
+
+Gold labels in a submitted plan are recorded as an agent's, whatever the plan says, and never replace a
+person's; agreement with them is reported apart and is not accuracy.
+
+## Cloud models are off
+
+Ollama runs some tags in its cloud (names ending `-cloud` or `:cloud`) even through the Ollama on your own
+computer. ODT refuses them: a plan that names one does not validate, and no run sends it a row. No tool or
+plan key changes that. A person who wants them sets `ODT_ALLOW_CLOUD_MODELS=1` for the ODT processes, the
+engine included; a plan with `machines: this_computer`, and `arena` on a project whose machines are all on
+this computer, refuse them even then.
 
 ## Files
 

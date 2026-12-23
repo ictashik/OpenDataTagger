@@ -534,6 +534,8 @@ GET    /api/runs/{id}                       RunSummary
 POST   /api/runs/{id}/pause|resume|stop|retry-failed
 GET    /api/runs/{id}/rows?filter=all|failed|blocked|flagged&offset&limit    → {total, row_idx[]}
 GET    /api/runs/{id}/cells?row_from&row_to → CellView[] for those rows
+GET    /api/runs/{id}/columns               → {inputs[], outputs: [{id, version_id, spec}]} as the run froze them
+GET    /api/runs/{id}/data?offset&limit     → the rows of the run's own dataset (not the project's newest)
 GET    /api/cells/{id}                      CellView + attempts + prompt
 POST   /api/cells/{id}/rerun
 POST   /api/cells/{id}/review               {action, value?}
@@ -547,7 +549,7 @@ GET    /api/status                          small payload for the phone: active 
 ```
 RunSummary = {id, project_id, project_name, number, status, wait_reason,
   counts: {total, pending, leased, done, skipped, failed, blocked, cancelled},
-  needs_review, rate_per_min, eta_seconds, started_at, finished_at,
+  needs_review, rate_per_min, eta_seconds, started_at, finished_at, last_seq,
   machines: [{id, name, state: "working"|"idle"|"drained"|"down"|"not_allowed", in_flight, slots, rate_per_min}]}
 CellView = {id, row_idx, column_id, status, blocked, value, effective_value, explanation,
   machine, model, prompt_tokens, completion_tokens, elapsed_ms, tries, error, seq,
@@ -556,6 +558,8 @@ CellView = {id, row_idx, column_id, status, blocked, value, effective_value, exp
 
 SSE: event `summary` (a RunSummary) once a second; event `cells` `{seq, cells:[CellView]}` (at most 500 per
 message) when cells changed since `since`; the SSE `id` is that `seq`, and the client reconnects with it.
+`last_seq` is the highest `seq` of the run's cells (0 for none): a client reads the summary, then opens the
+stream with `since=last_seq`, then loads rows, and misses nothing.
 `needs_review` counts cells with a `flag` and no review. It stays 0, and hidden, until M3.
 TypeScript types are generated from the server's OpenAPI document. Do not write them by hand.
 
@@ -656,6 +660,12 @@ focus; WCAG AA contrast; tabular numerals; 100,000 rows scroll smoothly.
 - Uploads: size limit (default 50 MB); the filename is kept as a label and never used as a path.
 - Host URLs are set only by the authenticated admin. No endpoint fetches a URL from row data.
 - Logs never contain row data or tokens.
+- **Cloud models stay off (I4).** Ollama serves some tags from its cloud through the local server: names
+  ending `-cloud` or `:cloud`. They are refused at run creation and preview, at plan validation, and at every
+  dispatch (scheduler and provider; a resumed or older run waits and says why). Only
+  `ODT_ALLOW_CLOUD_MODELS=1` in the environment of an ODT process lets that process use them; no plan key, API
+  call or MCP tool does, and a plan with `machines: this_computer` refuses them even then. A tag Ollama marks
+  `remote_host` or `remote_model` under a name that does not say cloud is never listed on its machine.
 
 ## 16. Decisions
 
@@ -1097,7 +1107,7 @@ PLANSPEC.md, the schema and `capabilities()`, exactly as here.
 | Key | Holds | Milestone |
 |---|---|---|
 | `columns[].quality` | at most one of `cascade`, `consensus`, `verify` as in §20 (compiles to `extra.quality`), and optionally `gold` | M3 |
-| `columns[].quality.gold` | `{"source": "human"\|"agent", "labels": [{"row": 0, "value": "yes"}]}` or `{"source": …, "column": "<data column>"}`. `row` is the number `results` returns. Applied to the gold set, not part of the spec | M3 |
+| `columns[].quality.gold` | `{"source": "human"\|"agent", "labels": [{"row": 1, "value": "yes"}]}` or `{"source": …, "column": "<data column>"}`. `row` is the number `results` returns, from 1. Applied to the gold set, not part of the spec | M3 |
 | `references` | `{"embedding_model": "<tag>", "files": ["./codebook.pdf"]}`, under the path rules of PLANSPEC §5 | M4 |
 | `columns[].retrieval` | §23 | M4 |
 | `columns[].image` | output: §22's `extra.image`, `check` included | M4 |
@@ -1110,11 +1120,12 @@ PLANSPEC.md, the schema and `capabilities()`, exactly as here.
 ## 26. Routes and commands added
 
 ```
-M3  GET|POST /api/projects/{id}/gold          ?column_id ; POST {column_id, labels | from_run | from_column}
+M3  GET|POST /api/projects/{id}/gold          ?column_id ; POST {column_id, labels | from_run | from_column, dataset_id?}
     GET      /api/projects/{id}/gold/queue    ?column_id&limit → rows without a label
     GET|POST /api/projects/{id}/arenas        POST {column_id, contenders[], rows?}
     GET      /api/arenas/{id}                 the report
     GET      /api/arenas/{id}/rows?offset&limit
+    POST     /api/projects/{id}/runs/preview  {models[], sample_rows?, priority?} → what a run would do; writes nothing
 M4  GET      /api/images?project_id&filter&offset&limit     GET /api/images/{id}/file
     GET      /api/images/options              LoRAs and schedulers
     POST     /api/images/zip                  {project_id? | cell_ids?}
@@ -1131,6 +1142,8 @@ M4  GET      /api/images?project_id&filter&offset&limit     GET /api/images/{id}
     POST     /api/projects/{id}/runs          also {seeds_from?, start_after?}
 ```
 
+The gold POST's ``dataset_id?`` pins the labels to the data they are of; ``from_run`` takes none — a run's labels are of the run's own data.
+
 ```
 odt mcp
 odt plan validate|submit FILE
@@ -1141,3 +1154,6 @@ odt ref add PROJECT FILE --embedding-model TAG ; odt ref list|remove
 odt images zip RUN --out images.zip
 odt machine hours HOST/MACHINE 22:00-07:00|always ; odt run … --at TIME
 ```
+
+Rows a person or an agent writes or reads by hand count from 1: a plan's gold, `results`, the labels file
+(`row,value`) and `odt gold`. The HTTP API's `row` and `row_idx` count from 0.
