@@ -18,6 +18,7 @@ _VERSIONS = [
     "0005_images",
     "0006_reference",
     "0007_schedule",
+    "0008_sample_seed",
 ]
 
 
@@ -31,6 +32,7 @@ def test_migration_files_finds_0001_init():
         "0005_images.sql",
         "0006_reference.sql",
         "0007_schedule.sql",
+        "0008_sample_seed.sql",
     ]
 
 
