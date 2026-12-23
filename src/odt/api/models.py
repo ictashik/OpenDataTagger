@@ -8,7 +8,7 @@ names. Output fields have no defaults, so they are required in the client types.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -241,6 +241,8 @@ class RunIn(_Input):
     """The chat models. Empty only when every column makes images (§12)."""
     sample_rows: int | None = Field(default=None, ge=1)
     priority: int = Field(default=0, ge=-1000, le=1000)
+    seeds_from: str | None = None
+    """A run of this project whose image seeds are used again (§22)."""
 
 
 class MachineChoiceOut(BaseModel):
@@ -420,6 +422,27 @@ class CellsEvent(BaseModel):
 
     seq: int
     cells: list[CellView]
+
+
+class RerunIn(_Input):
+    same_seed: bool = False
+    """An image cell: ask for the seed of the image it holds, not a new one."""
+
+
+class CellsRerunIn(RerunIn):
+    cell_ids: list[Annotated[int, Field(ge=1, le=2**63 - 1)]] = Field(
+        min_length=1, max_length=10_000
+    )
+
+
+class CellRefused(BaseModel):
+    cell_id: int
+    detail: str
+
+
+class CellsRerunOut(BaseModel):
+    rerun: list[int]
+    refused: list[CellRefused]
 
 
 class ReviewIn(_Input):
