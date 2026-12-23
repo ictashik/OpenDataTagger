@@ -9,3 +9,4 @@ export const TOKEN = (process.env.ODT_E2E_TOKEN ??= randomUUID());
 
 export const FAST_MACHINE = `http://127.0.0.1:${PORT + 1}`;
 export const SLOW_MACHINE = `http://127.0.0.1:${PORT + 2}`;
+export const IMAGE_MACHINE = `http://127.0.0.1:${PORT + 3}`;
