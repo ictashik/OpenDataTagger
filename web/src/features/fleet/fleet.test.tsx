@@ -77,8 +77,27 @@ describe("fleet", () => {
 describe("machine lanes", () => {
   it("shows each machine's slots, rate and state under the run", async () => {
     fakeApi({
+      // A whole summary: the grid and header above the lanes read it too.
       "GET /api/runs/r1": {
+        id: "r1",
+        project_id: "p1",
+        project_name: "Fruit",
+        number: 1,
         status: "running",
+        wait_reason: null,
+        counts: {
+          total: 0,
+          pending: 0,
+          leased: 0,
+          done: 0,
+          skipped: 0,
+          failed: 0,
+          blocked: 0,
+          cancelled: 0,
+        },
+        needs_review: 0,
+        rate_per_min: 0,
+        eta_seconds: null,
         machines: [
           { id: "1", name: "alpha", state: "working", in_flight: 1, slots: 2, rate_per_min: 14 },
           { id: "2", name: "beta", state: "not_allowed", in_flight: 0, slots: 1, rate_per_min: 0 },
