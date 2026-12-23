@@ -565,6 +565,7 @@ def _run(args: argparse.Namespace) -> int:
             "sample_rows": args.sample,
             "start_after": start,
             "column_ids": chosen,
+            "with_dependencies": True,
         }
         _print_preview(preview_run(conn, project.id, **request), said)
         said.flush()
