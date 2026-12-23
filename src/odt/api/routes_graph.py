@@ -27,13 +27,14 @@ from odt.domain.extra import is_image, position_of
 
 router = APIRouter(tags=["graph"])
 
-#: The automatic layout: run order, left to right, every second node lower so
-#: that a wire which skips one passes beside it, four to a row. The web app keeps
-#: the node for the data's columns left of the first place.
+#: The automatic layout: run order, left to right, four to a row, alternating
+#: low and high so that a wire which skips a column passes beside it instead of
+#: behind it. The first is low: the data's node, kept at the top left by the web
+#: app, then wires to the second along open space.
 _FIRST = (340.0, 40.0)
 _STEP_X = 300.0
-_STAGGER_Y = 200.0
-_ROW_Y = 440.0
+_STAGGER_Y = 240.0
+_ROW_Y = 480.0
 _PER_ROW = 4
 #: The room one node needs, so that an arranged node does not hide a new one.
 _NODE_WIDTH = 260.0
@@ -81,7 +82,7 @@ def _auto_position(index: int, taken: list[tuple[float, float]]) -> tuple[float,
     """A place for the ``index``-th column, below any node already put there."""
     row, place = divmod(index, _PER_ROW)
     x = _FIRST[0] + place * _STEP_X
-    y = _FIRST[1] + row * _ROW_Y + (place % 2) * _STAGGER_Y
+    y = _FIRST[1] + row * _ROW_Y + (1 - place % 2) * _STAGGER_Y
     while any(abs(x - ox) < _NODE_WIDTH and abs(y - oy) < _NODE_HEIGHT for ox, oy in taken):
         y += _NODE_HEIGHT
     return x, y
