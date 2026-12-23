@@ -297,8 +297,6 @@ def preview_run(
     project = projects.get(conn, project_id)
     if project is None:
         raise NotFoundError(f"no project with id {project_id}")
-    if project.mode != "text":
-        raise InvalidRequestError("image projects cannot be run yet")
     if dataset_id is None:
         dataset = datasets.current_dataset(conn, project_id)
     else:
@@ -337,6 +335,7 @@ def preview_run(
         image = images[-1]
         if image is not None and not image.model:
             raise InvalidRequestError(f"column {spec.name!r}: choose an image model")
+    _refuse_unmakeable(specs, images)
     tags = tuple(dict.fromkeys(tag.strip() for tag in models if tag.strip()))
     if not tags and any(image is None for image in images):
         raise InvalidRequestError("name at least one model")
@@ -371,11 +370,14 @@ def preview_run(
         )
         for kind, needed in wanted_models.items()
     }
+    if machine_ids is not None:  # every kind of call needs one of them
+        for kind, found in by_kind.items():
+            if not any(choice.allowed for choice in found):
+                what = " for the image columns" if kind == IMAGE else ""
+                raise InvalidRequestError(
+                    "none of the selected machines is trusted and allowed by the project" + what
+                )
     choices = tuple(choice for found in by_kind.values() for choice in found)
-    if machine_ids is not None and not any(choice.allowed for choice in choices):
-        raise InvalidRequestError(
-            "none of the selected machines is trusted and allowed by the project"
-        )
     with_machines = {machine.host_id for machine, _ in known}
     return RunPreview(
         project_id=project.id,
@@ -425,6 +427,48 @@ def preview_run(
     )
 
 
+def _refuse_unmakeable(specs: Sequence[ColumnSpec], images: Sequence[ImageSettings | None]) -> None:
+    """An image column needs steps that make images (the seam of §19). Without
+    them a run would send its prompt to a chat model and store the words."""
+    from odt.engine.steps import extension_steps  # steps imports this module
+
+    for spec, image in zip(specs, images, strict=True):
+        if image is not None and extension_steps(spec) is None:
+            raise InvalidRequestError(
+                f"column {spec.name!r}: this version cannot generate images yet"
+            )
+
+
+def _frozen_machines(
+    conn: sqlite3.Connection,
+    specs: Sequence[ColumnSpec],
+    narrowed: Collection[str] | None,
+    project_machines: Collection[str] | None,
+) -> tuple[str, ...]:
+    """The machines a new run keeps: every one that may see its rows, whatever
+    calls it takes (a call of another kind may follow, as §22's check does).
+
+    None at all when a kind of call has no such machine, so that the run follows
+    the project's list, as one does when no machine is trusted yet (§15): else
+    trusting one later would not let it go on. A narrowed run has one of every
+    kind of column, so it stays narrowed."""
+    allowed = [
+        (machine, host)
+        for machine, host in _fleet(conn)
+        if assess_machine(
+            machine,
+            host,
+            models=(),
+            run_machines=narrowed,
+            project_machines=project_machines,
+        ).allowed
+    ]
+    served = {host.kind for _, host in allowed}
+    if not all(served.intersection(HOST_KINDS[kind_of(spec)]) for spec in specs):
+        return ()
+    return tuple(machine.id for machine, _ in allowed)
+
+
 def create_run(
     conn: sqlite3.Connection,
     project_id: str,
@@ -472,11 +516,17 @@ def create_run(
         )
         project = projects.get(conn, project_id)
         assert project is not None  # preview_run checked, in this transaction
+        chosen = tuple(_columns(conn, project_id, column_ids, version_ids))
         snapshot = RunSnapshot(
-            columns=tuple(_columns(conn, project_id, column_ids, version_ids)),
+            columns=chosen,
             context_columns=project.context_columns,
             models=preview.models,
-            machine_ids=tuple(c.machine_id for c in preview.machines if c.allowed),
+            machine_ids=_frozen_machines(
+                conn,
+                [spec for _, _, spec in chosen],
+                None if machine_ids is None else set(machine_ids),
+                project.allowed_machines,
+            ),
             timeout_s=timeout_s,
             max_tries=max_tries,
         )
