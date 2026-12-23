@@ -4,8 +4,8 @@ One engine per data directory, held by an exclusive ``flock`` on
 ``engine.lock``. Everything it needs is in the database, which it reads again
 every tick, so what another process does (pause, stop, resume, a new run, a
 trust change) takes effect without any message to it. What it keeps in memory —
-back-off, the machines to avoid for a cell, the bad-request streak — only
-shapes scheduling and may be lost in a restart (I6).
+back-off, the hosts that keep failing, the machines to avoid for a cell, the
+bad-request streak — only shapes scheduling and may be lost in a restart (I6).
 
 Each tick:
 
@@ -110,6 +110,10 @@ _SKIP_BUDGET = 500
 _SCAN_LIMIT = 2000
 _DB_TRIES = 5
 _ACTIVE = ("running", "waiting")
+#: The §10 outcomes of work a machine took and failed.
+_FAILED_CALLS = (Outcome.INVALID, Outcome.TIMEOUT, Outcome.SERVER_ERROR)
+#: That many in a row, with no answer in between, and the host is rested.
+_REST_AFTER = 2
 
 T = TypeVar("T")
 
@@ -163,6 +167,7 @@ class _State:
 
     in_flight: dict[int, tuple[str, str, str, bool]]  # cell -> run, host, model, replied
     backing_off: frozenset[str]  # host ids
+    failing: frozenset[str]  # host ids resting after failures in a row
     refused: frozenset[tuple[str, str]]  # (run id, host id): no_eligible_backend
     resting: frozenset[str]  # run ids not to scan again yet
     avoid: dict[int, tuple[str, ...]]
@@ -262,6 +267,7 @@ class Engine:
     def _reset(self) -> None:
         self._in_flight: dict[int, _InFlight] = {}
         self._backoff: dict[str, _Backoff] = {}
+        self._failing: dict[str, _Backoff] = {}
         self._refused: dict[tuple[str, str], float] = {}
         self._avoid: dict[int, set[str]] = {}
         self._resting: dict[str, float] = {}
@@ -482,6 +488,7 @@ class Engine:
                 for cell_id, e in self._in_flight.items()
             },
             backing_off=frozenset(h for h, b in self._backoff.items() if b.until > moment),
+            failing=frozenset(h for h, b in self._failing.items() if b.until > moment),
             refused=frozenset(key for key, until in self._refused.items() if until > moment),
             resting=frozenset(r for r, until in self._resting.items() if until > moment),
             avoid={cell_id: tuple(sorted(m)) for cell_id, m in self._avoid.items()},
@@ -513,7 +520,7 @@ class Engine:
             skipped += run_skipped
 
         ready = [cell for item in work for cell in item.ready]
-        targets = _targets(hosts, machines, ready, state)
+        targets = _rest(_targets(hosts, machines, ready, state), state.failing)
         prepared = {cell_id: p for item in work for cell_id, p in item.prepared.items()}
         launches: list[_Launch] = []
         assignments = plan(ready, targets)
@@ -794,6 +801,15 @@ class Engine:
         else:
             self._backoff.pop(host_id, None)
 
+        if outcome is Outcome.OK:
+            self._failing.pop(host_id, None)
+        elif outcome in _FAILED_CALLS:
+            failing = self._failing.setdefault(host_id, _Backoff())
+            if moment >= failing.until:  # requests sent together count once
+                failing.occurrences += 1
+                if failing.occurrences >= _REST_AFTER:
+                    failing.until = moment + no_capacity_backoff_s(failing.occurrences - 1)
+
         if outcome is Outcome.NO_ELIGIBLE_MACHINE:
             self._refused[launch.run_id, host_id] = moment + self.probe_interval_s
         if outcome is Outcome.UNREACHABLE:  # unhealthy until the next probe says otherwise
@@ -806,7 +822,7 @@ class Engine:
             streak = len(rejected)
             if streak >= BAD_REQUEST_PAUSE_AT:
                 del self._bad_requests[launch.run_id]  # count afresh after a resume
-        elif outcome in (Outcome.OK, Outcome.INVALID, Outcome.TIMEOUT, Outcome.SERVER_ERROR):
+        elif outcome is Outcome.OK or outcome in _FAILED_CALLS:
             self._bad_requests.pop(launch.run_id, None)
         return streak, occurrences
 
@@ -872,6 +888,22 @@ def _targets(
             )
         )
     return targets
+
+
+def _rest(targets: list[Target], failing: frozenset[str]) -> list[Target]:
+    """A host that keeps failing gets nothing for a while (2 s doubling to 30 s).
+
+    §10 rule 5 avoids a machine for a cell only while another has a free slot,
+    so one that fails at once is nearly always the free one, and would use up
+    the tries of cell after cell. Resting it leaves those cells for the others.
+    When every target is failing there is nothing to save them for.
+    """
+    if all(target.host_id in failing for target in targets):
+        return targets
+    return [
+        replace(target, free_slots=0) if target.host_id in failing else target
+        for target in targets
+    ]
 
 
 def _lease(

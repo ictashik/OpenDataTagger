@@ -32,6 +32,7 @@ from odt.providers._http import (
     completion_body,
     parse_reply,
     send,
+    ssl_context,
     truncate,
 )
 
@@ -87,6 +88,7 @@ class RouterProvider:
             timeout=client_timeout(self._probe_timeout_s, self._connect_timeout_s),
             transport=self._transport,
             trust_env=False,
+            verify=ssl_context(),
         ) as client:
             status_doc = check_response(await send(client, "GET", self.status_url))
         backends = status_doc.get("backends")
@@ -133,6 +135,7 @@ class RouterProvider:
             timeout=client_timeout(request.timeout_s, self._connect_timeout_s),
             transport=self._transport,
             trust_env=False,
+            verify=ssl_context(),
         ) as client:
             started = time.perf_counter()
             response = await send(

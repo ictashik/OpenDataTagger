@@ -25,6 +25,8 @@ Every ProviderError message built here is truncated to 500 characters.
 from __future__ import annotations
 
 import json
+import ssl
+from functools import cache
 from typing import Any
 
 import httpx
@@ -89,6 +91,16 @@ def _error_code(body_text: str) -> str | None:
             if isinstance(code, str):
                 return code
     return None
+
+
+@cache
+def ssl_context() -> ssl.SSLContext:
+    """The one TLS context of every client, built once.
+
+    A client that is given none reads the whole CA bundle itself: milliseconds
+    of work on the event loop for every request, ``http`` ones included.
+    """
+    return httpx.create_ssl_context(trust_env=False)
 
 
 def client_timeout(total_s: float, connect_s: float) -> httpx.Timeout:
