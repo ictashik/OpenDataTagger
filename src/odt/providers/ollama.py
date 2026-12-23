@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from odt.config import is_cloud_model
 from odt.contracts import CompletionRequest, CompletionResult, MachineInfo, ProviderError
 from odt.providers._http import (
     CONNECT_TIMEOUT_S,
@@ -25,6 +26,7 @@ from odt.providers._http import (
     client_timeout,
     completion_body,
     parse_reply,
+    refuse_cloud,
     send,
     ssl_context,
 )
@@ -69,9 +71,11 @@ class OllamaProvider:
         ) as client:
             version_doc = check_response(await send(client, "GET", f"{self._base_url}/api/version"))
             tags_doc = check_response(await send(client, "GET", f"{self._base_url}/api/tags"))
-            model_names = _tag_names(tags_doc)
+            model_names: list[str] = []
             contexts: list[int] = []
-            for name in model_names:
+            for name, remote in _tags(tags_doc):
+                if remote and not is_cloud_model(name):
+                    continue  # I4: see _is_remote
                 try:
                     show_doc = check_response(
                         await send(
@@ -81,7 +85,11 @@ class OllamaProvider:
                 except ProviderError:
                     # One model failing /api/show must not fail the whole
                     # probe (review round 2): keep the tag, skip its context.
+                    model_names.append(name)
                     continue
+                if _is_remote(show_doc) and not is_cloud_model(name):
+                    continue
+                model_names.append(name)
                 context_length = _context_length(show_doc)
                 if context_length is not None:
                     contexts.append(context_length)
@@ -99,6 +107,7 @@ class OllamaProvider:
 
     async def complete(self, request: CompletionRequest) -> CompletionResult:
         """One completion against /v1/chat/completions (§8 wire format)."""
+        refuse_cloud(request.model)
         body = completion_body(request)
         async with httpx.AsyncClient(
             timeout=client_timeout(request.timeout_s, self._connect_timeout_s),
@@ -115,18 +124,27 @@ class OllamaProvider:
         return parse_reply(data, served_by=self._host_name, model=model, elapsed_ms=elapsed_ms)
 
 
-def _tag_names(tags_doc: dict[str, Any]) -> list[str]:
-    """Model tags from an /api/tags body {"models": [{"name": …}, …]}."""
+def _is_remote(doc: dict[str, Any]) -> bool:
+    """Ollama marks a model it serves from elsewhere with ``remote_host`` and
+    ``remote_model``, in /api/tags and /api/show. Such a model under a name that
+    does not say cloud (a copy of one) is left out of the machine's models: every
+    other rule goes by the name."""
+    return bool(doc.get("remote_host") or doc.get("remote_model"))
+
+
+def _tags(tags_doc: dict[str, Any]) -> list[tuple[str, bool]]:
+    """``(tag, served from elsewhere)`` from an /api/tags body
+    {"models": [{"name": …}, …]}."""
     models = tags_doc.get("models")
     if not isinstance(models, list):
         return []
-    names: list[str] = []
+    found: dict[str, bool] = {}
     for entry in models:
         if isinstance(entry, dict):
             name = entry.get("name")
-            if isinstance(name, str) and name and name not in names:
-                names.append(name)
-    return names
+            if isinstance(name, str) and name:
+                found[name] = found.get(name, False) or _is_remote(entry)
+    return list(found.items())
 
 
 def _context_length(show_doc: dict[str, Any]) -> int | None:

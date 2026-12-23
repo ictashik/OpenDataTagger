@@ -31,6 +31,7 @@ from odt.providers._http import (
     client_timeout,
     completion_body,
     parse_reply,
+    refuse_cloud,
     send,
     ssl_context,
     truncate,
@@ -128,6 +129,7 @@ class RouterProvider:
             DisallowedBackendError: the reply named a machine outside the
                 request's ``allow_machines`` (I4). The reply is discarded.
         """
+        refuse_cloud(request.model, *(request.allow_models or ()))  # I4
         body = completion_body(request)
         _refuse_unusable_restriction(request)  # I4: before any row data travels
         headers = _fleet_headers(request)

@@ -656,6 +656,12 @@ focus; WCAG AA contrast; tabular numerals; 100,000 rows scroll smoothly.
 - Uploads: size limit (default 50 MB); the filename is kept as a label and never used as a path.
 - Host URLs are set only by the authenticated admin. No endpoint fetches a URL from row data.
 - Logs never contain row data or tokens.
+- **Cloud models stay off (I4).** Ollama serves some tags from its cloud through the local server: names
+  ending `-cloud` or `:cloud`. They are refused at run creation and preview, at plan validation, and at every
+  dispatch (scheduler and provider; a resumed or older run waits and says why). Only
+  `ODT_ALLOW_CLOUD_MODELS=1` in the environment of an ODT process lets that process use them; no plan key, API
+  call or MCP tool does, and a plan with `machines: this_computer` refuses them even then. A tag Ollama marks
+  `remote_host` or `remote_model` under a name that does not say cloud is never listed on its machine.
 
 ## 16. Decisions
 
