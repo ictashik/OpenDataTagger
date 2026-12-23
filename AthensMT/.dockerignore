@@ -4,3 +4,10 @@ __pycache__/
 venv/
 .git
 .DS_Store
+# Secret-ish runtime files: the generated SECRET_KEY (AthensMT/.secret_key)
+# and a local .env must never be baked into the image by COPY . . — the
+# container generates its own key at first run, and operators configure the
+# app via compose environment variables (see the readme's Configuration
+# section), not a file inside the build context.
+.secret_key
+.env

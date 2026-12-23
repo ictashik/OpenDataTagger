@@ -34,10 +34,10 @@
 
     <div class="w-full max-w-4xl text-center">
         {% if mode == 'image' %}
-        <h1 class="text-3xl font-bold text-blue-400">Image Generation in Progress</h1>
+        <h1 class="text-3xl font-bold text-blue-400">{% if is_live %}Image Generation in Progress{% else %}Image Generation{% endif %}</h1>
         <p class="text-gray-400 text-sm mt-1">Generating an image for each row with Stable Diffusion.</p>
         {% else %}
-        <h1 id="main-heading" class="text-3xl font-bold text-blue-400">AI Tagging in Progress</h1>
+        <h1 id="main-heading" class="text-3xl font-bold text-blue-400">{% if is_live %}AI Tagging in Progress{% else %}AI Tagging{% endif %}</h1>
         <p class="text-gray-400 text-sm mt-1">Analysing data row by row and generating AI-assisted outputs.</p>
         {% endif %}
     </div>
@@ -113,7 +113,7 @@
     <!-- Progress bar -->
     <div class="w-full max-w-4xl mt-6">
         <div class="flex justify-between text-xs text-gray-400 mb-1">
-            <span id="progress-label">Initialising…</span>
+            <span id="progress-label">{% if state_label %}{{ state_label }}{% else %}Initialising…{% endif %}</span>
             <span id="progress-pct">0%</span>
         </div>
         <div class="w-full bg-gray-700 rounded-full h-3 overflow-hidden">
@@ -125,7 +125,14 @@
     </div>
 
     <!-- Controls -->
-    <div class="w-full max-w-4xl mt-4 flex items-center gap-3">
+    <div class="w-full max-w-4xl mt-4 flex flex-wrap items-center gap-3">
+        <form id="start-form" method="post" action="{% url 'start_tagging' %}" class="{% if is_live %}hidden{% endif %}">
+            {% csrf_token %}
+            <button type="submit"
+                class="px-4 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-sm text-white font-medium transition">
+                Start / Resume
+            </button>
+        </form>
         <button id="pause-btn" onclick="togglePause()"
             class="px-4 py-1.5 rounded-md border border-gray-600 text-sm text-gray-300 hover:bg-gray-700 transition hidden">
             Pause
@@ -136,7 +143,7 @@
         </button>
         <span id="pause-status" class="text-xs text-yellow-400 hidden">Paused — LLM call in progress will finish first</span>
         <span id="stop-status" class="text-xs text-red-400 hidden">Stopping — waiting for the current call to return…</span>
-        <a id="results-link" href="{% url 'results' %}" class="text-xs text-green-400 hover:text-green-300 hidden">View partial results →</a>
+        <a id="results-link" href="{% url 'results' %}" class="text-xs text-green-400 hover:text-green-300{% if is_live or not has_results %} hidden{% endif %}">View partial results →</a>
         <a href="{% url 'home' %}" class="ml-auto text-xs text-gray-500 hover:text-gray-300">← Projects</a>
     </div>
 
@@ -173,7 +180,7 @@
         <div id="log-box"
              class="h-96 overflow-y-auto bg-black rounded-lg border border-gray-700 p-3 font-mono text-xs space-y-2">
             <p id="log-empty" class="text-gray-600">Awaiting first result…</p>
-            <div id="live-indicator" class="flex items-center gap-2 text-gray-600 pt-1">
+            <div id="live-indicator" class="{% if is_live %}flex{% else %}hidden{% endif %} items-center gap-2 text-gray-600 pt-1">
                 <span class="stream-cursor">▋</span>
                 <span class="pulse-dot">Waiting for next result…</span>
             </div>
@@ -201,6 +208,8 @@ var logsSeen = 0;
 var isPaused = false;
 var avgRowTimeMs = 0;
 var isImageMode = "{% if mode == 'image' %}1{% else %}0{% endif %}" === "1";
+var isLive = "{% if is_live %}1{% else %}0{% endif %}" === "1";
+var hasRun = "{% if has_run %}1{% else %}0{% endif %}" === "1";
 
 var loadingPhrases = [
     "Tagging away…", "Synthesizing…", "Odt-ing…", "Labeling the untagged…", "Cooking up tags…",
@@ -222,8 +231,26 @@ function cyclePhrase() {
     }, 300);
 }
 
-if (!isImageMode) {
-    setInterval(cyclePhrase, 3000);
+var phraseTimer = null;
+if (!isImageMode && isLive) {
+    phraseTimer = setInterval(cyclePhrase, 3000);
+}
+
+// The run is over: nothing more is coming, and it can be started again.
+function showRunEnded() {
+    if (phraseTimer) {
+        clearInterval(phraseTimer);
+        phraseTimer = null;
+        setTimeout(function() {
+            var heading = document.getElementById('main-heading');
+            heading.textContent = 'AI Tagging';
+            heading.style.opacity = 1;
+        }, 400);
+    }
+    var indicator = document.getElementById('live-indicator');
+    indicator.classList.remove('flex');
+    indicator.classList.add('hidden');
+    document.getElementById('start-form').classList.remove('hidden');
 }
 
 // Typing speed adapts to the average time the LLM has taken per row so far:
@@ -550,12 +577,18 @@ function poll() {
 
             document.getElementById('progress-time').textContent =
                 'Elapsed ' + formatDuration(data.elapsed) +
-                (data.status === 'finished' ? '' : ' / Remaining ~' + formatDuration(data.remaining));
+                (data.remaining == null ? '' : ' / Remaining ~' + formatDuration(data.remaining));
 
-            var terminal = (data.status === 'finished' || data.status === 'cancelled');
+            var statusText = String(data.status || '');
+            var isError = statusText.indexOf('error') === 0;
+            var failedCells = data.failed_cells || 0;
+            // T01: a status beginning 'error' is final (five failed calls in a
+            // row stopped the run) — polling it forever helps nobody.
+            var terminal = (statusText === 'finished' || statusText === 'cancelled' || isError);
+            if (terminal) showRunEnded();
 
             // Show pause/stop buttons once we know we're running
-            if (!terminal && data.status !== 'stopping') {
+            if (!terminal && statusText !== 'stopping') {
                 document.getElementById('pause-btn').classList.remove('hidden');
                 document.getElementById('stop-btn').classList.remove('hidden');
             }
@@ -580,14 +613,33 @@ function poll() {
 
             if (!isImageMode) renderLiveAnalytics(data.live_analytics);
 
-            if (data.status === 'finished') {
+            if (statusText === 'finished' && failedCells > 0) {
+                // T01: the run finished but some cells failed — say so instead
+                // of silently redirecting; the Results page has Retry failed.
+                document.getElementById('progress-label').textContent =
+                    'Done, ' + failedCells + ' cell' + (failedCells === 1 ? '' : 's') + ' failed';
+                document.getElementById('pause-btn').classList.add('hidden');
+                document.getElementById('stop-btn').classList.add('hidden');
+                document.getElementById('results-link').classList.remove('hidden');
+            } else if (statusText === 'finished') {
                 document.getElementById('progress-label').textContent = 'Done! Redirecting…';
                 document.getElementById('pause-btn').classList.add('hidden');
                 document.getElementById('stop-btn').classList.add('hidden');
                 setTimeout(function() { window.location.href = "{% url 'results' %}"; }, 800);
+            } else if (isError) {
+                // T01: the run stopped because the model server is not
+                // answering — final, stop polling. Failed cells stay empty and
+                // can be retried from the Results page.
+                document.getElementById('progress-label').textContent = statusText;
+                document.getElementById('pause-btn').classList.add('hidden');
+                document.getElementById('stop-btn').classList.add('hidden');
+                document.getElementById('stop-status').classList.add('hidden');
+                document.getElementById('progress-bar').classList.remove('progress-shimmer', 'bg-blue-500');
+                document.getElementById('progress-bar').classList.add('bg-red-500');
+                if (done > 0) document.getElementById('results-link').classList.remove('hidden');
             } else if (data.status === 'cancelled') {
                 document.getElementById('progress-label').textContent =
-                    'Stopped — ' + done + ' of ' + total + ' row(s) completed.';
+                    'Stopped at row ' + done + ' of ' + total;
                 document.getElementById('pause-btn').classList.add('hidden');
                 document.getElementById('stop-btn').classList.add('hidden');
                 document.getElementById('stop-status').classList.add('hidden');
@@ -712,7 +764,7 @@ function setMetric(id, text, value, warnAt) {
     el.classList.toggle('text-gray-200', !hot);
 }
 
-document.addEventListener('DOMContentLoaded', poll);
+if (hasRun) document.addEventListener('DOMContentLoaded', poll);
 document.addEventListener('DOMContentLoaded', function() {
     var statusFn = isImageMode ? pollImageStatus : pollTextStatus;
     statusFn();
