@@ -1,9 +1,9 @@
 """The ``odt`` command line (DESIGN §12).
 
 Commands only read or change the database; the engine does the work. ``host
-add``, ``host probe`` and ``run`` (when no engine is running) also probe hosts,
-and ``engine`` and ``run --wait`` run the engine itself. ``serve`` belongs to
-``odt.api.serve``.
+add``, ``host probe``, ``bench`` and ``run`` (when no engine is running) also
+probe hosts, ``bench`` sends made-up cells of its own, and ``engine`` and
+``run --wait`` run the engine itself. ``serve`` belongs to ``odt.api.serve``.
 
 The exit code is 0 only on success, 1 on a failure and 2 on a usage error.
 """
@@ -50,6 +50,7 @@ from odt.engine import (
     run_summary,
     stop_run,
 )
+from odt.engine.bench import DEFAULT_CELLS, MachineBench, as_json, run_bench
 from odt.ingest import (
     FORMATS,
     IngestError,
@@ -595,6 +596,68 @@ def _export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _bench_row(found: MachineBench) -> list[object]:
+    replies = found.ok + found.invalid
+    return [
+        found.machine,
+        found.slots,
+        f"{found.ok}/{found.cells}",
+        f"{found.invalid_rate:.0%}",
+        found.failed,
+        found.cells_per_min,
+        "-" if found.median_ms is None else found.median_ms,
+        round(found.prompt_tokens / replies) if replies else "-",
+        round(found.completion_tokens / replies) if replies else "-",
+        "-" if found.warmup_ms is None else f"{found.warmup_ms / 1000:.1f}",
+    ]
+
+
+def _bench(args: argparse.Namespace) -> int:
+    if engine_is_running():
+        print(
+            "odt: warning: an engine is running; if it is working, these numbers are low",
+            file=sys.stderr,
+        )
+    with _database() as conn:
+        report = asyncio.run(
+            run_bench(
+                conn,
+                args.model,
+                args.cells,
+                on_start=lambda label: print(f"measuring {label} ...", file=sys.stderr, flush=True),
+            )
+        )
+    if args.json:
+        _print_json({"odt": version("odt")} | as_json(report))
+    else:
+        print(f"model {report.model}, {report.cells} synthetic cells on each machine")
+        if report.machines:
+            _table(
+                ["MACHINE", "SLOTS", "OK", "INVALID", "FAILED", "CELLS/MIN", "MEDIAN MS"]
+                + ["TOKENS IN", "TOKENS OUT", "WARM-UP S"],
+                [_bench_row(found) for found in report.machines],
+                sys.stdout,
+            )
+        for skipped in report.skipped:
+            print(f"not measured: {skipped.machine}: {skipped.reason}")
+    for found in report.machines:
+        if found.error is not None:
+            why = f"given up ({found.stopped})" if found.stopped else "a call failed"
+            print(f"odt: {found.machine}: {why}: {found.error}", file=sys.stderr)
+        if found.busy:
+            print(f"odt: {found.machine}: was busy {found.busy} times", file=sys.stderr)
+        if found.reasoning:
+            print(
+                f"odt: warning: {found.machine}: {found.reasoning} replies carried reasoning"
+                " although thinking was off",
+                file=sys.stderr,
+            )
+    if not report.machines:
+        print("odt: no machine was measured; see odt host list", file=sys.stderr)
+        return 1
+    return 0 if all(found.ok and not found.stopped for found in report.machines) else 1
+
+
 def _engine(args: argparse.Namespace) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr
@@ -701,6 +764,12 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--out", required=True, help="a file that does not exist yet")
     export.add_argument(
         "--provenance", action="store_true", help="add the machine and model of every value"
+    )
+
+    bench = _command(commands, "bench", _bench, "cells per minute for each machine")
+    bench.add_argument("--model", required=True, help="a model tag")
+    bench.add_argument(
+        "--cells", type=_positive, default=DEFAULT_CELLS, help="synthetic cells per machine"
     )
 
     importer = _command(commands, "import-v1", _import_v1, "bring over the projects of v1")
