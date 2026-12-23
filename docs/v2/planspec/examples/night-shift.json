@@ -1,0 +1,16 @@
+{
+  "planspec": 1,
+  "name": "night-shift",
+  "description": "Label the rows overnight: the run waits until run.schedule.start_after, an ISO-8601 time with an offset. A time that has passed starts it at once.",
+  "data": {"records": [{"note": "first"}, {"note": "second"}]},
+  "columns": [
+    {
+      "name": "kind",
+      "type": "category",
+      "prompt": "What kind of note is this?",
+      "options": ["a", "b"],
+      "unsure": true
+    }
+  ],
+  "run": {"models": ["qwen3:8b"], "schedule": {"start_after": "2030-01-01T00:00:00+00:00"}}
+}
