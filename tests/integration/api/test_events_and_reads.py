@@ -169,10 +169,24 @@ def test_i5_no_get_changes_anything(app: FastAPI, api: Api, data_dir: Path) -> N
     finally:
         conn.close()
     assert api.ok("POST", f"/api/runs/{run_id}/pause")["status"] == "paused"
+    [column] = api.ok("GET", f"/api/projects/{project_id}/columns")
+    api.ok(
+        "POST",
+        f"/api/projects/{project_id}/gold",
+        json={"column_id": column["id"], "labels": [{"row": 0, "value": "a"}]},
+    )
+    arena = api.ok(
+        "POST",
+        f"/api/projects/{project_id}/arenas",
+        json={"column_id": column["id"], "contenders": [{"models": ["m"]}]},
+    )
     before = everything(data_dir / DB_FILENAME)
 
     ids = {"project_id": project_id, "run_id": run_id, "cell_id": str(first.id)}
+    ids["arena_id"] = arena["id"]
     queries = {
+        "/api/projects/{project_id}/gold": f"?column_id={column['id']}",
+        "/api/projects/{project_id}/gold/queue": f"?column_id={column['id']}",
         "/api/runs/{run_id}/cells": "?row_from=0&row_to=99",
         "/api/runs/{run_id}/export": "?format=csv&provenance=1",
     }
