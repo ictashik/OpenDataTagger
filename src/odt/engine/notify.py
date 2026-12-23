@@ -70,10 +70,11 @@ def notice(conn: sqlite3.Connection, run: runs.Run) -> Notice | None:
 
     A run a person paused or stopped is not news to them. One the engine paused
     has a reason, which is left out: it can quote a machine's error text, and
-    that can quote the request.
+    that can quote the request. An arena's contenders are not told one by one:
+    lists of runs leave them out, and so does this.
     """
     event = _EVENTS.get(run.status)
-    if event is None or (run.status == "paused" and not run.wait_reason):
+    if run.arena_id is not None or event is None or (run.status == "paused" and not run.wait_reason):
         return None
     project = projects.get(conn, run.project_id)
     if project is None:

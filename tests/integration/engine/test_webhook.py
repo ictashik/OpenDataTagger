@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from engine_helpers import MODEL, Fleet, engine, make_project, running_engine, spec, until
 
+from odt.db import repo_arenas, repo_columns, repo_datasets
 from odt.engine import InvalidRequestError, create_run, notify, pause_run, run_summary
 from odt.testing import FakeServer
 
@@ -78,6 +79,25 @@ async def test_i4_a_finished_run_is_told_once_with_no_row_data(
         "OpenDataTagger: run 1 of synthetic finished: 4 of 4 cells answered, 0 failed."
     )
     assert "synthetic note" not in json.dumps(body)
+
+
+async def test_an_arenas_contenders_are_not_told_one_by_one(
+    conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
+) -> None:
+    await fleet.add("local")
+    project = make_project(conn, [spec("a")], rows=4)
+    [column] = repo_columns.list_columns(conn, project)
+    dataset = repo_datasets.current_dataset(conn, project)
+    assert dataset is not None
+    arena = repo_arenas.create(conn, project, column.id, dataset.id, [0, 1], {})
+    create_run(
+        conn, project, models=[MODEL], rows=arena.rows, arena_id=arena.id, arena_label="one"
+    )
+
+    with receiving() as hook:
+        await finish(data_dir, hook.url)
+
+    assert hook.events() == []
 
 
 async def test_a_run_with_failed_cells_is_told_as_failed(
