@@ -45,7 +45,9 @@ def _print_preview(preview: dict[str, Any]) -> None:
     print(f"{preview['rows']} rows, at most {preview['calls']} model calls.")
     print(f"Input columns: {', '.join(preview['input_columns'])}")
     for column in preview["columns"]:
-        print(f"\n== {column['name']} ({column['spec']['type']})")
+        spec = column["spec"]
+        kind = "image" if "image" in spec["extra"] else spec["type"]
+        print(f"\n== {column['name']} ({kind})")
         if column["note"]:
             print(f"({column['note']})")
         for message in column["messages"] or []:
@@ -72,7 +74,17 @@ def _print_submitted(result: dict[str, Any]) -> None:
         if gold["rejected"]:
             line += f", {gold['rejected']} values do not fit the column"
         print(f"{line}.")
+    for reference in result["references"]:
+        how = "added" if reference["added"] else "attached already"
+        print(
+            f"Reference file {reference['filename']!r}: {how}, {reference['passages']} passages,"
+            f" {reference['status']}."
+        )
+    if result["image_files"]:
+        print(f"{result['image_files']} image files of the data are kept in the project.")
     if run is None:
+        for warning in result["warnings"]:
+            print(f"warning: {warning}")
         print("The plan has no run, so nothing was started.")
         return
     again = " (already there)" if result["existing"] else ""

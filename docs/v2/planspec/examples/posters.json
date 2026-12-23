@@ -1,0 +1,15 @@
+{
+  "planspec": 1,
+  "name": "posters",
+  "description": "One poster per event, two to choose from. No run.models: every column makes images.",
+  "data": {"records": [{"event": "spring book fair"}, {"event": "night market"}]},
+  "columns": [
+    {
+      "name": "poster",
+      "type": "text",
+      "prompt": "A screen-printed poster for a {event}, two colours, no lettering",
+      "image": {"model": "stabilityai/sdxl-turbo", "steps": 4, "guidance": 0, "num_images": 2, "name_from": "event"}
+    }
+  ],
+  "run": {"machines": "this_computer"}
+}
