@@ -27,7 +27,7 @@ export function ExportDialog({
       >
         <label className="flex items-center gap-2">
           <Checkbox checked={provenance} onChange={(e) => setProvenance(e.target.checked)} />
-          Include machine, model, tokens and time for each answer
+          Include the machine and model of each answer
         </label>
         <div className="flex flex-wrap gap-2">
           {FORMATS.map(({ format, label }) => (

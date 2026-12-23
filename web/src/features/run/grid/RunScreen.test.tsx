@@ -141,6 +141,10 @@ describe("run grid", () => {
   it("offers the exports as downloads", async () => {
     const { user } = await open();
     await user.click(within(header()).getByRole("button", { name: "Export" }));
+    // What the server adds, and no more (DESIGN §12).
+    expect(
+      screen.getByRole("checkbox", { name: "Include the machine and model of each answer" }),
+    ).not.toBeChecked();
     expect(screen.getByRole("link", { name: "CSV" })).toHaveAttribute(
       "href",
       "/api/runs/r1/export?format=csv&provenance=0",
