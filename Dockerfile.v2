@@ -4,7 +4,7 @@
 FROM python:3.12-slim AS python
 RUN pip install --no-cache-dir uv==0.11.31
 WORKDIR /src
-COPY pyproject.toml uv.lock ./
+COPY pyproject.toml uv.lock LICENSE ./
 COPY src src
 COPY scripts scripts
 # The web app's types come from the API, so the API is installed first.
