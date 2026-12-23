@@ -22,6 +22,7 @@ export function ColumnEditor({
   saving,
   saveError,
   isNew,
+  image = false,
   onSave,
   onRevert,
   extraActions,
@@ -39,6 +40,8 @@ export function ColumnEditor({
   saving: boolean;
   saveError: unknown;
   isNew: boolean;
+  /** The column makes pictures: no answer type, no model settings. */
+  image?: boolean;
   onSave: () => void;
   onRevert: () => void;
   extraActions?: ReactNode;
@@ -90,21 +93,25 @@ export function ColumnEditor({
             <Input {...control} value={draft.name} onChange={(e) => set("name", e.target.value)} />
           )}
         </Field>
-        <Field label="Answer type">
-          {(control) => (
-            <Select
-              {...control}
-              value={draft.type}
-              onChange={(e) => set("type", e.target.value as AnswerType)}
-            >
-              {TYPES.map((type) => (
-                <option key={type.value} value={type.value}>
-                  {type.label}
-                </option>
-              ))}
-            </Select>
-          )}
-        </Field>
+        {image ? (
+          <p className="self-end pb-1.5 text-muted">Answer: a picture (see Images below).</p>
+        ) : (
+          <Field label="Answer type">
+            {(control) => (
+              <Select
+                {...control}
+                value={draft.type}
+                onChange={(e) => set("type", e.target.value as AnswerType)}
+              >
+                {TYPES.map((type) => (
+                  <option key={type.value} value={type.value}>
+                    {type.label}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+        )}
       </div>
 
       <div className="grid gap-1">
@@ -334,7 +341,7 @@ export function ColumnEditor({
         )}
       </fieldset>
 
-      <fieldset className="grid gap-2">
+      <fieldset className="grid gap-2" hidden={image}>
         <legend className="mb-1 font-semibold">Model settings</legend>
         <label className="flex items-center gap-2">
           <Checkbox checked={draft.explain} onChange={(e) => set("explain", e.target.checked)} />
