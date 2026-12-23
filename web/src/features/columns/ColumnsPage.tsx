@@ -7,6 +7,7 @@ import { useKeyHints } from "@/components/shell-slots";
 import { EmptyState, InlineError, QueryState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { ViewSwitch } from "@/features/graph/ViewSwitch";
 import { keys, useProjectScreen, type Project } from "@/features/projects/data";
 import { StartRunDialog } from "@/features/projects/StartRunDialog";
 import { ColumnPanels } from "@/shell/ColumnPanels";
@@ -323,7 +324,7 @@ export default function ColumnsPage() {
       ),
   });
   return (
-    <Page title="Columns">
+    <Page title="Columns" actions={<ViewSwitch projectId={projectId} />}>
       <QueryState query={project}>
         {(p) => (
           <QueryState query={columns}>
