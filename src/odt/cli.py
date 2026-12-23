@@ -29,6 +29,7 @@ from odt.commands import CliError, Subparsers, register_all
 from odt.commands import database as _database
 from odt.commands import find_project as _find_project
 from odt.commands import print_json as _print_json
+from odt.commands.gold import find_column
 from odt.contracts import ColumnSpec
 from odt.db import repo_columns, repo_datasets, repo_fleet, repo_projects, repo_runs, write
 from odt.domain import schedule
@@ -447,6 +448,8 @@ def _print_preview(preview: RunPreview, out: TextIO) -> None:
         f" = {preview.cells} cells, with {', '.join(tags)}.",
         file=out,
     )
+    for extra in preview.added:
+        print(f"Added {extra.column}: needed by {', '.join(extra.needed_by)}.", file=out)
     for choice in preview.machines:
         said = "will be used" if choice.usable else f"excluded: {choice.reason}"
         print(f"  {choice.label}: {said}", file=out)
@@ -560,10 +563,15 @@ def _run(args: argparse.Namespace) -> int:
                 start = schedule.parse_at(args.at, engine_runs.local_now())
             except schedule.ScheduleError as error:
                 raise CliError(f"--at: {error}") from error
+        chosen = None
+        if args.column:
+            chosen = [find_column(conn, project, name).id for name in args.column]
         request: dict[str, Any] = {
             "models": args.model,
             "sample_rows": args.sample,
             "start_after": start,
+            "column_ids": chosen,
+            "with_dependencies": True,
         }
         _print_preview(preview_run(conn, project.id, **request), said)
         said.flush()
@@ -837,6 +845,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="a model tag; may be given again. Not needed when every column makes images",
     )
     run.add_argument("--sample", type=_positive, help="only the first N rows")
+    run.add_argument(
+        "--column",
+        action="append",
+        help="run only this column and those it depends on; may be given again. Default: all",
+    )
     run.add_argument(
         "--at",
         metavar="TIME",

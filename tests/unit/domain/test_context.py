@@ -6,7 +6,8 @@ earlier outputs), ``()`` (the v1 ``__NONE__`` equivalent) and a list
 of DESIGN §6. Synthetic data only.
 """
 
-from odt.domain.context import column_dependencies, resolve_context
+from odt.contracts import ColumnSpec, Condition
+from odt.domain.context import column_dependencies, columns_needed, resolve_context
 
 INPUTS = ("question", "notes")
 EARLIER = ("first", "second")
@@ -107,3 +108,25 @@ def test_condition_field_is_not_duplicated() -> None:
 def test_empty_condition_field_adds_nothing() -> None:
     assert column_dependencies(("first",), None, INPUTS, EARLIER, "") == ("first",)
     assert column_dependencies(("first",), None, INPUTS, EARLIER, "   ") == ("first",)
+
+
+# --- columns_needed -------------------------------------------------------
+
+
+def test_columns_needed_follows_dependencies_and_says_who_needs_each() -> None:
+    specs = [
+        ColumnSpec("flag", "p", context=("question",)),
+        ColumnSpec("picture", "p", context=("question",)),
+        ColumnSpec("aside", "p", context=()),
+        ColumnSpec(
+            "reason",
+            "p",
+            context=("question",),
+            condition=Condition("flag", "==", "yes"),
+            extra={"images": ["picture"]},
+        ),
+        ColumnSpec("end", "p", context=("reason", "flag")),
+    ]
+    assert columns_needed(specs, None, INPUTS, {4}) == {0: (3, 4), 1: (3,), 3: (4,), 4: ()}
+    assert columns_needed(specs, None, INPUTS, {2, 0}) == {0: (), 2: ()}
+    assert columns_needed(specs, None, INPUTS, set()) == {}

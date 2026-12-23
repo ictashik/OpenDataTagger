@@ -42,6 +42,8 @@ function Choices({
   const [sample, setSample] = useState(startAsSample);
   const [rows, setRows] = useState(String(sampleRows ?? DEFAULT_SAMPLE));
   const [at, setAt] = useState<string | null>(null);
+  // null: every column, which is what a run takes unless it is told otherwise.
+  const [chosenColumns, setChosenColumns] = useState<string[] | null>(null);
   const when = startAfter(at);
   const later = when.start ? { start_after: when.start } : {};
   const navigate = useNavigate();
@@ -58,10 +60,16 @@ function Choices({
         }),
       ),
   });
-  const pictured = columns.data?.filter((c) => isImageSpec(c.spec)).length ?? 0;
-  const onlyImages = pictured > 0 && pictured === columns.data?.length;
-  const models = onlyImages ? [] : (picked ?? known.slice(0, 1));
-  const chosen = onlyImages || models.length > 0;
+  const all = columns.data ?? [];
+  const picks = all.filter((c) => chosenColumns?.includes(c.id) ?? true).map((c) => c.id);
+  const subset = picks.length < all.length;
+  const noColumn = all.length > 0 && picks.length === 0;
+  const columnIds = subset ? { column_ids: picks } : {};
+  const models = picked ?? known.slice(0, 1);
+  // What the picked columns depend on is the server's to say, and it needs a
+  // model to say it: only a run of every column, all images, is asked without.
+  const everyPictured = all.length > 0 && all.every((c) => isImageSpec(c.spec));
+  const askedModels = !subset && everyPictured ? [] : models;
   const total = project.dataset?.row_count ?? 0;
   const wanted = Number(rows);
   const rowsValid = !sample || (Number.isInteger(wanted) && wanted >= 1);
@@ -70,7 +78,9 @@ function Choices({
     ? "The project has no data yet."
     : project.column_count === 0
       ? "Add an output column first."
-      : null;
+      : noColumn
+        ? "Choose at least one column."
+        : null;
 
   // What the run would do, from the server (T36): the machine rule is the
   // engine's alone now (I4), so the dialog asks instead of repeating it. Under
@@ -79,27 +89,55 @@ function Choices({
     queryKey: [
       ...keys.project(project.id),
       "run-preview",
-      models.join(","),
+      askedModels.join(","),
       sample ? wanted : null,
       when.start,
+      columnIds.column_ids?.join(",") ?? null,
     ],
     queryFn: () =>
       unwrap(
         api.POST("/api/projects/{project_id}/runs/preview", {
           params: { path: { project_id: project.id } },
-          body: { models, sample_rows: sample ? wanted : null, priority: 0, ...later },
+          body: {
+            models: askedModels,
+            sample_rows: sample ? wanted : null,
+            priority: 0,
+            ...columnIds,
+            ...later,
+          },
         }),
       ),
     placeholderData: keepPreviousData,
-    enabled: chosen && rowsValid && !blocker && !when.problem,
+    enabled:
+      (models.length > 0 || everyPictured || subset) && rowsValid && !blocker && !when.problem,
   });
+
+  // Columns the run takes although they were not picked, and who needs them.
+  const added = new Map(
+    (noColumn ? [] : (preview.data?.added ?? []))
+      .filter((a) => !picks.includes(a.column_id))
+      .map((a) => [a.column_id, a.needed_by]),
+  );
+  const running = all.filter((c) => picks.includes(c.id) || added.has(c.id));
+  const pictured = running.filter((c) => isImageSpec(c.spec)).length;
+  const onlyImages = pictured > 0 && pictured === running.length;
+  const chosen = onlyImages || models.length > 0;
+  // Nothing is started before what was added to the choice has been shown.
+  const unseen = subset && (!preview.data || preview.isPlaceholderData);
+  const ready = !blocker && chosen && rowsValid && !when.problem && !unseen;
 
   const start = useMutation({
     mutationFn: () =>
       unwrap(
         api.POST("/api/projects/{project_id}/runs", {
           params: { path: { project_id: project.id } },
-          body: { models, sample_rows: sample ? wanted : null, priority: 0, ...later },
+          body: {
+            models: onlyImages ? [] : models,
+            sample_rows: sample ? wanted : null,
+            priority: 0,
+            ...columnIds,
+            ...later,
+          },
         }),
       ),
     onSuccess: async (run) => {
@@ -112,7 +150,7 @@ function Choices({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!blocker && chosen && rowsValid && !when.problem) start.mutate();
+    if (ready) start.mutate();
   };
 
   return (
@@ -139,6 +177,44 @@ function Choices({
           rows
         </label>
       </fieldset>
+
+      {all.length > 1 && (
+        <fieldset className="grid gap-1">
+          <legend className="mb-1 font-semibold">Columns</legend>
+          <div className="grid max-h-40 gap-1 overflow-y-auto">
+            {all.map((column) => {
+              const neededBy = added.get(column.id);
+              return (
+                <label key={column.id} className="flex flex-wrap items-center gap-x-2">
+                  {/* One that is needed stays ticked, and stays in the tab order. */}
+                  <Checkbox
+                    checked={picks.includes(column.id) || !!neededBy}
+                    aria-disabled={!!neededBy || undefined}
+                    onChange={(e) => {
+                      if (neededBy) return;
+                      setChosenColumns(
+                        e.target.checked
+                          ? [...picks, column.id]
+                          : picks.filter((id) => id !== column.id),
+                      );
+                    }}
+                  />
+                  {column.name}
+                  {neededBy && (
+                    <span className="text-muted">added: needed by {neededBy.join(", ")}</span>
+                  )}
+                </label>
+              );
+            })}
+          </div>
+          {added.size > 0 && (
+            <p className="text-[11px] text-muted">
+              A column runs with those it reads. To leave one out, leave out the columns that need
+              it too, or change what they see on the Columns page.
+            </p>
+          )}
+        </fieldset>
+      )}
 
       {onlyImages ? (
         <p className="text-muted">
@@ -245,14 +321,17 @@ function Choices({
       <div className="flex items-center justify-end gap-2">
         {!blocker && rowsValid && (
           <span className="mr-auto text-muted tabular-nums">
-            {formatCount(preview.data?.cells ?? runRows * project.column_count)} cells
+            {formatCount(
+              preview.data?.cells ?? runRows * (subset ? running.length : project.column_count),
+            )}{" "}
+            cells
           </span>
         )}
         <Button onClick={onDone}>Cancel</Button>
         <Button
           type="submit"
           variant="primary"
-          disabled={!!blocker || !chosen || !rowsValid || !!when.problem || start.isPending}
+          disabled={!ready || start.isPending}
         >
           {start.isPending
             ? "Starting…"
