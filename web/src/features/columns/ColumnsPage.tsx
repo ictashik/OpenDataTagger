@@ -12,6 +12,7 @@ import { isImageSpec } from "@/features/images/spec";
 import { keys, useProjectScreen, type Project } from "@/features/projects/data";
 import { StartRunDialog } from "@/features/projects/StartRunDialog";
 import { ColumnPanels } from "@/shell/ColumnPanels";
+import { ResizeSeparator, usePanelWidth } from "@/shell/ResizeSeparator";
 import { ColumnEditor } from "./ColumnEditor";
 import { ColumnList } from "./ColumnList";
 import { optionsSource } from "@/features/references/lookup";
@@ -185,6 +186,7 @@ function Editing({
 
 function Workspace({ project, columns }: { project: Project; columns: Column[] }) {
   const queryClient = useQueryClient();
+  const listWidth = usePanelWidth("columns", { min: 160, max: 480, initial: 208 });
   const [params, setParams] = useSearchParams();
   const asked = params.get("column");
   const column = columns.find((c) => c.id === asked) ?? (asked === NEW ? null : columns[0]) ?? null;
@@ -262,7 +264,10 @@ function Workspace({ project, columns }: { project: Project; columns: Column[] }
           <InlineError error={archive.error} />
         </p>
       )}
-      <div className="grid items-start gap-4 lg:grid-cols-[13rem_minmax(0,1fr)] xl:grid-cols-[13rem_minmax(0,1fr)_minmax(0,1fr)]">
+      <div
+        className="relative grid items-start gap-4 lg:grid-cols-[var(--odt-panel-columns)_minmax(0,1fr)] xl:grid-cols-[var(--odt-panel-columns)_minmax(0,1fr)_minmax(0,1fr)]"
+        style={listWidth.style}
+      >
         <nav aria-label="Columns" className="grid grid-cols-1 gap-2 lg:row-span-2 xl:row-span-1">
           <ColumnList
             columns={columns}
@@ -277,6 +282,13 @@ function Workspace({ project, columns }: { project: Project; columns: Column[] }
             <p className="text-muted">Answered top to bottom. Later columns can use earlier ones.</p>
           )}
         </nav>
+        <ResizeSeparator
+          label="Column list"
+          panel={listWidth}
+          side="left"
+          gap={16}
+          className="hidden lg:block"
+        />
         <Editing
           key={column?.id ?? `${NEW}-${drafts}`}
           project={project}

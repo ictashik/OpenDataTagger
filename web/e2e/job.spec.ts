@@ -119,6 +119,20 @@ test("on a computer: from an empty server to an exported file", async ({ page })
   await finished(page, ROWS * 2);
   await shot(page, "09-full-run");
 
+  // The panel separators take the pointer, also beside the grid's sticky cells.
+  for (const [name, by] of [["Navigation rail", 60], ["Run inspector", -60]] as const) {
+    const separator = page.getByRole("separator", { name });
+    const width = Number(await separator.getAttribute("aria-valuenow"));
+    const box = (await separator.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + 60);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + by, box.y + 60, { steps: 4 });
+    await page.mouse.up();
+    await expect(separator).toHaveAttribute("aria-valuenow", String(width + 60));
+    await separator.dblclick({ position: { x: 3, y: 60 } });
+    await expect(separator).toHaveAttribute("aria-valuenow", String(width));
+  }
+
   // How an answer was made, from the grid: only answers can be selected.
   await page.locator('[role="gridcell"][aria-selected]').first().click();
   const panel = page.getByRole("group", { name: "Selected cell" });
