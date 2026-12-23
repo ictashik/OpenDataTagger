@@ -43,8 +43,8 @@ The sign-in token is printed at start and kept in the data directory. For openco
 | M4 parity | **T40 part built; T41–T49 not started** |
 | M5 release | **T50–T52 not started** |
 
-On the last `integration/v2` head: 1,143 Python tests, the resilience test and 155 web tests passed. The three
-browser journeys passed before the last engine fix (cloud models) and were not rerun after it.
+On the finished code: 1,143 Python tests, the resilience test and 155 web tests passed, and CI on the roll-up
+PR passed all three jobs, the browser journeys included.
 
 ## How far to trust it
 
