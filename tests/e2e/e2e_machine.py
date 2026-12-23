@@ -54,7 +54,7 @@ class TracedServer(FakeServer):
         self._answering = backend.name  # no await before the reply is built
         return backend.name, backend.model
 
-    def _reply_content(self, request: Any) -> str:
+    def _reply_content(self, request: Any, *_: str) -> str:  # a model tag follows in later versions
         if "messages" not in request:  # its sender died before the whole body arrived
             return ""
         answer = answer_for(self._answering, request["messages"][1]["content"])
