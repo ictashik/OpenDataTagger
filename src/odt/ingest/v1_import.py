@@ -29,6 +29,10 @@ _NAMESPACE = uuid.UUID("8d3f4c1e-5b6a-4f0e-9c2d-7a1b0e4d9f35")
 #: v1's marker for "no context columns" (``NO_CONTEXT_COLUMNS``).
 _NO_CONTEXT = "__NONE__"
 
+#: A config file of its own, uploaded: its size, and how many columns it may make.
+CONFIG_MAX_BYTES = 1024 * 1024
+CONFIG_MAX_COLUMNS = 100
+
 #: Config fields kept in ``ColumnSpec.extra`` for M4.
 _EXTRA_FIELDS = ("ImageParams", "RetrievalConfig", "NodeX", "NodeY")
 
@@ -159,12 +163,7 @@ def _image_warning(spec: ColumnSpec) -> str | None:
     )
 
 
-def _read_config(path: Path, max_bytes: int, warnings: list[str]) -> list[ColumnSpec]:
-    columns, records = _read_records(path, max_bytes)
-    if "OutputColumn" not in columns or "PromptTemplate" not in columns:
-        if columns:
-            warnings.append("the config file has no output columns that v1 could read")
-        return []
+def _specs(records: list[dict[str, str]], warnings: list[str]) -> list[ColumnSpec]:
     specs: dict[str, ColumnSpec] = {}
     for record in records:
         spec = _column_spec(record)
@@ -174,6 +173,38 @@ def _read_config(path: Path, max_bytes: int, warnings: list[str]) -> list[Column
             warnings.append(f"output column {spec.name!r} is defined twice; the last one is kept")
         specs[spec.name] = spec
     return list(specs.values())
+
+
+def _read_config(path: Path, max_bytes: int, warnings: list[str]) -> list[ColumnSpec]:
+    columns, records = _read_records(path, max_bytes)
+    if "OutputColumn" not in columns or "PromptTemplate" not in columns:
+        if columns:
+            warnings.append("the config file has no output columns that v1 could read")
+        return []
+    return _specs(records, warnings)
+
+
+def parse_config(
+    data: bytes, *, filename: str = "config.csv", max_bytes: int = CONFIG_MAX_BYTES
+) -> tuple[list[ColumnSpec], list[str]]:
+    """The output columns of an uploaded v1 config file (CSV, or XLSX as v1 also
+    took), and what to warn about. Unlike :func:`read_config`, a file with no
+    column in it is an error: the person asked for columns."""
+    table = read_table(data, filename=filename, max_bytes=max_bytes)
+    warnings: list[str] = []
+    specs: list[ColumnSpec] = []
+    if "OutputColumn" in table.columns and "PromptTemplate" in table.columns:
+        specs = _specs(table.rows, warnings)
+    if not specs:
+        raise IngestError(
+            "the config file has no output columns; it needs the headers"
+            " OutputColumn and PromptTemplate"
+        )
+    if len(specs) > CONFIG_MAX_COLUMNS:
+        raise IngestError(f"the config file has more than {CONFIG_MAX_COLUMNS} output columns")
+    specs = [_image_column(spec, {}) if is_image(spec) else spec for spec in specs]
+    warnings += [found for spec in specs if (found := _image_warning(spec)) is not None]
+    return specs, warnings
 
 
 def read_config(

@@ -4,7 +4,14 @@ import { DataTable } from "@/components/table";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { formatCount } from "@/lib/format";
-import { commonVersion, patchMachine, useFleetMutation, type Host, type Machine } from "./data";
+import {
+  commonVersion,
+  patchMachine,
+  useFleetMutation,
+  useUsage,
+  type Host,
+  type Machine,
+} from "./data";
 
 interface Row {
   host: Host;
@@ -23,6 +30,11 @@ export function MachineTable({ hosts }: { hosts: Host[] }) {
     host.machines.map((machine) => ({ host, machine, label: `${host.name}/${machine.name}` })),
   );
   const usual = commonVersion(rows.map((row) => row.machine));
+  const usage = useUsage();
+  const used = new Map(usage.data?.map((found) => [found.machine_id, found]));
+  /** A dash until counted: nothing done and not yet known are not the same. */
+  const counted = (id: string, key: "cells" | "prompt_tokens" | "completion_tokens") =>
+    usage.data ? formatCount(used.get(id)?.[key] ?? 0) : "—";
   const [trusting, setTrusting] = useState<Row | null>(null);
   const change = useFleetMutation(
     ({ id, ...body }: { id: string; trusted?: boolean; drained?: boolean }) =>
@@ -32,6 +44,7 @@ export function MachineTable({ hosts }: { hosts: Host[] }) {
   return (
     <>
       <InlineError error={change.error} />
+      <InlineError error={usage.error} />
       {usual && (
         <p className="text-attention">
           Machines run different versions; most run {usual}. Answers can differ between versions.
@@ -71,6 +84,22 @@ export function MachineTable({ hosts }: { hosts: Host[] }) {
               ) : (
                 (machine.version ?? "—")
               ),
+          },
+          {
+            id: "cells",
+            header: "Cells done",
+            numeric: true,
+            cell: ({ machine }) => counted(machine.id, "cells"),
+          },
+          {
+            id: "tokens",
+            header: "Tokens in / out",
+            numeric: true,
+            cell: ({ machine }) => (
+              <span className="whitespace-nowrap">
+                {counted(machine.id, "prompt_tokens")} / {counted(machine.id, "completion_tokens")}
+              </span>
+            ),
           },
           { id: "health", header: "Health", cell: (row) => <Health {...row} /> },
           {

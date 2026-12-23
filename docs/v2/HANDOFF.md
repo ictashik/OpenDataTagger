@@ -84,4 +84,4 @@ Follow [RULES.md](RULES.md). Merge with `git -c core.hooksPath=/dev/null merge`.
 - **Cloud models are refused** (`-cloud`, `:cloud` tags) unless `ODT_ALLOW_CLOUD_MODELS=1`, because a local
   Ollama would otherwise send rows off the machine.
 - DESIGN §16, D6–D12, and the "decided without the design" note in each PR.
-- The licence (D5), and when v2 replaces v1 on `main`.
+- When v2 replaces v1 on `main`. (The licence is decided since: Apache-2.0, D5.)

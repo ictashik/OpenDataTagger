@@ -1137,6 +1137,7 @@ M4  GET      /api/images?project_id&filter&offset&limit     GET /api/images/{id}
     GET      /api/projects/{id}/graph         PUT /api/columns/{id}/position
     POST     /api/projects/{id}/config        a v1 config CSV
     GET      /api/planspec/schema
+    GET      /api/machines/usage                        cells and tokens per machine
     GET      /api/hosts/{id}/models           POST /api/hosts/{id}/models/pull {name, kind?: model|lora, token?}
     GET      /api/hosts/{id}/models/pull/{job}
     DELETE   /api/hosts/{id}/models?name=
