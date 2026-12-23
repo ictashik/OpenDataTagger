@@ -106,7 +106,7 @@ export default function ReferencesColumnPanel({ projectId, column }: ColumnPanel
           {list && (
             <Field
               label="Take the options from a reference column"
-              hint="For a code list too long to type: the answers offered for a row are that column's values in the passages found. Leave empty to keep your own options."
+              hint="For a code list too long to type: the answers offered for a row are that column's values in the passages found. Saving replaces your own options with them; leave empty to keep yours."
             >
               {(control) => (
                 <Input
