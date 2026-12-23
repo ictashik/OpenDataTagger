@@ -37,8 +37,8 @@ describe("gold labelling", () => {
     await user.keyboard("2");
     await row(3);
     expect(server.labelPosts()).toEqual([
-      { column_id: "c1", labels: [{ row: 0, value: "yes" }] },
-      { column_id: "c1", labels: [{ row: 1, value: "no" }] },
+      { column_id: "c1", labels: [{ row: 0, value: "yes" }], dataset_id: "d1" },
+      { column_id: "c1", labels: [{ row: 1, value: "no" }], dataset_id: "d1" },
     ]);
     expect(await screen.findByText(/of 8 rows labelled/)).toHaveTextContent("2 of 8");
   });
