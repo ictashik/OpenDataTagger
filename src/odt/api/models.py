@@ -415,6 +415,8 @@ class CellDetail(CellView):
     attempts: list[Attempt]
     votes: list[Vote]
     prompt: Prompt | None
+    sources: list[str]
+    """The reference passages the answer was given with (§23)."""
 
 
 class CellsEvent(BaseModel):
