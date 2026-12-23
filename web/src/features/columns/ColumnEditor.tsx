@@ -22,6 +22,8 @@ export function ColumnEditor({
   saving,
   saveError,
   isNew,
+  image = false,
+  optionsFrom,
   onSave,
   onRevert,
   extraActions,
@@ -39,9 +41,13 @@ export function ColumnEditor({
   saving: boolean;
   saveError: unknown;
   isNew: boolean;
+  /** The column makes pictures: no answer type, no model settings. */
+  image?: boolean;
   onSave: () => void;
   onRevert: () => void;
   extraActions?: ReactNode;
+  /** The reference column the options are taken from (§23), if any. */
+  optionsFrom?: string;
 }) {
   const prompt = useRef<HTMLTextAreaElement>(null);
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) =>
@@ -56,6 +62,8 @@ export function ColumnEditor({
         ? available.filter((c) => draft.context.includes(c))
         : defaults;
   const hidden = unfilled(draft.prompt, [...available, ...later], visible);
+  /** What the prompt names and this column could see. */
+  const named = available.filter((name) => draft.prompt.includes(`{${name}}`));
 
   const insert = (name: string) => {
     const box = prompt.current;
@@ -88,21 +96,25 @@ export function ColumnEditor({
             <Input {...control} value={draft.name} onChange={(e) => set("name", e.target.value)} />
           )}
         </Field>
-        <Field label="Answer type">
-          {(control) => (
-            <Select
-              {...control}
-              value={draft.type}
-              onChange={(e) => set("type", e.target.value as AnswerType)}
-            >
-              {TYPES.map((type) => (
-                <option key={type.value} value={type.value}>
-                  {type.label}
-                </option>
-              ))}
-            </Select>
-          )}
-        </Field>
+        {image ? (
+          <p className="self-end pb-1.5 text-muted">Answer: a picture (see Images below).</p>
+        ) : (
+          <Field label="Answer type">
+            {(control) => (
+              <Select
+                {...control}
+                value={draft.type}
+                onChange={(e) => set("type", e.target.value as AnswerType)}
+              >
+                {TYPES.map((type) => (
+                  <option key={type.value} value={type.value}>
+                    {type.label}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+        )}
       </div>
 
       <div className="grid gap-1">
@@ -141,7 +153,15 @@ export function ColumnEditor({
       </div>
 
       {draft.type === "category" && (
-        <Field label="Options" error={errors.options} hint="One per line.">
+        <Field
+          label="Options"
+          error={errors.options}
+          hint={
+            optionsFrom
+              ? `Leave empty: they are the values of “${optionsFrom}” in the reference passages.`
+              : "One per line."
+          }
+        >
           {(control) => (
             <Textarea
               {...control}
@@ -238,6 +258,16 @@ export function ColumnEditor({
             )}
           </div>
         )}
+        <div>
+          <Button
+            size="sm"
+            disabled={named.length === 0}
+            title={named.length === 0 ? "The prompt names no column: write {Column} in it" : undefined}
+            onClick={() => onChange({ ...draft, contextMode: "chosen", context: named })}
+          >
+            Choose the columns the prompt names
+          </Button>
+        </div>
       </fieldset>
 
       <fieldset className="grid gap-2">
@@ -322,7 +352,7 @@ export function ColumnEditor({
         )}
       </fieldset>
 
-      <fieldset className="grid gap-2">
+      <fieldset className="grid gap-2" hidden={image}>
         <legend className="mb-1 font-semibold">Model settings</legend>
         <label className="flex items-center gap-2">
           <Checkbox checked={draft.explain} onChange={(e) => set("explain", e.target.checked)} />

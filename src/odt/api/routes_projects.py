@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Response, UploadFile
 
 from odt import ingest
 from odt.api import models
-from odt.api.column_rules import check_condition, check_name, check_spec
+from odt.api.column_rules import check_condition, check_image_inputs, check_name, check_spec
 from odt.api.deps import State
 from odt.api.preview import preview_cell
 from odt.api.views import column_or_404, column_out, dataset_out, project_or_404, project_out
@@ -23,6 +23,8 @@ from odt.db import (
     repo_runs,
     write,
 )
+from odt.ingest.images import remove_project
+from odt.ingest.reference import remove_project_files
 
 router = APIRouter(tags=["projects"])
 
@@ -85,7 +87,7 @@ def patch_project(project_id: str, body: models.ProjectPatch, state: State) -> m
 
 @router.delete("/projects/{project_id}", status_code=204, response_class=Response)
 def delete_project(project_id: str, state: State) -> None:
-    """Refused while a run is working: stop it first."""
+    """Refused while a run is working: stop it first. Its images go with it."""
     with state.db() as conn, write(conn):
         project_or_404(conn, project_id)
         for run in repo_runs.list_runs(conn, project_id, arenas=True):
@@ -94,6 +96,9 @@ def delete_project(project_id: str, state: State) -> None:
             ):
                 raise HTTPException(409, f"run {run.number} is still working; stop it first")
         repo_projects.delete(conn, project_id)
+    # After the commit: a delete that fails must not have cost the files.
+    remove_project(state.settings.data_dir, project_id)
+    remove_project_files(state.settings.data_dir, project_id)
 
 
 # --- data ------------------------------------------------------------------------
@@ -188,6 +193,7 @@ def create_column(project_id: str, body: models.ColumnIn, state: State) -> model
         check_name(spec.name, others, inputs)
         if inputs:
             check_condition(spec, others, inputs)
+            check_image_inputs(spec, others, inputs)
         last = max((c.position for c in existing), default=-1)
         version = repo_columns.create_column(conn, project_id, spec.name, last + 1, spec)
         if body.position is not None:
@@ -225,6 +231,8 @@ def patch_column(column_id: str, body: models.ColumnPatch, state: State) -> mode
                 check_name(spec.name, others, inputs)
             if "condition" in changes and inputs:
                 check_condition(spec, others, inputs)
+            if "extra" in changes and inputs:
+                check_image_inputs(spec, others, inputs)
             repo_columns.edit_spec(conn, column_id, spec)
         restored = body.archived is False and column.archived
         if restored:

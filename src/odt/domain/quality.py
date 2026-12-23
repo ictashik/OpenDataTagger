@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from odt.contracts import AnswerType, ColumnSpec
+from odt.domain.chunking import options_source
+from odt.domain.extra import is_image
 from odt.domain.stats import matches
 from odt.domain.templates import render_prompt
 
@@ -101,7 +103,7 @@ def quality_of(spec: ColumnSpec) -> Quality | None:
         return None
     if not isinstance(raw, Mapping):
         raise QualityError(QUALITY, "must be an object")
-    if "image" in spec.extra:
+    if is_image(spec):
         raise QualityError(QUALITY, "an image column has no quality settings")
     _only(raw, MODES, QUALITY)
     if len(raw) > 1:
@@ -148,8 +150,10 @@ def _cascade(spec: ColumnSpec, body: Mapping[str, Any], field: str) -> Cascade:
         if spec.type not in (AnswerType.BOOL, AnswerType.CATEGORY):
             raise QualityError(f"{field}.values", "only bool and category columns have values")
         options = ("yes", "no") if spec.type is AnswerType.BOOL else spec.options
+        # Options taken from each cell's passages (§23) are not known here.
+        looked_up = options_source(spec) is not None
         for value in values:
-            if value not in options:
+            if not looked_up and value not in options:
                 raise QualityError(f"{field}.values", f"{value!r} is not one of the answers")
     return Cascade(to, tuple(values), not_sure)
 
@@ -274,12 +278,16 @@ def verify_messages(
     context: Mapping[str, str],
     prompt: str,
     answer: str,
+    *,
+    before_task: Sequence[str] = (),
 ) -> tuple[dict[str, str], ...]:
     """The system and user messages of a verify call, exactly as DESIGN §20
     fixes them. ``record``, ``context`` and ``prompt`` are those of the answer
-    call (see :func:`~odt.domain.messages.build_messages`)."""
+    call (see :func:`~odt.domain.messages.build_messages`), and ``before_task``
+    the blocks that call showed before ``Task:`` (§23)."""
     lines = [f"  {name}: {value}" for name, value in record if name in context]
     blocks = ["\n".join(["Record:", *lines])] if lines else []
+    blocks.extend(before_task)
     blocks.append(f"Task: {render_prompt(prompt, context)}")
     blocks.append(f"Proposed answer: {answer}")
     blocks.append(VERIFY_QUESTION)

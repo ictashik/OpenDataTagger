@@ -98,6 +98,7 @@ class CompletionRequest:
     timeout_s: float
     allow_machines: tuple[str, ...] | None = None  # machine names; used by router hosts
     allow_models: tuple[str, ...] | None = None
+    images: tuple[str, ...] = ()  # data: URIs sent with the user message (§22)
 
 
 @dataclass(frozen=True)

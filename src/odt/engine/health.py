@@ -86,7 +86,7 @@ def record_probe(
             return None
         known = {machine.name for machine in fleet.list_machines(conn, host_id)}
         recorded = fleet.record_machines(conn, host_id, infos)
-        if host.kind == "ollama" and is_loopback_url(host.base_url):
+        if host.kind in ("ollama", "sd") and is_loopback_url(host.base_url):
             for machine in recorded:
                 if machine.name not in known:
                     fleet.set_trusted(conn, machine.id, True)

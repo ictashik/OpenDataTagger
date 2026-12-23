@@ -24,6 +24,7 @@ export default function ArenaReportPage() {
     refetchInterval: (query) => (query.state.data && !query.state.data.finished ? 1_500 : false),
   });
   const columnCount = columns.data?.filter((c) => !c.archived).length ?? 0;
+  const pictures = arena.data?.contenders.some((c) => c.image_model) ?? false;
 
   return (
     <Page
@@ -33,7 +34,7 @@ export default function ArenaReportPage() {
           <Button asChild variant="ghost">
             <Link to={`/projects/${projectId}/arena`}>All comparisons</Link>
           </Button>
-          {arena.data && (
+          {arena.data && !pictures && (
             <Button asChild>
               <Link to={`/projects/${projectId}/gold?column=${arena.data.column_id}`}>
                 Label rows
@@ -53,8 +54,10 @@ export default function ArenaReportPage() {
               </p>
               {report.comparison && (
                 <p className="text-attention">
-                  No row here is labelled, so nothing is scored: compare the answers below, or label
-                  rows and start again to measure accuracy.
+                  {pictures
+                    ? "Pictures are not scored: compare them below. The column is not changed."
+                    : "No row here is labelled, so nothing is scored: compare the answers below," +
+                      " or label rows and start again to measure accuracy."}
                 </p>
               )}
               {report.agent_gold > 0 && (
@@ -69,7 +72,7 @@ export default function ArenaReportPage() {
                   Label more rows to be sure.
                 </p>
               )}
-              {columnCount > 1 && (
+              {columnCount > 1 && !pictures && (
                 <p className="max-w-[80ch] font-sans text-muted">
                   A run fills all {columnCount} output columns with the model you use; this compares
                   them on {report.column} only.

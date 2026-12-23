@@ -48,7 +48,7 @@ def test_add_change_and_remove_a_host(api: Api, client: TestClient) -> None:
     [
         {"name": "a/b", "kind": "ollama", "base_url": "http://127.0.0.1:1"},
         {"name": " ", "kind": "ollama", "base_url": "http://127.0.0.1:1"},
-        {"name": "a", "kind": "sd", "base_url": "http://127.0.0.1:1"},
+        {"name": "a", "kind": "vllm", "base_url": "http://127.0.0.1:1"},
         {"name": "a", "kind": "ollama", "base_url": "127.0.0.1:1"},
         {"name": "a", "kind": "ollama", "base_url": "file:///etc/hosts"},
         {"name": "a", "kind": "ollama", "base_url": "http://u:p@127.0.0.1:1"},
@@ -92,6 +92,8 @@ def test_trust_and_drain_a_machine(api: Api, client: TestClient, data_dir: Path)
         ("ollama", "http://127.0.0.1:2", True),
         ("ollama", "http://192.0.2.10:11434", False),
         ("router", "http://127.0.0.1:2", False),
+        ("sd", "http://127.0.0.1:2", True),  # an image server is one machine, as ollama is
+        ("sd", "http://192.0.2.10:7860", False),
     ],
 )
 def test_a_new_address_does_not_inherit_trust(

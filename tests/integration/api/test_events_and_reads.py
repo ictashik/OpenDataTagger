@@ -20,7 +20,15 @@ from fastapi.testclient import TestClient
 
 from odt.api.state import DB_FILENAME
 from odt.contracts import ColumnSpec
-from odt.db import connect, repo_cells, repo_columns, repo_datasets, repo_projects, write
+from odt.db import (
+    connect,
+    repo_cells,
+    repo_columns,
+    repo_datasets,
+    repo_images,
+    repo_projects,
+    write,
+)
 from odt.engine import create_run
 
 BEARER = {"Authorization": f"Bearer {ADMIN}"}
@@ -166,6 +174,21 @@ def test_i5_no_get_changes_anything(app: FastAPI, api: Api, data_dir: Path) -> N
         first, second = repo_cells.ready_pending_cells(conn, run_id, limit=2)
         repo_cells.lease(conn, run_id, first.id, lease_seconds=60)
         repo_cells.lease(conn, run_id, second.id, lease_seconds=-60)  # an expired lease
+        picture = data_dir / "files" / project_id / "images" / "synthetic.png"
+        picture.parent.mkdir(parents=True)
+        picture.write_bytes(b"synthetic")
+        repo_images.add(  # something for the file route to serve
+            conn,
+            image_id="synthetic",
+            cell_id=first.id,
+            file=picture.relative_to(data_dir).as_posix(),
+            seed=1,
+            params={},
+            machine_id="m",
+            machine_name="m",
+            served_model="m",
+            elapsed_ms=1,
+        )
     finally:
         conn.close()
     assert api.ok("POST", f"/api/runs/{run_id}/pause")["status"] == "paused"
@@ -180,10 +203,14 @@ def test_i5_no_get_changes_anything(app: FastAPI, api: Api, data_dir: Path) -> N
         f"/api/projects/{project_id}/arenas",
         json={"column_id": column["id"], "contenders": [{"models": ["m"]}]},
     )
+    # A pull for the job route to report: it fails at once, nothing listening there.
+    pull = api.ok("POST", f"/api/hosts/{host['id']}/models/pull", json={"name": "m"})
     before = everything(data_dir / DB_FILENAME)
 
     ids = {"project_id": project_id, "run_id": run_id, "cell_id": str(first.id)}
     ids["arena_id"] = arena["id"]
+    ids["job"] = pull["id"]
+    ids["image_id"] = "synthetic"
     queries = {
         "/api/projects/{project_id}/gold": f"?column_id={column['id']}",
         "/api/projects/{project_id}/gold/queue": f"?column_id={column['id']}",

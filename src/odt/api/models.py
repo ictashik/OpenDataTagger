@@ -8,7 +8,7 @@ names. Output fields have no defaults, so they are required in the client types.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -22,7 +22,7 @@ MachineState = Literal["working", "idle", "drained", "down", "not_allowed"]
 ReviewAction = Literal["accept", "edit", "reject"]
 RowFilter = Literal["all", "failed", "blocked", "flagged"]
 ExportFormat = Literal["csv", "xlsx", "jsonl"]
-HostKind = Literal["ollama", "router"]
+HostKind = Literal["ollama", "router", "sd"]
 ProjectMode = Literal["text", "image"]
 ConditionOp = Literal["==", "!=", "contains", "not_contains", "is_empty", "is_not_empty"]
 
@@ -237,9 +237,14 @@ class PreviewOut(Prompt):
 
 
 class RunIn(_Input):
-    models: list[str] = Field(min_length=1, max_length=50)
+    models: list[str] = Field(default_factory=list, max_length=50)
+    """The chat models. Empty only when every column makes images (§12)."""
     sample_rows: int | None = Field(default=None, ge=1)
     priority: int = Field(default=0, ge=-1000, le=1000)
+    seeds_from: str | None = None
+    """A run of this project whose image seeds are used again (§22)."""
+    start_after: str | None = Field(default=None, max_length=50)
+    """ISO-8601 with an offset (§24): nothing is leased for the run before it."""
 
 
 class MachineChoiceOut(BaseModel):
@@ -412,6 +417,8 @@ class CellDetail(CellView):
     attempts: list[Attempt]
     votes: list[Vote]
     prompt: Prompt | None
+    sources: list[str]
+    """The reference passages the answer was given with (§23)."""
 
 
 class CellsEvent(BaseModel):
@@ -419,6 +426,27 @@ class CellsEvent(BaseModel):
 
     seq: int
     cells: list[CellView]
+
+
+class RerunIn(_Input):
+    same_seed: bool = False
+    """An image cell: ask for the seed of the image it holds, not a new one."""
+
+
+class CellsRerunIn(RerunIn):
+    cell_ids: list[Annotated[int, Field(ge=1, le=2**63 - 1)]] = Field(
+        min_length=1, max_length=10_000
+    )
+
+
+class CellRefused(BaseModel):
+    cell_id: int
+    detail: str
+
+
+class CellsRerunOut(BaseModel):
+    rerun: list[int]
+    refused: list[CellRefused]
 
 
 class ReviewIn(_Input):
@@ -495,6 +523,18 @@ class ProbeOut(BaseModel):
     host: HostOut
 
 
+class WindowIn(_Input):
+    """One span of the server's day in which a machine takes new work (§24)."""
+
+    days: list[int] | None = None
+    """The days it begins on, Monday = 0; left out or null: every day."""
+    start: str = Field(alias="from", max_length=5)
+    end: str = Field(alias="to", max_length=5)
+    """Earlier than ``from``: the window crosses midnight."""
+
+
 class MachinePatch(_Input):
     trusted: bool | None = None
     drained: bool | None = None
+    hours: list[WindowIn] | None = Field(default=None, max_length=50)
+    """Sent as ``null``: any time. Left out: as it is."""

@@ -9,6 +9,7 @@ from __future__ import annotations
 from odt.contracts import Provider
 from odt.providers.ollama import OllamaProvider
 from odt.providers.router import RouterProvider
+from odt.providers.sd import SdProvider
 
 
 def make_provider(
@@ -18,14 +19,17 @@ def make_provider(
     name: str = "",
     max_concurrency: int = 1,
 ) -> Provider:
-    """Return the Provider for a host kind: ``ollama`` or ``router``.
+    """Return the Provider for a host kind: ``ollama``, ``router`` or ``sd``.
 
     ``name`` is the host's name (hosts.name): an ollama host's single machine
-    is named after it. ``max_concurrency`` is the ollama host's slot count from
-    its settings JSON (Ollama does not report parallelism, DESIGN §8).
+    is named after it, and so is an sd host's. ``max_concurrency`` is such a
+    host's slot count from its settings JSON (neither server reports
+    parallelism, DESIGN §8, §22).
     """
     if kind == "ollama":
         return OllamaProvider(base_url, host_name=name, max_concurrency=max_concurrency)
     if kind == "router":
         return RouterProvider(base_url)
-    raise ValueError(f"unknown host kind: {kind!r} (expected 'ollama' or 'router')")
+    if kind == "sd":
+        return SdProvider(base_url, host_name=name, max_concurrency=max_concurrency)
+    raise ValueError(f"unknown host kind: {kind!r} (expected 'ollama', 'router' or 'sd')")

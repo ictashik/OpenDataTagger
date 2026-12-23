@@ -15,20 +15,28 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from functools import cache, partial
+from pathlib import Path
 from types import ModuleType
 from typing import Any, Protocol
 
-from odt.contracts import ColumnSpec, CompletionResult, RunSnapshot, Think
+from odt.contracts import (
+    ColumnSpec,
+    CompletionResult,
+    Outcome,
+    ProviderError,
+    RunSnapshot,
+    Think,
+)
 from odt.db.repo_cells import RowCell
-from odt.db.repo_votes import Ballot, Vote
+from odt.db.repo_images import Image
+from odt.db.repo_votes import Ballot, Provenance, Vote
 from odt.domain import ParsedAnswer, parse_completion
-from odt.engine.runs import CellPrompt, build_prompt, max_tokens_for
+from odt.engine.runs import CHAT, CellPrompt, build_prompt, max_tokens_for
 
-CHAT = "chat"
-IMAGE = "image"
 _FLAG_LIMIT = 200
 
 
@@ -45,6 +53,18 @@ class CellState:
     votes: tuple[Vote, ...] = ()
     escalated: bool = False
     build: Callable[..., CellPrompt] = build_prompt
+    tries: int = 0
+    """Attempts that cost the cell a try so far."""
+    seed: int | None = None
+    """``cells.seed``: the wanted seed of an image cell (§22)."""
+    images: tuple[Image, ...] = ()
+    """The cell's ``images`` rows, oldest first; read for a column of several
+    calls."""
+    project_id: str = ""
+    data_dir: Path | None = None
+    """For a call that sends a file of the project (§22)."""
+    before_task: tuple[str, ...] = ()
+    """Blocks every message about this cell shows before ``Task:`` (§23)."""
 
     @property
     def spec(self) -> ColumnSpec:
@@ -53,6 +73,8 @@ class CellState:
     def prompt(self, **additions: Any) -> CellPrompt:
         """The §7 messages and schema of this cell, with ``additions`` as
         :func:`~odt.engine.runs.build_prompt` takes them."""
+        if self.before_task:
+            additions["before_task"] = (*self.before_task, *additions.get("before_task", ()))
         return self.build(
             self.snapshot,
             self.position,
@@ -61,6 +83,20 @@ class CellState:
             self.outputs,
             **additions,
         )
+
+
+@dataclass
+class Kept:
+    """What a reply left outside the database: the cell's value, and how to
+    record it or take it away again."""
+
+    value: str
+    record: Callable[[sqlite3.Connection, int, Provenance], None]
+    """Run in the transaction that stores the answer of cell ``int``."""
+    discard: Callable[[], None]
+    """Run instead when the reply is not stored."""
+    recorded: bool = False
+    """Set by the dispatcher once ``record`` has run."""
 
 
 @dataclass(frozen=True)
@@ -80,9 +116,43 @@ class Call:
     """The reply read as this call's answer; any failure is outcome invalid."""
     kind: str = CHAT
     images: tuple[str, ...] = ()
+    refused: str | None = None
+    """Why this call cannot be made. Nothing is sent: the cell is given up."""
     prepare: Callable[[], Awaitable[Call]] | None = None
     """Awaited just before sending, for a call that needs a request of its own
     first (retrieval). A ``ProviderError`` from it is a failed attempt."""
+    reserve_chars: int = 0
+    """Characters ``prepare`` may add to the messages: the size a machine's
+    context must hold before they are known."""
+    timeout_s: float | None = None
+    """The least this call is waited for, when longer than the run's timeout."""
+    sources: tuple[str, ...] | None = None
+    """The reference sources this call shows the model, stored on the cell."""
+    keep: Callable[[CompletionResult, Path, str], Kept] | None = None
+    """``keep(result, data_dir, project_id)``, for a valid answer that is more
+    than text: write it down and say what the cell's value is (§22). Runs in a
+    thread of its own; an exception fails the attempt (I1)."""
+
+
+class PrepareError(ProviderError):
+    """``Call.prepare`` failed: a request the call needs first, not the call
+    itself. The machine that was to take the call did nothing, so it is not
+    blamed."""
+
+    def __init__(
+        self,
+        outcome: Outcome,
+        message: str,
+        *,
+        lost_machine: str | None = None,
+        systemic: bool = True,
+    ) -> None:
+        super().__init__(outcome, message)
+        self.lost_machine = lost_machine
+        """The id of a machine that could not be reached for it."""
+        self.systemic = systemic
+        """False when only this cell can fail this way, so that three such
+        cells do not pause the run."""
 
 
 @dataclass(frozen=True)
@@ -92,6 +162,8 @@ class Continue:
     vote: Ballot | None = None
     """The answer to keep; None for a call that gave none."""
     escalate: bool = False
+    also: Callable[[sqlite3.Connection], None] | None = None
+    """Run in the transaction that records this."""
 
 
 @dataclass(frozen=True)
@@ -105,6 +177,8 @@ class Done:
     source: Vote | None = None
     vote: Ballot | None = None
     """The answer just given, kept as a vote too."""
+    also: Callable[[sqlite3.Connection], None] | None = None
+    """Run in the transaction that records this."""
 
 
 @dataclass(frozen=True)
@@ -186,11 +260,16 @@ def _extensions() -> tuple[ModuleType, ...]:
     return tuple(importlib.import_module(f"odt.engine.{name}") for name in names)
 
 
-def steps_for(spec: ColumnSpec) -> Steps:
-    """The steps of a column: the first extension that claims its spec, else a
+def extension_steps(spec: ColumnSpec) -> Steps | None:
+    """The steps of the first extension that claims a column's spec; None for a
     plain column."""
     for module in _extensions():
         found: Steps | None = module.steps_for(spec)
         if found is not None:
             return found
-    return _PLAIN
+    return None
+
+
+def steps_for(spec: ColumnSpec) -> Steps:
+    """The steps of a column: an extension's, else a plain column's."""
+    return extension_steps(spec) or _PLAIN

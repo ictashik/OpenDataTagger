@@ -9,6 +9,15 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 
 from odt.contracts import AnswerType, ColumnSpec
+from odt.domain.extra import (
+    ExtraError,
+    holds_token,
+    image_inputs_of,
+    image_of,
+    images_waited_for,
+    is_image,
+    retrieval_of,
+)
 from odt.domain.quality import QualityError, quality_of
 
 
@@ -22,7 +31,17 @@ def check_spec(spec: ColumnSpec) -> None:
         raise _invalid("a column name cannot be blank or start or end with a space")
     if not spec.prompt.strip():
         raise _invalid("the column needs a prompt")
-    if spec.type is AnswerType.CATEGORY:
+    try:
+        lookup = retrieval_of(spec)
+    except ExtraError as error:
+        raise _invalid(str(error)) from error
+    options_from = None if lookup is None else lookup.options_from
+    if options_from is not None:
+        if spec.type is not AnswerType.CATEGORY:
+            raise _invalid("retrieval.options_from is for a category column")
+        if spec.options:
+            raise _invalid("give options or retrieval.options_from, not both")
+    elif spec.type is AnswerType.CATEGORY:
         if not spec.options or any(not option.strip() for option in spec.options):
             raise _invalid("a category column needs options, none of them blank")
         if len(set(spec.options)) != len(spec.options):
@@ -42,6 +61,29 @@ def check_spec(spec: ColumnSpec) -> None:
         quality_of(spec)
     except QualityError as error:
         raise _invalid(str(error)) from error
+    if spec.extra.get("retrieval") is not None and is_image(spec):
+        raise _invalid("an image column cannot look things up")
+    if holds_token(spec):
+        raise _invalid(
+            "a model hub token is not kept in a column: give it to the image server instead"
+        )
+    try:
+        if spec.extra.get("image") is not None:  # v1's ImageParams are checked at run start
+            image_of(spec)
+        if image_inputs_of(spec) and is_image(spec):
+            raise _invalid("an image column sends no images")
+    except ExtraError as error:
+        raise _invalid(str(error)) from error
+
+
+def check_image_inputs(
+    spec: ColumnSpec, others: Sequence[str], input_columns: Sequence[str]
+) -> None:
+    """An image of a column that does not exist would fail every row. Which of
+    them hold images, and come earlier, is checked when a run starts."""
+    for name in images_waited_for(spec):
+        if name == spec.name or (name not in others and name not in input_columns):
+            raise _invalid(f"images names {name!r}, which is not another column")
 
 
 def check_name(name: str, others: Sequence[str], input_columns: Sequence[str]) -> None:

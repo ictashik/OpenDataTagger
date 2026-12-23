@@ -21,10 +21,12 @@ class _Input(BaseModel):
 
 
 class ContenderIn(_Input):
-    models: list[str] = Field(min_length=1, max_length=50)
+    models: list[str] = Field(default_factory=list, max_length=50)
     """Tags treated as the same model."""
     label: str | None = Field(default=None, max_length=100)
     column_version_id: str | None = None
+    image_model: str | None = Field(default=None, min_length=1, max_length=200)
+    """For an image column: make its pictures with this model (§21)."""
 
 
 class ArenaIn(_Input):
@@ -58,6 +60,7 @@ class ContenderOut(BaseModel):
     label: str
     run_id: str
     models: list[str]
+    image_model: str | None
     column_version_id: str
     version: int
     status: RunStatus
@@ -144,7 +147,8 @@ def list_arenas(project_id: str, state: State) -> list[ReportOut]:
 def create_arena(project_id: str, body: ArenaIn, state: State) -> ReportOut:
     """Start a run per contender."""
     contenders = [
-        arena.Contender(tuple(c.models), c.label, c.column_version_id) for c in body.contenders
+        arena.Contender(tuple(c.models), c.label, c.column_version_id, c.image_model)
+        for c in body.contenders
     ]
     with state.db() as conn:
         made = arena.create_arena(conn, project_id, body.column_id, contenders, rows=body.rows)

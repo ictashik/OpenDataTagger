@@ -3,6 +3,7 @@ name = "odt"
 version = "0.1.0"
 description = "OpenDataTagger v2: fill columns of a CSV using language models on your own machines"
 requires-python = ">=3.12"
+license = "Apache-2.0"
 dependencies = [
     "fastapi>=0.115",        # M2 API server (T20)
     "uvicorn>=0.30",         # ASGI server for the API (T20)
@@ -13,6 +14,8 @@ dependencies = [
     "python-multipart>=0.0.9", # file uploads for the API (T22)
     "openpyxl>=3.1",         # XLSX export (T16)
     "mcp>=2.4,<3",           # MCP server over stdio for a local coding agent (T30)
+    "pillow>=11",             # JPEG output of generated images (M4, T41)
+    "pypdf>=5",               # text of PDF reference files (M4, T43)
 ]
 
 [dependency-groups]
