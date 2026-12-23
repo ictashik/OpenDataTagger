@@ -62,13 +62,13 @@ class TestValidationErrorsDoNotEcho:
     def test_a_download_token_is_not_quoted_back(self, client) -> None:
         # The models route answers a body that fails validation without the
         # values it sent: one of them may be a download token.
-        secret = "hf-SECRET-download-token"
+        planted = "hf-SECRET-download-token"
         response = client.post(
             "/api/hosts/no-such-host/models/pull",
-            json={"name": 123, "token": {"secret": secret}},
+            json={"name": 123, "token": {"secret": planted}},
         )
         assert response.status_code in (404, 422)
-        assert secret not in response.text
+        assert planted not in response.text
 
 
 class TestEngineLogsNameNoRows:
