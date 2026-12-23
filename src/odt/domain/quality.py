@@ -24,6 +24,7 @@ from typing import Any
 from odt.contracts import AnswerType, ColumnSpec, Think
 from odt.domain.chunking import options_source
 from odt.domain.extra import is_image
+from odt.domain.parsing import CUT_OFF
 from odt.domain.stats import matches
 from odt.domain.templates import render_prompt
 
@@ -356,8 +357,17 @@ def items_flag(
     start = "verify: " if rejected else ""
     # What is left for the texts beside the names, each with its ": " and "; ".
     room = FLAG_LIMIT - len(start) - sum(len(name) + 4 for name, _ in parts) + 2
-    keep = _longest([len(text) for _, text in parts], max(room, 0))
-    named_parts = (f"{name}: {text[:keep]}" if text[:keep] else name for name, text in parts)
+    # A verdict cut off at the token limit keeps those words whole: the run's
+    # count of cut-off cells reads them (§11).
+    held = len(CUT_OFF) if unverified is not None and unverified[2].startswith(CUT_OFF) else 0
+    lengths = [len(text) for _, text in parts]
+    lengths[-1] -= held
+    keeps = [_longest(lengths, max(room - held, 0))] * len(parts)
+    keeps[-1] += held
+    named_parts = (
+        f"{name}: {text[:keep]}" if text[:keep] else name
+        for (name, text), keep in zip(parts, keeps, strict=True)
+    )
     return (start + "; ".join(named_parts))[:FLAG_LIMIT]
 
 

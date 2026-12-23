@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from odt.contracts import AnswerType, ColumnSpec
+from odt.domain import CUT_OFF
 from odt.domain.quality import QualityError, Verify, items_flag, max_calls, quality_of
 
 STRINGS = {"type": "array", "items": {"type": "string"}}
@@ -72,6 +73,14 @@ def test_long_reasons_are_cut_before_an_item_goes_unnamed() -> None:
     assert "; item 2: short; item 4: yyy" in flag
     assert "; unverified: items 5 to 9: zzz" in flag
     assert len(flag) > 190  # what a short reason leaves is used by the others
+
+
+def test_a_verdict_cut_off_keeps_the_words_the_run_counts() -> None:
+    error = f"{CUT_OFF} (7 tokens, max_tokens 512): raise max_tokens, then start a new run"
+    flag = items_flag([(item, "x" * 100) for item in range(1, 6)], (6, 9, error))
+
+    assert flag is not None and len(flag) <= 200
+    assert f"unverified: items 6 to 9: {CUT_OFF}" in flag
 
 
 def test_a_flag_of_very_many_items_stays_within_its_limit() -> None:
