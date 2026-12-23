@@ -92,6 +92,25 @@ describe("choosing the columns of a run", () => {
     expect(started()[0]?.body).toMatchObject({ column_ids: ["c2"], models: ["tiny:1b"] });
   });
 
+  it("sends the picked columns and the random sample together", async () => {
+    const { user, dialog, started } = await open();
+    await within(dialog).findByText("9 cells");
+    await user.click(box(dialog, /^tone/));
+    await user.click(within(dialog).getByRole("radio", { name: /A sample of/ }));
+    await user.click(within(dialog).getByRole("radio", { name: "Rows picked at random" }));
+    await user.type(within(dialog).getByRole("textbox", { name: /Seed/ }), "5");
+    const start = within(dialog).getByRole("button", { name: "Run the sample" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+    await waitFor(() => expect(started()).toHaveLength(1));
+    expect(started()[0]?.body).toMatchObject({
+      column_ids: ["c1", "c3"],
+      sample_rows: 10,
+      sample_mode: "random",
+      sample_seed: 5,
+    });
+  });
+
   it("starts nothing with no column", async () => {
     const { user, dialog, start } = await open();
     await within(dialog).findByText("9 cells");
