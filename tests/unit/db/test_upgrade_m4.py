@@ -182,9 +182,7 @@ def _fill_run(
         "completion_tokens": 7,
         "elapsed_ms": 123,
     }
-    for idx, status in enumerate(
-        ("pending", "leased", "done", "skipped", "failed", "cancelled")
-    ):
+    for idx, status in enumerate(("pending", "leased", "done", "skipped", "failed", "cancelled")):
         cell = _insert(
             conn,
             "cells",
@@ -391,7 +389,7 @@ for statement in _split_statements(Path(sys.argv[2]).read_text(encoding="utf-8")
 def test_i6_a_process_killed_with_hosts_dropped_loses_nothing(
     old: sqlite3.Connection, tmp_path: Path
 ) -> None:
-    before, schema = _snapshot(old), _schema(old)
+    before = _snapshot(old)
     [script] = [path for path in migration_files() if path.stem == "0005_images"]
 
     died = subprocess.run(
