@@ -19,7 +19,7 @@ const RESTRICTED = [
 ];
 
 export default defineConfig(
-  globalIgnores(["dist", "coverage", "src/api/schema.d.ts"]),
+  globalIgnores(["dist", "coverage", "test-results", "playwright-report", "src/api/schema.d.ts"]),
   js.configs.recommended,
   tseslint.configs.recommended,
   {
@@ -51,7 +51,7 @@ export default defineConfig(
     languageOptions: { sourceType: "script", globals: globals.browser },
   },
   {
-    files: ["scripts/**/*.mjs", "*.config.{js,ts}"],
+    files: ["scripts/**/*.mjs", "*.config.{js,ts}", "e2e/**/*.ts"],
     languageOptions: { globals: globals.node },
   },
 );

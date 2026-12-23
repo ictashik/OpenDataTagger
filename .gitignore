@@ -31,3 +31,7 @@ dist/
 AthensMT/db.sqlite3
 AthensMT/projects.csv
 AthensMT/stats.csv
+
+# end-to-end test output
+web/test-results/
+web/playwright-report/
