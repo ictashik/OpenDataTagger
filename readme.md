@@ -113,8 +113,8 @@ on your phone; and a webhook when a run ends.
 ## Version 1
 
 The Django app you may already be running is still here, in [`AthensMT/`](AthensMT/README.md). It has what v2
-does not do yet, such as generating images and answering from reference files. `odt import-v1 AthensMT` brings
-its projects into v2.
+does not do yet, such as generating images and answering from reference files. To bring its projects into v2,
+without their results: `odt import-v1 path/to/your/AthensMT`.
 
 ## Licence
 
