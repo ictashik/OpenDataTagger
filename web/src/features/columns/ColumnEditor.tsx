@@ -352,14 +352,14 @@ export function ColumnEditor({
               />
             )}
           </Field>
-          <Field label="Max tokens" error={errors.maxTokens}>
+          <Field label="Max tokens" error={errors.answerLimit}>
             {(control) => (
               <Input
                 {...control}
                 inputMode="numeric"
                 placeholder="automatic"
-                value={draft.maxTokens}
-                onChange={(e) => set("maxTokens", e.target.value)}
+                value={draft.answerLimit}
+                onChange={(e) => set("answerLimit", e.target.value)}
               />
             )}
           </Field>

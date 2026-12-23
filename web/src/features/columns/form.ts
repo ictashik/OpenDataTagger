@@ -43,7 +43,7 @@ export interface Draft {
   sendContext: boolean;
   explain: boolean;
   think: Think;
-  maxTokens: string;
+  answerLimit: string;
   temperature: string;
 }
 
@@ -65,7 +65,7 @@ export const EMPTY_DRAFT: Draft = {
   sendContext: false,
   explain: true,
   think: "off",
-  maxTokens: "",
+  answerLimit: "",
   temperature: "0",
 };
 
@@ -93,7 +93,7 @@ export function draftFrom(spec: Column["spec"]): Draft {
     sendContext: condition?.send_context ?? false,
     explain: spec.explain,
     think: spec.think,
-    maxTokens: text(spec.max_tokens),
+    answerLimit: text(spec.max_tokens),
     temperature: String(spec.temperature),
   };
 }
@@ -143,9 +143,9 @@ export function toSpec(draft: Draft): { spec?: Omit<ColumnIn, "position" | "extr
 
   if (draft.conditionOn && !draft.field) errors.field = "Choose the column to look at.";
 
-  const maxTokens = number(draft.maxTokens);
-  if (maxTokens === undefined || (maxTokens !== null && !(Number.isInteger(maxTokens) && maxTokens >= 1))) {
-    errors.maxTokens = "A whole number of 1 or more.";
+  const answerLimit = number(draft.answerLimit);
+  if (answerLimit === undefined || (answerLimit !== null && !(Number.isInteger(answerLimit) && answerLimit >= 1))) {
+    errors.answerLimit = "A whole number of 1 or more.";
   }
   const temperature = number(draft.temperature) ?? 0;
   if (number(draft.temperature) === undefined || temperature < 0 || temperature > 2) {
@@ -176,7 +176,7 @@ export function toSpec(draft: Draft): { spec?: Omit<ColumnIn, "position" | "extr
         : null,
       explain: draft.explain,
       think: draft.think,
-      max_tokens: maxTokens ?? null,
+      max_tokens: answerLimit ?? null,
       temperature,
     },
   };
