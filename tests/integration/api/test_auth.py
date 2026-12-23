@@ -91,6 +91,7 @@ def test_every_route_of_the_design_exists() -> None:
     GET /api/hosts/1/models/pull/1
     DELETE /api/hosts/1/models
     GET /api/hosts/1/activity
+    GET /api/schedule
     """
     expected = sorted(tuple(line.split()) for line in wanted.strip().splitlines())
     assert OPERATIONS == expected

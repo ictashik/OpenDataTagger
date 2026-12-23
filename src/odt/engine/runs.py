@@ -13,7 +13,7 @@ import json
 import os
 import secrets
 import sqlite3
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -70,7 +70,7 @@ from odt.domain.quality import (
     first_call_additions,
     quality_of,
 )
-from odt.domain.schedule import machine_closed
+from odt.domain.schedule import ScheduleError, machine_closed, not_started, start_time
 
 #: The database inside ``$ODT_DATA_DIR`` (§15).
 DB_FILENAME = "odt.sqlite3"
@@ -101,6 +101,16 @@ def kinds_of(spec: ColumnSpec) -> tuple[str, ...]:
 
 
 _FINISHED = ("finished", "finished_with_errors")
+
+
+#: A source of "now". The engine takes one, so that a test can set the time.
+Clock = Callable[[], datetime]
+
+
+def local_now() -> datetime:
+    """The server's time, with its offset: hours and start times are in it (§24).
+    Tests put their own time here."""
+    return datetime.now().astimezone()
 
 
 class RunError(Exception):
@@ -171,6 +181,7 @@ def assess_machine(
     models: Sequence[str],
     run_machines: Collection[str] | None,
     project_machines: Collection[str] | None,
+    moment: datetime | None = None,
 ) -> MachineChoice:
     """The one rule for whether a machine gets a run's work (I4).
 
@@ -179,6 +190,7 @@ def assess_machine(
     ``project_machines`` is the project's allowed list, or None for every
     trusted machine. Trust, drain and health are always read as they are now,
     so taking trust away stops the data at once.
+    ``moment`` is when the work would be sent, for the machine's hours; None: now.
     """
     allowed = False
     reason: str | None = None
@@ -196,7 +208,7 @@ def assess_machine(
             reason = "drained"
         elif not machine.healthy:
             reason = "down"
-        elif (closed := machine_closed(machine.hours, datetime.now().astimezone())) is not None:
+        elif (closed := machine_closed(machine.hours, moment or local_now())) is not None:
             reason = closed
         elif models and not _sendable(host, models):
             reason = cloud_refusal(models[0])
@@ -276,6 +288,8 @@ class RunPreview:
     """Set when no machine would take work now."""
     needs: tuple[ModelNeed, ...] = ()
     """Every model each column needs, in column order."""
+    start_after: str | None = None
+    """The start time asked for, as it would be stored (§24)."""
 
     @property
     def used(self) -> tuple[MachineChoice, ...]:
@@ -306,6 +320,7 @@ def preview_run(
     column_ids: Collection[str] | None = None,
     version_ids: Mapping[str, str] | None = None,
     dataset_id: str | None = None,
+    start_after: str | None = None,
 ) -> RunPreview:
     """Check a run request and state what it would do. Writes nothing.
 
@@ -316,6 +331,9 @@ def preview_run(
     row indexes instead of every row, some of the columns, a version of a
     column other than its latest, and a dataset other than the newest. The
     columns a chosen one depends on are the caller's to name.
+
+    ``start_after`` (§24, ISO-8601 with an offset) holds the run back until
+    then. A run that is to wait is described as it will be when it starts.
     """
     project = projects.get(conn, project_id)
     if project is None:
@@ -330,6 +348,17 @@ def preview_run(
         raise InvalidRequestError("the project has no data; add a data file first")
     if sample_rows is not None and sample_rows < 1:
         raise InvalidRequestError("sample_rows must be 1 or more")
+    start: str | None = None
+    if start_after is not None:
+        try:
+            start = start_time(start_after)
+        except ScheduleError as error:
+            raise InvalidRequestError(f"start_after: {error}") from error
+    moment = local_now()
+    later = not_started(start, moment)
+    if later is not None:
+        assert start is not None
+        moment = datetime.fromisoformat(start)
     row_count = datasets.count_rows(conn, dataset.id)
     if sample_rows is not None:
         row_count = min(row_count, sample_rows)
@@ -393,6 +422,7 @@ def preview_run(
                 models=needed,
                 run_machines=None if machine_ids is None else set(machine_ids),
                 project_machines=project.allowed_machines,
+                moment=moment,
             )
             for machine, host in known
             if host.kind in HOST_KINDS[kind]
@@ -416,6 +446,7 @@ def preview_run(
                 models=(embedding_model,),
                 run_machines=None if machine_ids is None else set(machine_ids),
                 project_machines=project.allowed_machines,
+                moment=moment,
             )
             for machine, host in known
             if host.kind == "ollama"
@@ -426,8 +457,21 @@ def preview_run(
                 " need an ollama machine that is trusted and allowed by the project"
             )
         if not any(choice.usable for choice in makers):
+            listed = "; ".join(f"{c.label}: {c.reason}" for c in makers if c.reason is not None)
             no_vectors = f"no allowed ollama machine can make vectors with {embedding_model}"
+            no_vectors += f" ({listed})" if listed else ""
     with_machines = {machine.host_id for machine, _ in known}
+    stuck = next(
+        (
+            describe_wait(found, kind)
+            for kind, found in by_kind.items()
+            if not any(choice.usable for choice in found)
+        ),
+        no_vectors,
+    )
+    wait_reason = stuck if later is None else later
+    if later is not None and stuck is not None:  # say now what will stop it then
+        wait_reason = f"{later}; and then {stuck}"
     return RunPreview(
         project_id=project.id,
         project_name=project.name,
@@ -442,14 +486,8 @@ def preview_run(
         unprobed_hosts=tuple(
             host.name for host in fleet.list_hosts(conn) if host.id not in with_machines
         ),
-        wait_reason=next(
-            (
-                describe_wait(found, kind)
-                for kind, found in by_kind.items()
-                if not any(choice.usable for choice in found)
-            ),
-            no_vectors,
-        ),
+        wait_reason=wait_reason,
+        start_after=start,
         needs=tuple(
             ModelNeed(
                 spec.name,
@@ -466,6 +504,7 @@ def preview_run(
                             models=wanted,
                             run_machines=None if machine_ids is None else set(machine_ids),
                             project_machines=project.allowed_machines,
+                            moment=moment,
                         )
                     ).usable
                 ),
@@ -629,6 +668,7 @@ def create_run(
     arena_id: str | None = None,
     arena_label: str | None = None,
     seeds_from: str | None = None,
+    start_after: str | None = None,
 ) -> CreatedRun:
     """Freeze the configuration (I2), materialise the cells and start the run.
 
@@ -643,6 +683,9 @@ def create_run(
 
     ``seeds_from`` is an earlier run of the project: an image cell asks for the
     seed that run used for the same row and column (§22).
+
+    With ``start_after`` still to come the run is ``waiting``, saying until
+    when, and nothing is leased for it before then (§24).
     """
     if not timeout_s > 0:
         raise InvalidRequestError("timeout_s must be more than 0")
@@ -660,6 +703,7 @@ def create_run(
             column_ids=column_ids,
             version_ids=version_ids,
             dataset_id=dataset_id,
+            start_after=start_after,
         )
         project = projects.get(conn, project_id)
         assert project is not None  # preview_run checked, in this transaction
@@ -691,6 +735,7 @@ def create_run(
             sample_rows=sample_rows if rows is None else 0,
             arena_id=arena_id,
             arena_label=arena_label,
+            start_after=preview.start_after,
         )
         if seeds_from is not None:
             repo_images.set_seeds_from(conn, run.id, seeds_from)
@@ -807,13 +852,17 @@ def _materialise(
 
 
 def _start(conn: sqlite3.Connection, run_id: str) -> runs.Run:
-    """``draft → running``, or ``waiting`` when no trusted machine was found."""
+    """``draft → running``, or ``waiting`` when it is scheduled for later or no
+    trusted machine was found."""
     with write(conn):
         run = _require_run(conn, run_id)
         if run.status != "draft":
             return run
         status, reason = "running", None
-        if not run.snapshot.machine_ids:
+        later = not_started(run.start_after, local_now())
+        if later is not None:
+            status, reason = "waiting", later
+        elif not run.snapshot.machine_ids:
             project = projects.get(conn, run.project_id)
             kinds = dict.fromkeys(k for _, _, spec in run.snapshot.columns for k in kinds_of(spec))
             choices = [
@@ -856,7 +905,8 @@ def stop_run(conn: sqlite3.Connection, run_id: str) -> RunSummary:
 
 
 def resume_run(conn: sqlite3.Connection, run_id: str) -> RunSummary:
-    """Continue a paused, waiting or stopped run, or finish creating a draft."""
+    """Continue a paused, waiting or stopped run, or finish creating a draft.
+    A start time still to come holds: the run is ``waiting`` for it again."""
     run = _require_run(conn, run_id)
     if run.status == "draft":
         _materialise(conn, run, while_status="draft")
@@ -864,8 +914,12 @@ def resume_run(conn: sqlite3.Connection, run_id: str) -> RunSummary:
     elif run.status in ("paused", "waiting", "stopped"):
         if run.status == "stopped":  # it may have been stopped while being created
             _materialise(conn, run, while_status="stopped")
-        if runs.resume_run(conn, run_id) is None:
-            _refuse(conn, run_id, done="running", action="it cannot be resumed now")
+        later = not_started(run.start_after, local_now())
+        with write(conn):
+            if runs.resume_run(conn, run_id) is None:
+                _refuse(conn, run_id, done="running", action="it cannot be resumed now")
+            elif later is not None:
+                runs.set_status(conn, run_id, "waiting", wait_reason=later, expected=("running",))
     elif run.status != "running":
         raise NotAllowedError(
             f"run {run.number} is {run.status}; use retry failed, or run a cell again"

@@ -31,6 +31,7 @@ from odt.commands import find_project as _find_project
 from odt.commands import print_json as _print_json
 from odt.contracts import ColumnSpec
 from odt.db import repo_columns, repo_datasets, repo_fleet, repo_projects, repo_runs, write
+from odt.domain import schedule
 from odt.engine import (
     Engine,
     EngineBusy,
@@ -50,6 +51,7 @@ from odt.engine import (
     run_summary,
     stop_run,
 )
+from odt.engine import runs as engine_runs
 from odt.engine.bench import DEFAULT_CELLS, MachineBench, as_json, run_bench
 from odt.ingest import (
     FORMATS,
@@ -148,6 +150,9 @@ def _find_run(conn: sqlite3.Connection, ref: str) -> repo_runs.Run:
 def _machine_json(machine: repo_fleet.Machine) -> dict[str, Any]:
     value = dataclasses.asdict(machine)
     del value["id"], value["host_id"]
+    with contextlib.suppress(schedule.ScheduleError):  # as JSON, not as text in it
+        windows = schedule.decode_hours(machine.hours)
+        value["hours"] = None if windows is None else [w.as_json() for w in windows]
     return value
 
 
@@ -290,6 +295,47 @@ def _machine_change(args: argparse.Namespace) -> int:
         _print_json({"machine": args.machine} | _machine_json(changed))
     else:
         print(f"{args.machine} is {said}.")
+    return 0
+
+
+def _hours(texts: Sequence[str]) -> str | None:
+    """The windows a person typed, as they are stored; ``always`` is None."""
+    if list(texts) == ["always"]:
+        return None
+    if "always" in texts:
+        raise CliError("'always' stands alone")
+    try:
+        return schedule.encode_hours(
+            schedule.windows_of([schedule.parse_window(text).as_json() for text in texts])
+        )
+    except schedule.ScheduleError as error:
+        raise CliError(str(error)) from error
+
+
+def _machine_hours(args: argparse.Namespace) -> int:
+    """Set when a machine takes new work, or with no window just say (§24)."""
+    hours = _hours(args.windows) if args.windows else None
+    with _database() as conn:
+        machine = _find_machine(conn, args.machine)
+        if args.windows:
+            repo_fleet.set_hours(conn, machine.id, hours)
+        changed = repo_fleet.get_machine(conn, machine.id)
+    assert changed is not None
+    if args.json:
+        _print_json({"machine": args.machine} | _machine_json(changed))
+        return 0
+    try:
+        windows = schedule.decode_hours(changed.hours)
+    except schedule.ScheduleError:
+        windows = ()
+    if windows is None:
+        print(f"{args.machine} takes new work at any time.")
+    elif windows:
+        listed = ", ".join(str(window) for window in windows)
+        print(f"{args.machine} takes new work {listed} (the server's time).")
+    closed = schedule.machine_closed(changed.hours, engine_runs.local_now())
+    if closed is not None:
+        print(f"Now it is {closed}." if windows else f"{args.machine}: {closed}.")
     return 0
 
 
@@ -502,7 +548,17 @@ def _run(args: argparse.Namespace) -> int:
         project = _find_project(conn, args.project)
         if not engine_is_running():
             asyncio.run(probe_hosts(conn))  # so that health is not from last week
-        request: dict[str, Any] = {"models": args.model, "sample_rows": args.sample}
+        start = None
+        if args.at is not None:
+            try:
+                start = schedule.parse_at(args.at, engine_runs.local_now())
+            except schedule.ScheduleError as error:
+                raise CliError(f"--at: {error}") from error
+        request: dict[str, Any] = {
+            "models": args.model,
+            "sample_rows": args.sample,
+            "start_after": start,
+        }
         _print_preview(preview_run(conn, project.id, **request), said)
         said.flush()
         created = create_run(conn, project.id, **request)
@@ -744,10 +800,20 @@ def build_parser() -> argparse.ArgumentParser:
     probe = _command(hosts, "probe", _host_probe, "ask a host what it has")
     probe.add_argument("name")
 
-    machines = _group(commands, "machine", "trust, untrust, drain or resume a machine")
+    machines = _group(
+        commands, "machine", "trust, untrust, drain or resume a machine, or set hours"
+    )
     for action, (_, _, said) in _MACHINE_ACTIONS.items():
         change = _command(machines, action, _machine_change, f"the machine is {said}")
         change.add_argument("machine", metavar="HOST/MACHINE")
+    hours = _command(machines, "hours", _machine_hours, "when the machine takes new work")
+    hours.add_argument("machine", metavar="HOST/MACHINE")
+    hours.add_argument(
+        "windows",
+        nargs="*",
+        metavar="22:00-07:00|always",
+        help="in the server's time; past midnight when the end is earlier. None: say what is set",
+    )
 
     projects = _group(commands, "project", "create and list projects")
     create = _command(projects, "create", _project_create, "make a project from a data file")
@@ -765,6 +831,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="a model tag; may be given again. Not needed when every column makes images",
     )
     run.add_argument("--sample", type=_positive, help="only the first N rows")
+    run.add_argument(
+        "--at",
+        metavar="TIME",
+        help="start then, not now: 22:00 (the next one) or '2026-12-24 22:00', in the server's time",
+    )
     run.add_argument("--wait", action="store_true", help="wait until it ends")
 
     status = _command(commands, "status", _status, "list runs, or show one")

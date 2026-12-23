@@ -83,12 +83,14 @@ from odt.engine.runs import (
     CHAT,
     HOST_KINDS,
     IMAGE,
+    Clock,
     MachineChoice,
     assess_machine,
     build_prompt,
     default_data_dir,
     describe_wait,
     kinds_of,
+    local_now,
     open_database,
     skip_value,
 )
@@ -279,6 +281,7 @@ class Engine:
         provider_factory: Callable[[fleet.Host], Provider] = make_host_provider,
         webhook_url: str | None = None,
         steps_factory: Callable[[ColumnSpec], Steps] = steps_for,
+        clock: Clock | None = None,
     ) -> None:
         self.data_dir = Path(data_dir) if data_dir is not None else default_data_dir()
         self.tick_s = tick_s
@@ -287,6 +290,7 @@ class Engine:
         self._provider_factory = provider_factory
         self._webhook = webhook_url or notify.webhook_url_from_env()
         self._steps_for = steps_factory
+        self._clock = clock or local_now  # the time of day, for §24
         self._lock: int | None = None
         self._executor: ThreadPoolExecutor | None = None
         self._conn: sqlite3.Connection | None = None
@@ -308,7 +312,7 @@ class Engine:
         self._posts: set[asyncio.Task[None]] = set()
         self._told_waiting: dict[str, float] = {}
         self._wake = asyncio.Event()
-        self._lookups = Lookups(self.data_dir, self._provider)
+        self._lookups = Lookups(self.data_dir, self._provider, self._clock)
         self._lookups_failing: dict[str, _Backoff] = {}  # by run
         self._index_due = False
 
@@ -603,8 +607,11 @@ class Engine:
         }
         skipped = 0
         work: list[_RunWork] = []
+        moment = self._clock()
         for run in active:
-            found, run_skipped = self._collect_run(conn, run, hosts, machines, state, wanted)
+            found, run_skipped = self._collect_run(
+                conn, run, hosts, machines, state, wanted, moment
+            )
             work.append(found)
             skipped += run_skipped
 
@@ -667,14 +674,15 @@ class Engine:
         machines: dict[str, fleet.Machine],
         state: _State,
         wanted: dict[str, int],
+        moment: datetime,
     ) -> tuple[_RunWork, int]:
         """:meth:`_collect` once per kind of column, so that cells waiting for a
         busy image server do not hide those a chat host could take now."""
         kinds = {column_id: kinds_of(spec) for column_id, _, spec in run.snapshot.columns}
         merged = _RunWork(run)
-        merged.stalled = not_started(
-            run.start_after, datetime.now().astimezone()
-        ) or self._lookups.blocked(conn, run, hosts, machines)
+        merged.stalled = not_started(run.start_after, moment) or self._lookups.blocked(
+            conn, run, hosts, machines
+        )
         if merged.stalled is not None:
             return merged, 0
         skipped = 0
@@ -687,7 +695,7 @@ class Engine:
             # A column with calls of two kinds (§22's check) has room for either.
             room = sum(wanted[kind] for kind in calls)
             found, count = self._collect(
-                conn, run, hosts, machines, state, room, calls[0], group
+                conn, run, hosts, machines, state, room, calls[0], group, moment
             )
             skipped += count
             merged.ready += found.ready
@@ -708,6 +716,7 @@ class Engine:
         wanted: int,
         kind: str,
         group: set[str] | None,
+        moment: datetime,
     ) -> tuple[_RunWork, int]:
         """The ready cells of the columns in ``group`` (None: all) with their
         next calls and usable machines; ``kind`` is that of their first call.
@@ -736,6 +745,7 @@ class Engine:
                         models=machine.models if models is None else models,
                         run_machines=run.snapshot.machine_ids or None,
                         project_machines=project.allowed_machines,
+                        moment=moment,
                     )
                     for machine in machines.values()
                     if hosts[machine.host_id].kind in HOST_KINDS[kind]
