@@ -73,6 +73,18 @@ class Cell:
 
 
 @dataclass(frozen=True)
+class RowCell:
+    """One output cell of a row, as a prompt for a later column reads it."""
+
+    column_id: str
+    status: str
+    effective_value: str | None
+    explanation: str | None
+    review: str | None
+    """The action of the latest review (``accept``, ``edit``, ``reject``) or None."""
+
+
+@dataclass(frozen=True)
 class CellReview:
     """The latest review of a cell, as ``CellView.review`` of DESIGN §11."""
 
@@ -960,6 +972,65 @@ def ready_pending_cells(
             del found[limit:]
             last_row = found[-1][0]  # a later column can only matter up to here
     return [cell for _row, _position, cell in found]
+
+
+# --- reads for the engine (T15) ---------------------------------------------------
+
+
+def cell_ids_in_rows(
+    conn: sqlite3.Connection, run_id: str, row_from: int, row_to: int
+) -> dict[tuple[int, str], int]:
+    """``{(row_idx, column_id): cell_id}`` of the rows ``row_from..row_to``
+    (inclusive): what is already materialised."""
+    rows = conn.execute(
+        f"SELECT id, row_idx, column_id FROM cells INDEXED BY {_ROW_INDEX}"
+        " WHERE run_id = ? AND row_idx BETWEEN ? AND ?",
+        (run_id, row_from, row_to),
+    )
+    return {(int(row[1]), str(row[2])): int(row[0]) for row in rows}
+
+
+def row_cells(conn: sqlite3.Connection, run_id: str, row_idx: int) -> list[RowCell]:
+    """The cells of one row with their effective values (§5), for prompts."""
+    rows = conn.execute(
+        "SELECT c.column_id, c.status, c.value, c.explanation, r.action, r.value"
+        f" FROM cells c INDEXED BY {_ROW_INDEX}"
+        " LEFT JOIN reviews r ON r.id = (SELECT MAX(id) FROM reviews WHERE cell_id = c.id)"
+        " WHERE c.run_id = ? AND c.row_idx = ?",
+        (run_id, row_idx),
+    )
+    found: list[RowCell] = []
+    for row in rows:
+        review = (
+            CellReview(str(row[4]), str(row[5]) if row[5] is not None else None)
+            if row[4] is not None
+            else None
+        )
+        value = str(row[2]) if row[2] is not None else None
+        found.append(
+            RowCell(
+                column_id=str(row[0]),
+                status=str(row[1]),
+                effective_value=_effective_value(value, review),
+                explanation=str(row[3]) if row[3] is not None else None,
+                review=review.action if review is not None else None,
+            )
+        )
+    return found
+
+
+def leased_cell_ids(conn: sqlite3.Connection, run_id: str) -> set[int]:
+    """Ids of the run's ``leased`` cells: the work that is out right now."""
+    rows = conn.execute("SELECT id FROM cells WHERE run_id = ? AND status = 'leased'", (run_id,))
+    return {int(row[0]) for row in rows}
+
+
+def has_status(conn: sqlite3.Connection, run_id: str, status: str) -> bool:
+    """Whether any cell of the run has ``status``: an index lookup, not a count."""
+    row = conn.execute(
+        "SELECT 1 FROM cells WHERE run_id = ? AND status = ? LIMIT 1", (run_id, status)
+    ).fetchone()
+    return row is not None
 
 
 # --- reads for the API (§11) ----------------------------------------------------
