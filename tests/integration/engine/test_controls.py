@@ -304,6 +304,30 @@ async def test_i4_trust_taken_away_stops_the_rows_at_once(
     assert counts(conn, created.run_id) == {"done": 1, "pending": 3}
 
 
+async def test_i4_narrowing_applies_to_the_next_lease_and_widening_adds_nothing(
+    conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
+) -> None:
+    kept = await fleet.add("kept")
+    dropped = await fleet.add("dropped")
+    later = await fleet.add("later")
+    for server in (kept, dropped, later):
+        server.completion_delay_s = 0.3
+    first, second, third = (fleet.machine(n).id for n in ("kept", "dropped", "later"))
+    project = make_project(conn, [spec("a")], rows=8, allowed_machines=[first, second])
+    created = create_run(conn, project, models=[MODEL])
+
+    async with running_engine(data_dir):
+        await until(lambda: len(completions(dropped)) == 1)
+        # Take one machine of the run away and allow one the run never had.
+        repo_projects.update(conn, project, allowed_machines=[first, third])
+        await until(lambda: run_summary(conn, created.run_id).status == "finished")
+
+    assert len(completions(dropped)) == 1
+    assert completions(later) == []
+    assert len(completions(kept)) == 7
+    assert counts(conn, created.run_id) == {"done": 8}
+
+
 async def test_a_run_stopped_while_being_created_is_completed_by_resume(
     conn: sqlite3.Connection, data_dir: Path, fleet: Fleet, monkeypatch: pytest.MonkeyPatch
 ) -> None:
