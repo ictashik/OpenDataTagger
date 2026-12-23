@@ -227,3 +227,17 @@ def test_probing(api: Api, client: TestClient, fake: tuple[FakeServer, str]) -> 
     result = api.ok("POST", f"/api/hosts/{dead['id']}/probe")
     assert result["ok"] is False and result["error"]
     assert client.post("/api/hosts/nope/probe").status_code == 404
+
+
+def test_the_run_says_which_columns_were_cut_off(
+    working: Api, fake: tuple[FakeServer, str]
+) -> None:
+    api = working
+    add_host(api, fake[1])
+    fake[0].finish_reason = "length"
+    project_id = api.project()
+    api.column(project_id, "topic")
+
+    run = wait_for(api, start(api, project_id)["id"], finished)
+    assert run["cut_off"] == [{"column": "topic", "cells": 3}]
+    assert all("raise max_tokens" in c["error"] for c in cells(api, run["id"]))

@@ -153,3 +153,15 @@ def test_no_eligible_machine_row_puts_the_run_in_waiting():
     assert decision.wait_reason  # a reason a person can act on
     assert not decision.pause_run
     assert decision.backoff_s is None
+
+
+# --- row: invalid, cut off ---------------------------------------------------
+
+
+def test_a_cut_off_reply_is_given_up_at_once_and_blames_no_machine():
+    decision = apply_outcome(
+        Outcome.INVALID, tries=0, max_tries=MAX_TRIES, machine_id="g1", cut_off=True
+    )
+    assert (decision.tries, decision.cell_status) == (1, CellStatus.FAILED)
+    assert decision.avoid_machine_id is None
+    assert not decision.pause_run

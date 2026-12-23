@@ -140,6 +140,7 @@ def status(conn: sqlite3.Connection, run_id: str) -> dict[str, Any]:
     value = asdict(run_summary(conn, run_id))
     value["wait_reason"] = scrub(conn, value["wait_reason"])
     value["machines"] = list(value["machines"])
+    value["cut_off"] = list(value["cut_off"])
     return value
 
 
