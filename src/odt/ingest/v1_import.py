@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from odt.contracts import ColumnSpec, Condition
 from odt.db import repo_columns, repo_datasets, repo_projects
 from odt.db.connection import write
-from odt.domain.extra import is_image
+from odt.domain.extra import ExtraError, image_of, is_image, without_token
 from odt.ingest.csvio import decode_text, parse_delimited
 from odt.ingest.errors import IngestError
 from odt.ingest.tables import MAX_BYTES, read_table, store_table
@@ -134,7 +134,12 @@ def _column_spec(record: dict[str, str]) -> ColumnSpec:
         prompt=field("PromptTemplate"),
         context=context,
         condition=condition,
-        extra={name: field(name) for name in _EXTRA_FIELDS if field(name)},
+        extra={
+            # v1 kept a model hub token among the image settings; it stays behind (§22).
+            name: without_token(field(name)) if name == "ImageParams" else field(name)
+            for name in _EXTRA_FIELDS
+            if field(name)
+        },
     )
 
 
@@ -147,6 +152,20 @@ def _image_column(spec: ColumnSpec, record: dict[str, str]) -> ColumnSpec:
     }
     extra = spec.extra | {key: value for key, value in kept.items() if value}
     return replace(spec, explain=False, extra=extra)
+
+
+def _image_warning(spec: ColumnSpec) -> str | None:
+    """What has to be done before an image column that came over can run."""
+    try:
+        image = image_of(spec)
+    except ExtraError as error:
+        return f"output column {spec.name!r}: {error}"
+    if image is None or image.model:
+        return None
+    return (
+        f"output column {spec.name!r} names no image model (v1 used the image server's"
+        " default): choose one before running it"
+    )
 
 
 def _specs(records: list[dict[str, str]], warnings: list[str]) -> list[ColumnSpec]:
@@ -188,7 +207,9 @@ def parse_config(
         )
     if len(specs) > CONFIG_MAX_COLUMNS:
         raise IngestError(f"the config file has more than {CONFIG_MAX_COLUMNS} output columns")
-    return [_image_column(spec, {}) if is_image(spec) else spec for spec in specs], warnings
+    specs = [_image_column(spec, {}) if is_image(spec) else spec for spec in specs]
+    warnings += [found for spec in specs if (found := _image_warning(spec)) is not None]
+    return specs, warnings
 
 
 def read_config(
@@ -229,8 +250,7 @@ def _import_one(
 
     mode = "image" if record.get("mode", "").strip() == "image" else "text"
     specs = [_image_column(spec, record) if is_image(spec) else spec for spec in specs]
-    if mode == "image":
-        warnings.append("an image project: this version cannot generate images yet, do not run it")
+    warnings += [found for spec in specs if (found := _image_warning(spec)) is not None]
     for spec in specs:
         if spec.name in table.columns:
             warnings.append(

@@ -23,6 +23,7 @@ from odt.db import (
     repo_runs,
     write,
 )
+from odt.ingest.images import remove_project
 from odt.ingest.reference import remove_project_files
 
 router = APIRouter(tags=["projects"])
@@ -86,7 +87,7 @@ def patch_project(project_id: str, body: models.ProjectPatch, state: State) -> m
 
 @router.delete("/projects/{project_id}", status_code=204, response_class=Response)
 def delete_project(project_id: str, state: State) -> None:
-    """Refused while a run is working: stop it first."""
+    """Refused while a run is working: stop it first. Its images go with it."""
     with state.db() as conn, write(conn):
         project_or_404(conn, project_id)
         for run in repo_runs.list_runs(conn, project_id, arenas=True):
@@ -95,6 +96,8 @@ def delete_project(project_id: str, state: State) -> None:
             ):
                 raise HTTPException(409, f"run {run.number} is still working; stop it first")
         repo_projects.delete(conn, project_id)
+    # After the commit: a delete that fails must not have cost the files.
+    remove_project(state.settings.data_dir, project_id)
     remove_project_files(state.settings.data_dir, project_id)
 
 
