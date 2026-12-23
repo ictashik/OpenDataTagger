@@ -3,6 +3,7 @@ import { lazy, Suspense, useState } from "react";
 import { Link } from "react-router";
 import { useShellSlots } from "@/components/shell-slots";
 import { Button } from "@/components/ui/button";
+import { NotifyButton } from "@/features/notify/NotifyButton";
 import { ThemeSwitch } from "@/theme/ThemeSwitch";
 import { useScreenTitle } from "./useScreenTitle";
 
@@ -42,6 +43,7 @@ export function TopBar() {
         ref={slots?.setTopBarNode}
         className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 p-1 *:shrink-0"
       />
+      <NotifyButton />
       <Button
         variant="ghost"
         size="sm"
