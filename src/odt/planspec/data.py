@@ -18,7 +18,7 @@ from typing import Any
 from odt.ingest import MAX_BYTES, IngestError, Table, read_table
 from odt.ingest.csvio import decode_text
 from odt.ingest.tables import table_from_objects
-from odt.planspec.problems import fail, pointer
+from odt.planspec.problems import PathRefused, fail, pointer
 
 #: ``folder.max_file_bytes`` when the plan does not say: the schema's maximum.
 MAX_FILE_BYTES = 1_000_000
@@ -91,24 +91,27 @@ class _Files:
             real = (path if path.is_absolute() else self.base / path).resolve()
             exists = real.exists()
         except (OSError, ValueError, RuntimeError) as error:
-            raise fail(at, f"{given!r} is not a usable path", "give a file path") from error
+            raise PathRefused(at, given, "is not a usable path", "give a file path") from error
         refused = self.refusal(real)
         if refused:
-            raise fail(
+            raise PathRefused(
                 at,
-                f"{given!r} may not be read: {refused}",
+                given,
+                f"may not be read: {refused}",
                 "keep the data beside the plan, or list its folder in ODT_PLAN_ROOTS",
             )
         if not exists:
-            raise fail(at, f"{given!r} does not exist", "check the path; it is relative to the plan")
+            raise PathRefused(
+                at, given, "does not exist", "check the path; it is relative to the plan"
+            )
         return real
 
     def file(self, given: str, at: str) -> Path:
         real = self.resolve(given, at)
         if _is_secret(real.name, _SECRET_NAMES) or _is_secret(Path(given).name, _SECRET_NAMES):
-            raise fail(at, f"{given!r} looks like a secret and is not read", "name a data file")
+            raise PathRefused(at, given, "looks like a secret and is not read", "name a data file")
         if not real.is_file():
-            raise fail(at, f"{given!r} is not a file", "give the path of a file")
+            raise PathRefused(at, given, "is not a file", "give the path of a file")
         return real
 
 
