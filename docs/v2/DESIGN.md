@@ -831,7 +831,7 @@ ALTER TABLE runs ADD COLUMN arena_label TEXT;
 ```json
 {"cascade":   {"to": ["<tag>"], "values": ["unsure"], "not_sure": true}}
 {"consensus": {"voters": ["<tag>", "same"], "min_agree": 3}}
-{"verify":    {"by": ["<tag>"]}}
+{"verify":    {"by": ["<tag>"], "think": "low", "max_tokens": 2048}}
 ```
 
 The run's models give the first answer in all three. `to` and `by` are tags treated as the same model, like
@@ -869,6 +869,14 @@ Is the proposed answer right for this record? Reply with ok true or false and a 
 ```
 
 The first answer is stored either way. `ok: false` flags the cell `verify: <reason>` (200 characters at most).
+
+The verdict call thinks at the level the verify setting says, not at the column's: `think` is one of `off`,
+`low`, `medium`, `high`, and its default is `low`. A model that cannot turn thinking off answers at `low` but
+not at `off`, so the default works for it, and a column whose generator runs at `off` can still have its
+answers verified. `max_tokens` (a whole number from 1 to 200000) sets the verdict call's token limit; unset,
+it is 1024 when the verdict does not think and 8000 when it does. Either way the limit is never fewer than
+512, the least a verdict of `ok` and a reason can answer with. The column's `think` and `max_tokens` never
+reach the verdict call: the reviewer is another model doing another job.
 
 **Flags after giving up** (§19): `escalation failed: …`, `only 2 of 3 answered`, `unverified: …`. A flagged
 cell is `done`: dependent columns use it, and it counts in `needs_review` until someone reviews it.
