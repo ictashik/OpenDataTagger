@@ -171,6 +171,10 @@ describe("models", () => {
       timeout: 4000,
     });
     expect(bar).toHaveAttribute("aria-valuenow", "40");
+    // Said in the row that asked for it, too: the list above may be off screen.
+    expect(screen.getByRole("table", { name: "Can be added" })).toHaveTextContent(
+      "● downloading 40 %",
+    );
     expect(screen.getByRole("region", { name: "Downloads" })).toHaveTextContent(
       "2.0 GB of 5.0 GB · 10.0 MB/s · 5 min left · pulling abc",
     );

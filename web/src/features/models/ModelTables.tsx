@@ -3,7 +3,15 @@ import { InlineError } from "@/components/states";
 import { DataTable, type Column } from "@/components/table";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { isActive, useDelete, usePull, type HostModel, type HostModels } from "./data";
+import {
+  isActive,
+  useDelete,
+  useJobSeen,
+  usePull,
+  type HostModel,
+  type HostModels,
+  type PullJob,
+} from "./data";
 import { formatBytes, formatMemory } from "./format";
 
 const KINDS: Record<HostModel["kind"], string> = {
@@ -141,6 +149,16 @@ export function Installed({
   );
 }
 
+/** A download under way, said where it was asked for. */
+function Going({ hostId, job }: { hostId: string; job: PullJob }) {
+  const seen = useJobSeen(hostId, job);
+  return (
+    <span className="whitespace-nowrap text-working tabular-nums">
+      ● downloading{seen.percent !== null && ` ${Math.floor(seen.percent)} %`}
+    </span>
+  );
+}
+
 export function Available({
   hostId,
   listing,
@@ -156,10 +174,11 @@ export function Available({
   if (rows.length === 0) return null;
   const image = listing.kind === "sd";
   const verb = image ? "Download" : "Pull";
-  const going = new Set(listing.jobs.filter(isActive).map((job) => job.name));
+  const going = new Map(listing.jobs.filter(isActive).map((job) => [job.name, job]));
   const action = (model: HostModel) => {
     if (model.blocked) return "—";
-    if (going.has(model.name)) return <span className="text-working">● downloading</span>;
+    const job = going.get(model.name);
+    if (job) return <Going hostId={hostId} job={job} />;
     if (model.gated) {
       return (
         <Button
