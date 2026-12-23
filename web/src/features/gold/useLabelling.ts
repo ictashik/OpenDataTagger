@@ -67,20 +67,17 @@ export function useLabelling(projectId: string, columnId: string) {
   };
 
   const save = useMutation({
+    // The labels are of the dataset they were given for: the server pins
+    // dataset_id, so a replaced dataset can no longer take a label meant for
+    // rows never shown (T36 replaces the client-side workaround).
     mutationFn: (input: { row: number; value: string | null; datasetId: string }) =>
-      saveLabels(projectId, columnId, [{ row: input.row, value: input.value }]),
+      saveLabels(projectId, columnId, [{ row: input.row, value: input.value }], input.datasetId),
     onSuccess: async (changes, input) => {
-      if (changes.dataset_id !== input.datasetId) {
-        // The data was replaced under us: the label went onto a row never shown.
-        if (input.value !== null) {
-          await saveLabels(projectId, columnId, [{ row: input.row, value: null }]);
-        }
-        setProblem("The project's data was replaced while you were labelling. Start again.");
-        restart();
-      } else if (changes.rejected_count > 0) {
+      if (changes.rejected_count > 0) {
         setProblem(`Not saved: ${changes.rejected[0]?.reason ?? "the label was refused"}`);
         return;
-      } else if (input.value !== null) {
+      }
+      if (input.value !== null) {
         const still = new Set([...skipped].filter((row) => row !== input.row));
         setSkipped(still);
         forward(still.size);

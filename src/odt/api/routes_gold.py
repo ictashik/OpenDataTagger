@@ -36,12 +36,18 @@ class GoldIn(_Input):
     """A run whose accepted and edited answers become labels."""
     from_column: str | None = None
     """A data column that holds the right answers."""
+    dataset_id: str | None = None
+    """The dataset the labels are of. For ``labels``: pin them to it. For
+    ``from_column``: read the data column from it. ``from_run`` gives none:
+    a run's labels are of the run's own data."""
 
     @model_validator(mode="after")
     def one_source(self) -> GoldIn:
         given = [self.labels is not None, self.from_run is not None, self.from_column is not None]
         if sum(given) != 1:
             raise ValueError("give exactly one of labels, from_run and from_column")
+        if self.from_run is not None and self.dataset_id is not None:
+            raise ValueError("from_run's labels are of the run's data; give no dataset_id")
         return self
 
 
@@ -131,13 +137,19 @@ def set_gold(project_id: str, body: GoldIn, state: State) -> ChangesOut:
     with state.db() as conn:
         if body.labels is not None:
             changes = gold.set_labels(
-                conn, project_id, body.column_id, [(x.row, x.value) for x in body.labels]
+                conn,
+                project_id,
+                body.column_id,
+                [(x.row, x.value) for x in body.labels],
+                dataset_id=body.dataset_id,
             )
         elif body.from_run is not None:
             changes = gold.labels_from_run(conn, project_id, body.column_id, body.from_run)
         else:
             assert body.from_column is not None  # the validator saw to it
-            changes = gold.labels_from_column(conn, project_id, body.column_id, body.from_column)
+            changes = gold.labels_from_column(
+                conn, project_id, body.column_id, body.from_column, dataset_id=body.dataset_id
+            )
     return ChangesOut(
         dataset_id=changes.dataset_id,
         stored=changes.stored,
