@@ -7,13 +7,14 @@ import asyncio
 import signal
 import sqlite3
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from engine_helpers import Fleet, cell_views, completions, finish, make_project, spec, until
 from test_quality_runs import _ENGINE_PROCESS, BIG, SMALL, calls, one_cell, said, speaking
 
-from odt.contracts import AnswerType, ColumnSpec
+from odt.contracts import AnswerType, ColumnSpec, Think
 from odt.db import repo_votes
 from odt.engine import create_run, run_summary
 from odt.testing import FakeServer
@@ -79,6 +80,24 @@ async def test_every_item_is_asked_about_and_the_rejected_ones_are_named(
         ("verdict", "no"),
     ]
     assert run_summary(conn, run_id).needs_review == 1
+
+
+async def test_every_item_is_judged_with_the_checkers_own_thinking_and_limit(
+    conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
+) -> None:
+    server = speaking(SMALL, BIG, small=answer(*THREE), big=judging())
+    checker = {"by": [BIG], "items": True, "think": "medium", "max_tokens": 2048}
+    column = replace(
+        listing(think=Think.OFF, max_tokens=600), extra={"quality": {"verify": checker}}
+    )
+    _, view, _ = await one_cell(conn, data_dir, fleet, server, column)
+
+    assert (view.status, view.flag) == ("done", None)
+    bodies = [request.json_body() for request in completions(server)]
+    assert [(body["reasoning_effort"], body["max_tokens"]) for body in bodies] == [
+        ("none", 600),
+        *[("medium", 2048)] * len(THREE),
+    ]
 
 
 async def test_an_item_that_is_an_object_is_shown_as_compact_json(
