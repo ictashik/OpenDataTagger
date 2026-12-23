@@ -14,7 +14,7 @@ until the operator retires it; bringing v1's projects over is one command, [UPGR
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/), Node 22 and `make` to build, and a running
+You need [uv](https://docs.astral.sh/uv/), Node 22.22.2 or newer and `make` to build, and a running
 [Ollama](https://ollama.com) (or a router in front of several) to answer.
 
 ```bash
@@ -22,6 +22,9 @@ make dist                                              # dist/odt-0.1.0-py3-none
 uv tool install dist/odt-0.1.0-py3-none-any.whl        # or: pipx install dist/odt-0.1.0-py3-none-any.whl
 odt serve
 ```
+
+If your shell then says `odt: command not found`, run `uv tool update-shell` (with pipx: `pipx ensurepath`)
+and open a new terminal.
 
 Or without installing: `uvx --from dist/odt-0.1.0-py3-none-any.whl odt serve`. The wheel is all another
 computer needs; it runs on macOS and Linux with Python 3.12 or newer.
@@ -100,6 +103,31 @@ docker logs odt        # the admin token, once
   On Linux, add `--add-host=host.docker.internal:host-gateway` to `docker run`, and have Ollama listen where
   the container can reach it (`OLLAMA_HOST`), without opening it to your network.
 - **Update:** build again, `docker rm -f odt`, run again. The volume keeps your projects.
+
+### Try it with the demo
+
+Twelve invented letters to a town council and a stand-in model server ([the demo](../../demo/README.md)), all
+inside the container. The stand-in has to run there too: the demo's job only uses models on the server's own
+computer, which to the container is the container. With the container running, from the repository folder:
+
+```bash
+docker cp demo odt:/tmp/demo
+docker exec -it odt python /tmp/demo/fake_model.py   # the stand-in; leave it running
+```
+
+When it says it is up, in a second terminal in the same folder:
+
+```bash
+docker exec odt odt host add demo http://127.0.0.1:48802 --kind ollama
+docker exec odt odt plan submit /tmp/demo/planspec.json        # prints the run's id
+docker exec odt odt status                                     # repeat until it says finished
+docker exec odt odt export RUN_ID --out /tmp/results.csv       # RUN_ID: that id, or its first 8 characters
+docker cp odt:/tmp/results.csv .
+```
+
+The run is in the browser too, under **Projects** → **council-letters**, with its own CSV download. When you
+are done, stop the stand-in with Ctrl-C, use **Delete project…** on the project's **Data** page, and remove the
+`demo` host under **Fleet**.
 
 ## More
 
