@@ -31,7 +31,7 @@ function Values({ column }: { column: Column }) {
     <>
       <ul aria-label={`Values of ${column.name}`} className="grid gap-0.5">
         {values.slice(0, SHOWN).map(({ value, count }) => (
-          <li key={value} className="grid grid-cols-[minmax(0,1fr)_5rem_auto] items-center gap-2">
+          <li key={value} className="grid grid-cols-[minmax(0,12rem)_minmax(3rem,1fr)_auto] items-center gap-2">
             <span className="truncate" title={value}>
               {value === "" ? <span className="text-muted">(empty)</span> : value}
             </span>
@@ -84,7 +84,7 @@ function Counts() {
   return (
     <QueryState query={counts}>
       {({ columns }) => (
-        <ul className="grid items-start gap-x-8 gap-y-3 md:grid-cols-2 2xl:grid-cols-3">
+        <ul className="grid items-start gap-x-8 gap-y-3 md:grid-cols-2 xl:grid-cols-3">
           {columns.map((column) => (
             <li key={column.column_id} aria-label={column.name} className="grid min-w-0 gap-1">
               <h3 className="flex items-baseline gap-2 font-semibold">
