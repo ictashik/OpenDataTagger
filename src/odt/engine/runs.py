@@ -438,7 +438,9 @@ def preview_run(
                 " need an ollama machine that is trusted and allowed by the project"
             )
         if not any(choice.usable for choice in makers):
+            listed = "; ".join(f"{c.label}: {c.reason}" for c in makers if c.reason is not None)
             no_vectors = f"no allowed ollama machine can make vectors with {embedding_model}"
+            no_vectors += f" ({listed})" if listed else ""
     with_machines = {machine.host_id for machine, _ in known}
     stuck = next(
         (
