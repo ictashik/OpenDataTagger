@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Checkbox, Input } from "@/components/ui/input";
 import type { Column } from "@/features/columns/form";
+import { isImageSpec } from "@/features/images/spec";
 import { keys, projectQuery } from "@/features/projects/data";
 import { knownModels } from "@/features/projects/machines";
 import type { ColumnPanelProps } from "@/shell/features";
@@ -99,6 +100,8 @@ export default function QualityColumnPanel({ projectId, column }: ColumnPanelPro
 
   const calls = maxCallsOf(draft);
   const type = column.spec.type;
+  // One call makes a picture; a column that does has no quality mode.
+  if (isImageSpec(column.spec)) return null;
 
   return (
     <section aria-label="Quality" className="mt-4 grid gap-2 border-t border-line pt-3">
