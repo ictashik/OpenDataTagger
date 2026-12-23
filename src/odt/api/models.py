@@ -243,6 +243,8 @@ class RunIn(_Input):
     priority: int = Field(default=0, ge=-1000, le=1000)
     seeds_from: str | None = None
     """A run of this project whose image seeds are used again (§22)."""
+    start_after: str | None = Field(default=None, max_length=50)
+    """ISO-8601 with an offset (§24): nothing is leased for the run before it."""
 
 
 class MachineChoiceOut(BaseModel):
@@ -519,6 +521,18 @@ class ProbeOut(BaseModel):
     host: HostOut
 
 
+class WindowIn(_Input):
+    """One span of the server's day in which a machine takes new work (§24)."""
+
+    days: list[int] | None = None
+    """The days it begins on, Monday = 0; left out or null: every day."""
+    start: str = Field(alias="from", max_length=5)
+    end: str = Field(alias="to", max_length=5)
+    """Earlier than ``from``: the window crosses midnight."""
+
+
 class MachinePatch(_Input):
     trusted: bool | None = None
     drained: bool | None = None
+    hours: list[WindowIn] | None = Field(default=None, max_length=50)
+    """Sent as ``null``: any time. Left out: as it is."""
