@@ -15,17 +15,20 @@ import asyncio
 import contextlib
 import dataclasses
 import importlib
-import json
 import logging
 import signal
 import sqlite3
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any, TextIO, TypeAlias
+from typing import Any, TextIO
 from urllib.parse import urlsplit
 
+from odt.commands import CliError, Subparsers, register_all
+from odt.commands import database as _database
+from odt.commands import find_project as _find_project
+from odt.commands import print_json as _print_json
 from odt.contracts import ColumnSpec
 from odt.db import repo_columns, repo_datasets, repo_fleet, repo_projects, repo_runs, write
 from odt.engine import (
@@ -38,7 +41,6 @@ from odt.engine import (
     create_run,
     default_data_dir,
     engine_is_running,
-    open_database,
     pause_run,
     preview_run,
     probe_host,
@@ -74,27 +76,7 @@ _NO_ENGINE = (
 )
 
 
-class CliError(Exception):
-    """A command that cannot be carried out. The message is for a person."""
-
-
-Subparsers: TypeAlias = "argparse._SubParsersAction[argparse.ArgumentParser]"
-
-
 # --- small things -------------------------------------------------------------
-
-
-@contextlib.contextmanager
-def _database() -> Iterator[sqlite3.Connection]:
-    conn = open_database()
-    try:
-        yield conn
-    finally:
-        conn.close()
-
-
-def _print_json(value: Any) -> None:
-    print(json.dumps(value, indent=2, ensure_ascii=False))
 
 
 def _table(headers: Sequence[str], rows: Sequence[Sequence[object]], out: TextIO) -> None:
@@ -136,19 +118,6 @@ def _find_machine(conn: sqlite3.Connection, label: str) -> repo_fleet.Machine:
         listed = ", ".join(sorted(known)) or "none yet"
         raise CliError(f"there is no machine {label!r} (HOST/MACHINE); the machines are: {listed}")
     return known[label]
-
-
-def _find_project(conn: sqlite3.Connection, ref: str) -> repo_projects.Project:
-    found = repo_projects.get(conn, ref)
-    if found is not None:
-        return found
-    named = [p for p in repo_projects.list_projects(conn) if p.name == ref]
-    if len(named) == 1:
-        return named[0]
-    if named:
-        ids = ", ".join(p.id for p in named)
-        raise CliError(f"{len(named)} projects are called {ref!r}; use an id: {ids}")
-    raise CliError(f"there is no project {ref!r}; see odt project list")
 
 
 def _all_runs(conn: sqlite3.Connection) -> list[repo_runs.Run]:
@@ -738,6 +707,7 @@ def build_parser() -> argparse.ArgumentParser:
     importer.add_argument("folder", metavar="PATH/TO/AthensMT")
 
     add_agent_parsers(commands)
+    register_all(commands)
     _add_serve(commands)
     return parser
 
