@@ -502,10 +502,8 @@ def delete_model(
 def host_activity(host_id: str, state: State) -> ActivityOut:
     """What an image server is doing now, and the load of its machine."""
     host = _host(state, host_id)
-    if host.kind != "sd":
-        raise HTTPException(409, "only an image server reports its activity")
-    error = _DISABLED
-    if host.enabled:
+    error = _DISABLED if host.kind == "sd" else "Only an image server reports its activity."
+    if host.kind == "sd" and host.enabled:
         try:
             found = asyncio.run(catalog.sd_activity(host.base_url))
         except ProviderError as failure:

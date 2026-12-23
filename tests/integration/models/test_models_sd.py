@@ -240,5 +240,6 @@ def test_activity_of_a_server_that_does_not_answer(hosts: Hosts) -> None:
 def test_only_an_image_server_reports_activity(hosts: Hosts) -> None:
     fake = FakeServer()
     host = hosts.add("desk", fake, probe=False)
-    assert hosts.client.get(f"/api/hosts/{host}/activity").status_code == 409
+    said = hosts.client.get(f"/api/hosts/{host}/activity").json()
+    assert "Only an image server" in said["error"] and said["state"] is None
     assert fake.requests == []
