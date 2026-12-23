@@ -6,7 +6,7 @@ which section of the design fixes it.
 """
 
 from odt.domain.conditions import evaluate_condition
-from odt.domain.context import column_dependencies, resolve_context
+from odt.domain.context import column_dependencies, columns_needed, resolve_context
 from odt.domain.messages import SYSTEM_TEXT, ConditionContext, build_messages
 from odt.domain.parsing import (
     CUT_OFF,
@@ -28,6 +28,7 @@ __all__ = [
     "build_messages",
     "build_schema",
     "column_dependencies",
+    "columns_needed",
     "cut_off_error",
     "effective_value",
     "evaluate_condition",

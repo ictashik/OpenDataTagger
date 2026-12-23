@@ -14,7 +14,10 @@ resolved context, plus ``condition.field`` when that names an earlier output
 (DESIGN §6). Input columns are always present, so they are never dependencies.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+
+from odt.contracts import ColumnSpec
+from odt.domain.extra import images_waited_for
 
 
 def _available(input_columns: Sequence[str], earlier_outputs: Sequence[str]) -> list[str]:
@@ -101,3 +104,34 @@ def column_dependencies(
             seen.add(name)
             deps.append(name)
     return tuple(deps)
+
+
+def columns_needed(
+    specs: Sequence[ColumnSpec],
+    project_context: tuple[str, ...] | None,
+    input_columns: Sequence[str],
+    wanted: Collection[int],
+) -> dict[int, tuple[int, ...]]:
+    """What a run of the columns at ``wanted`` takes (DESIGN §6).
+
+    ``specs`` are every output column, by position. The answer holds the wanted
+    positions and those of every column they depend on, directly or through
+    another, in order. Each is mapped to the positions among them that depend
+    on it directly.
+    """
+    names = [spec.name for spec in specs]
+    needed_by: dict[int, list[int]] = {place: [] for place in wanted}
+    for place in reversed(range(len(specs))):  # dependencies point backwards
+        if place not in needed_by:
+            continue
+        spec = specs[place]
+        for name in column_dependencies(
+            spec.context,
+            project_context,
+            input_columns,
+            names[:place],
+            spec.condition.field if spec.condition is not None else "",
+            images_waited_for(spec),
+        ):
+            needed_by.setdefault(names.index(name), []).append(place)
+    return {place: tuple(sorted(needed_by[place])) for place in sorted(needed_by)}

@@ -43,6 +43,7 @@ from odt.domain import (
     ConditionContext,
     build_messages,
     build_schema,
+    columns_needed,
     evaluate_condition,
     parse_completion,
     render_prompt,
@@ -271,6 +272,16 @@ class ModelNeed:
 
 
 @dataclass(frozen=True)
+class AddedColumn:
+    """A column that runs although it was not chosen: chosen ones depend on it."""
+
+    column_id: str
+    column: str
+    needed_by: tuple[str, ...]
+    """The columns of the run that depend on it directly."""
+
+
+@dataclass(frozen=True)
 class RunPreview:
     """What a run would do, before and without starting it."""
 
@@ -292,6 +303,8 @@ class RunPreview:
     """Every model each column needs, in column order."""
     start_after: str | None = None
     """The start time asked for, as it would be stored (§24)."""
+    added: tuple[AddedColumn, ...] = ()
+    """What was added to the columns chosen, in column order (§6)."""
 
     @property
     def used(self) -> tuple[MachineChoice, ...]:
@@ -324,6 +337,7 @@ def preview_run(
     dataset_id: str | None = None,
     start_after: str | None = None,
     image_models: Mapping[str, str] | None = None,
+    with_dependencies: bool = False,
 ) -> RunPreview:
     """Check a run request and state what it would do. Writes nothing.
 
@@ -333,8 +347,11 @@ def preview_run(
     The last five narrow or pin what is run (an arena's contender, §21): the
     row indexes instead of every row, some of the columns, a version of a
     column other than its latest, a dataset other than the newest, and the
-    model an image column makes its pictures with instead of its own. The
-    columns a chosen one depends on are the caller's to name.
+    model an image column makes its pictures with instead of its own.
+
+    The columns a chosen one depends on are the caller's to name, unless
+    ``with_dependencies``: then, as for a person's choice (§6), they are added
+    and named in ``added``.
 
     ``start_after`` (§24, ISO-8601 with an offset) holds the run back until
     then. A run that is to wait is described as it will be when it starts.
@@ -375,10 +392,14 @@ def preview_run(
         row_count = len(set(rows))
     if row_count == 0:
         raise InvalidRequestError("the data has no rows")
-    specs = [
-        spec
-        for _, _, spec in _columns(conn, project_id, column_ids, version_ids, image_models)
-    ]
+    chosen, added = _run_columns(
+        _columns(conn, project_id, version_ids, image_models),
+        column_ids,
+        project.context_columns,
+        dataset.columns,
+        with_dependencies,
+    )
+    specs = [spec for _, _, spec in chosen]
     if not specs:
         raise InvalidRequestError("the project has no output columns; add one first")
     modes: list[Quality | None] = []
@@ -495,6 +516,7 @@ def preview_run(
         ),
         wait_reason=wait_reason,
         start_after=start,
+        added=added,
         needs=tuple(
             ModelNeed(
                 spec.name,
@@ -677,6 +699,7 @@ def create_run(
     seeds_from: str | None = None,
     start_after: str | None = None,
     image_models: Mapping[str, str] | None = None,
+    with_dependencies: bool = False,
 ) -> CreatedRun:
     """Freeze the configuration (I2), materialise the cells and start the run.
 
@@ -713,6 +736,7 @@ def create_run(
             dataset_id=dataset_id,
             start_after=start_after,
             image_models=image_models,
+            with_dependencies=with_dependencies,
         )
         project = projects.get(conn, project_id)
         assert project is not None  # preview_run checked, in this transaction
@@ -720,7 +744,16 @@ def create_run(
             source = runs.get_run(conn, seeds_from)
             if source is None or source.project_id != project_id:
                 raise InvalidRequestError("seeds_from: the project has no run with that id")
-        chosen = tuple(_columns(conn, project_id, column_ids, version_ids, image_models))
+        dataset = datasets.get_dataset(conn, preview.dataset_id)
+        assert dataset is not None  # likewise
+        found, _ = _run_columns(
+            _columns(conn, project_id, version_ids, image_models),
+            column_ids,
+            project.context_columns,
+            dataset.columns,
+            with_dependencies,
+        )
+        chosen = tuple(found)
         snapshot = RunSnapshot(
             columns=chosen,
             context_columns=project.context_columns,
@@ -770,23 +803,17 @@ def _latest_columns(conn: sqlite3.Connection, project_id: str) -> list[tuple[str
 def _columns(
     conn: sqlite3.Connection,
     project_id: str,
-    column_ids: Collection[str] | None,
     version_ids: Mapping[str, str] | None,
     image_models: Mapping[str, str] | None = None,
 ) -> list[tuple[str, str, ColumnSpec]]:
-    """The columns a run freezes: :func:`_latest_columns`, or those of
-    ``column_ids``, each in the version ``version_ids`` names for it, an image
-    column with the model ``image_models`` names for it."""
+    """:func:`_latest_columns`, each in the version ``version_ids`` names for
+    it, an image column with the model ``image_models`` names for it."""
     latest = _latest_columns(conn, project_id)
-    known = {column_id for column_id, _, _ in latest}
-    wanted = known if column_ids is None else set(column_ids)
-    unknown = (wanted | set(version_ids or ())) - known
+    unknown = set(version_ids or ()) - {column_id for column_id, _, _ in latest}
     if unknown:
         raise NotFoundError(f"the project has no column with id {sorted(unknown)[0]}")
     found: list[tuple[str, str, ColumnSpec]] = []
     for column_id, version_id, spec in latest:
-        if column_id not in wanted:
-            continue
         pinned = (version_ids or {}).get(column_id)
         if pinned is not None and pinned != version_id:
             version = columns.get_version(conn, pinned)
@@ -797,6 +824,37 @@ def _columns(
             spec = with_image_model(spec, model)
         found.append((column_id, version_id, spec))
     return found
+
+
+def _run_columns(
+    every: list[tuple[str, str, ColumnSpec]],
+    column_ids: Collection[str] | None,
+    context_columns: tuple[str, ...] | None,
+    input_columns: Sequence[str],
+    with_dependencies: bool,
+) -> tuple[list[tuple[str, str, ColumnSpec]], tuple[AddedColumn, ...]]:
+    """The columns a run freezes, by position: all of ``every``, or those of
+    ``column_ids`` and, ``with_dependencies``, the ones they depend on (§6);
+    and which of them were added."""
+    if column_ids is None:
+        return every, ()
+    if not column_ids:
+        raise InvalidRequestError("choose at least one column, or choose none to run them all")
+    position = {column_id: place for place, (column_id, _, _) in enumerate(every)}
+    unknown = set(column_ids) - set(position)
+    if unknown:
+        raise NotFoundError(f"the project has no column with id {sorted(unknown)[0]}")
+    wanted = {position[column_id] for column_id in column_ids}
+    if not with_dependencies:
+        return [every[place] for place in sorted(wanted)], ()
+    specs = [spec for _, _, spec in every]
+    taken = columns_needed(specs, context_columns, input_columns, wanted)
+    added = tuple(
+        AddedColumn(every[place][0], specs[place].name, tuple(specs[i].name for i in needed_by))
+        for place, needed_by in taken.items()
+        if place not in wanted
+    )
+    return [every[place] for place in taken], added
 
 
 def _materialise(
