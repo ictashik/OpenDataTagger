@@ -29,13 +29,14 @@ You need [uv](https://docs.astral.sh/uv/), Node 22.22.2 or newer, `make`, and [O
 with a model pulled. Clone this repository, then in its folder:
 
 ```bash
-make dist                        # build the wheel, web app included
-uv tool install dist/odt-*.whl   # install the `odt` command
-odt serve                        # http://127.0.0.1:8600, prints your sign-in token the first time
+make dist                        # build, web app included
+uv tool install dist/odt-*.whl   # install the odt command
+odt serve                        # start it
 ```
 
-In the browser: add your Ollama (`http://127.0.0.1:11434`) under **Fleet** and probe it. Under **Projects**,
-drop in a file, add the columns you want, try a sample, then run it all.
+Open <http://127.0.0.1:8600> and sign in with the token `odt serve` printed the first time. Add your Ollama
+(`http://127.0.0.1:11434`) under **Fleet** and probe it. Then, under **Projects**, drop in a file, add the
+columns you want, try a sample and run it all.
 
 Docker, settings and using a phone: [install guide](docs/v2/README.md).
 
