@@ -61,6 +61,8 @@ def answer_schema(spec: ColumnSpec) -> dict[str, Any]:
         case AnswerType.BOOL:
             return {"type": "string", "enum": ["yes", "no"]}
         case AnswerType.CATEGORY:
+            if not spec.options:  # they come from the passages looked up (§23)
+                return {"type": "string"}
             return {"type": "string", "enum": list(spec.options)}
         case AnswerType.NUMBER:
             return {"type": "number"}
