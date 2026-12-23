@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { fakeApi, host, machine } from "@/features/projects/fakeApi";
@@ -113,5 +113,21 @@ describe("machine lanes", () => {
     expect(alpha).toHaveTextContent("alpha14 /minworking");
     expect(within(alpha).getByRole("img", { name: "1 of 2 slots busy" })).toBeInTheDocument();
     expect(beta).toHaveTextContent("not allowed");
+
+    // The stream's summary moves the lanes with the header: no lane says
+    // "working" under a header that says finished.
+    await waitFor(() => expect(FakeEventSource.all.length).toBeGreaterThan(0));
+    const run = await (await fetch(new Request("http://localhost/api/runs/r1"))).json();
+    act(() =>
+      FakeEventSource.all.at(-1)?.emit("summary", {
+        ...run,
+        status: "finished",
+        machines: [
+          { id: "1", name: "alpha", state: "idle", in_flight: 0, slots: 2, rate_per_min: 0 },
+        ],
+      }),
+    );
+    await waitFor(() => expect(within(lanes).getAllByRole("listitem")).toHaveLength(1));
+    expect(within(lanes).getByRole("listitem")).toHaveTextContent("alpha—idle");
   });
 });
