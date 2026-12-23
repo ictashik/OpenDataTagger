@@ -56,6 +56,7 @@ from odt.db import repo_attempts as attempts
 from odt.db import repo_cells as cells
 from odt.db import repo_datasets as datasets
 from odt.db import repo_fleet as fleet
+from odt.db import repo_images as images
 from odt.db import repo_projects as projects
 from odt.db import repo_runs as runs
 from odt.db import repo_votes as votes
@@ -86,7 +87,7 @@ from odt.engine.runs import (
     build_prompt,
     default_data_dir,
     describe_wait,
-    kind_of,
+    kinds_of,
     open_database,
     skip_value,
 )
@@ -644,20 +645,22 @@ class Engine:
     ) -> tuple[_RunWork, int]:
         """:meth:`_collect` once per kind of column, so that cells waiting for a
         busy image server do not hide those a chat host could take now."""
-        kinds = {column_id: kind_of(spec) for column_id, _, spec in run.snapshot.columns}
+        kinds = {column_id: kinds_of(spec) for column_id, _, spec in run.snapshot.columns}
         merged = _RunWork(run)
         merged.stalled = not_started(run.start_after, datetime.now().astimezone())
         if merged.stalled is not None:
             return merged, 0
         skipped = 0
-        for kind in dict.fromkeys(kinds.values()):
+        for calls in dict.fromkeys(kinds.values()):
             group = (
                 None
                 if len(set(kinds.values())) == 1
-                else {column_id for column_id, k in kinds.items() if k == kind}
+                else {column_id for column_id, k in kinds.items() if k == calls}
             )
+            # A column with calls of two kinds (§22's check) has room for either.
+            room = sum(wanted[kind] for kind in calls)
             found, count = self._collect(
-                conn, run, hosts, machines, state, wanted[kind], kind, group
+                conn, run, hosts, machines, state, room, calls[0], group
             )
             skipped += count
             merged.ready += found.ready
@@ -775,9 +778,11 @@ class Engine:
                     return work, skipped
                 continue  # skipping may have made more cells ready
 
-            too_large = largest = 0
+            too_large = largest = given_up = 0
             # Only a column of several calls has votes, or an escalation.
-            progress = votes.progress(conn, [c[0].id for c in candidates]) if multi_call else {}
+            ids = [c[0].id for c in candidates]
+            progress = votes.progress(conn, ids) if multi_call else {}
+            pictures = images.of_cells(conn, ids) if multi_call else {}
             for cell, position, row, outputs in candidates:
                 if not open_:
                     break
@@ -794,8 +799,14 @@ class Engine:
                     build=build_prompt,
                     tries=cell.tries,
                     seed=cell.seed,
+                    images=tuple(pictures.get(cell.id, ())),
+                    project_id=run.project_id,
+                    data_dir=self.data_dir,
                 )
                 call = steps.next_call(cell_state)
+                if call.refused is not None:
+                    given_up += _give_up_unsent(conn, run.id, cell, steps, cell_state, call)
+                    continue
                 usable = usable_for(call.models, call.kind)
                 if not usable:
                     unserved, unserved_kind = call.models, call.kind
@@ -828,6 +839,11 @@ class Engine:
                         avoid=state.avoid.get(cell.id, ()),
                     )
                 )
+            if given_up:
+                skipped += given_up
+                if skipped >= _SKIP_BUDGET:
+                    return work, skipped
+                continue  # others may be ready, or behind these in the queue
             # Look further while nothing fits, or while no cell read so far
             # wants the model a server has loaded for this run (§19).
             missing = any(all(model not in cell.models for cell in work.ready) for model in sticky)
@@ -1229,6 +1245,8 @@ def _apply(
             votes.record_and_requeue(
                 conn, cell_id, ballot=decision.vote, by=by, escalate=decision.escalate
             )
+            if decision.also is not None:
+                decision.also(conn)
         case Done():
             source = decision.source.provenance if decision.source is not None else by
             if source is None:  # a value of unknown origin is not stored (I3)
@@ -1245,8 +1263,28 @@ def _apply(
                 ballot=decision.vote if by is not None else None,
                 ballot_by=by,
             )
+            if decision.also is not None:
+                decision.also(conn)
         case Failed():
             cells.fail_cell(conn, cell_id, error=decision.error, tries=tries)
+
+
+def _give_up_unsent(
+    conn: sqlite3.Connection,
+    run_id: str,
+    cell: cells.Cell,
+    steps: Steps,
+    state: CellState,
+    call: Call,
+) -> bool:
+    """End a cell whose next call cannot be made (§19: given up). Nothing was
+    sent, so there is no attempt and no machine. True when it was ended."""
+    assert call.refused is not None
+    with write(conn):
+        if cells.lease(conn, run_id, cell.id, lease_seconds=LEASE_MARGIN_S) is None:
+            return False
+        _apply(conn, cell.id, steps.on_given_up(state, call, call.refused), None, tries=cell.tries)
+    return True
 
 
 def _record(
@@ -1317,7 +1355,8 @@ def _record(
 
         # What the steps decide from is read again: it is the database's (I6).
         made, escalated = votes.progress(conn, [launch.cell_id])[launch.cell_id]
-        state = replace(launch.state, votes=made, escalated=escalated)
+        pictured = tuple(images.of_cells(conn, [launch.cell_id]).get(launch.cell_id, ()))
+        state = replace(launch.state, votes=made, escalated=escalated, images=pictured)
         if outcome is Outcome.OK:
             assert result is not None and machine is not None and reply.answer is not None
             by = votes.Provenance(
