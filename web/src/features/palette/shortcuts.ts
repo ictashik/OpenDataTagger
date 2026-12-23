@@ -31,6 +31,21 @@ export function shortcutGroups(): { title: string; shortcuts: Shortcut[] }[] {
       ],
     },
     {
+      title: "Gallery",
+      shortcuts: [
+        { keys: ["J", "K"], label: "Next or previous line of pictures" },
+        { keys: ["H", "L"], label: "Previous or next picture" },
+        { keys: ["Space"], label: "Select" },
+        { keys: ["↵"], label: "Open large" },
+        { keys: ["←", "→"], label: "Other pictures of the cell, when open" },
+        { keys: ["A"], label: "Approve" },
+        { keys: ["X"], label: "Reject" },
+        { keys: ["R"], label: "Retry" },
+        { keys: ["S"], label: "Retry with the same seed" },
+        { keys: ["/"], label: "Go to the filters" },
+      ],
+    },
+    {
       title: "Everywhere",
       shortcuts: [
         { keys: [modKey("K")], label: "Command palette" },
