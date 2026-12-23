@@ -884,11 +884,17 @@ CLI write `human`; labels arriving through MCP are `agent` whatever the plan say
 (row data, no model answer shown); the reviews of a run (`accept` → the value, `edit` → the edit, `reject` →
 left out); a data column, refused if the column's context would show it to the model; PlanSpec (§25).
 
-**Arena.** A column, a list of contenders `{label, models, column_version_id?}`, and rows. Rows default to
+**Arena.** A column, a list of contenders `{label, models, column_version_id?, image_model?}`, and rows. Rows default to
 the gold rows of the newest dataset that has gold for the column. Each contender is an ordinary run with
 `arena_id`, with cells only for those rows: the column and the columns it depends on. Gold is copied into
 `arenas.gold` when the arena is created. Arena runs are left out of run lists and `/api/status`. An arena over
 rows without gold is a **comparison**: answers side by side, no scores.
+
+**Image columns** (§16 D11, v1's compare screen) are always a comparison: gold is not used, and the request
+says which rows of the current data. A contender names `image_model`; its run makes one picture per row of
+the column with that model and every other setting of the column, frozen in the run's snapshot only, so the
+column is not changed. `models` are then for the chat columns it depends on, and may be empty. No row is
+marked as differing. The report gives each contender's `image_model`, and no tokens.
 
 **Report**, per contender, computed separately for human and agent gold (agreement with an agent is not
 accuracy, and the report says so):
@@ -1123,6 +1129,7 @@ PLANSPEC.md, the schema and `capabilities()`, exactly as here.
 M3  GET|POST /api/projects/{id}/gold          ?column_id ; POST {column_id, labels | from_run | from_column, dataset_id?}
     GET      /api/projects/{id}/gold/queue    ?column_id&limit → rows without a label
     GET|POST /api/projects/{id}/arenas        POST {column_id, contenders[], rows?}
+             contender: {label?, models[], column_version_id?, image_model?}; image columns: §21
     GET      /api/arenas/{id}                 the report
     GET      /api/arenas/{id}/rows?offset&limit
     POST     /api/projects/{id}/runs/preview  {models[], sample_rows?, priority?} → what a run would do; writes nothing

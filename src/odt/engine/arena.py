@@ -25,7 +25,11 @@ from odt.db import (
     write,
 )
 from odt.domain import stats
+from odt.domain.extra import image_of, is_image
 from odt.engine.runs import (
+    CHAT,
+    HOST_KINDS,
+    IMAGE,
     CreatedRun,
     InvalidRequestError,
     NotFoundError,
@@ -46,6 +50,9 @@ class Contender:
     label: str | None = None
     column_version_id: str | None = None
     """Another version of the column's prompt; None: the latest."""
+    image_model: str | None = None
+    """For an image column: the model its pictures are made with, one per row,
+    instead of the column's own."""
 
 
 @dataclass(frozen=True)
@@ -59,6 +66,8 @@ class ContenderReport:
     label: str
     run_id: str
     models: tuple[str, ...]
+    image_model: str | None
+    """The model the pictures are made with; None for a column that makes text."""
     column_version_id: str
     version: int
     status: str
@@ -153,12 +162,17 @@ def _choose_rows(
     return chosen
 
 
+def _image_model(spec: ColumnSpec) -> str | None:
+    image = image_of(spec)
+    return None if image is None else image.model
+
+
 def _labels(contenders: Sequence[Contender], versions: Sequence[int | None]) -> list[str]:
     found: list[str] = []
     for contender, version in zip(contenders, versions, strict=True):
         label = (contender.label or "").strip()
         if not label:
-            label = "+".join(contender.models)
+            label = contender.image_model or "+".join(contender.models) or "pictures"
             if version is not None:
                 label += f" (v{version})"
         base, number = label, 1
@@ -180,18 +194,26 @@ def create_arena(
     """Make the arena and start a run per contender, all or nothing.
 
     Rows default to the gold rows of the newest data that has gold for the
-    column. A run also fills the columns the scored one depends on.
+    column. A run also fills the columns the scored one depends on. Pictures
+    have no right answer: an image column is compared without gold, on rows of
+    the current data.
     """
     if not contenders:
         raise InvalidRequestError("name at least one contender")
     with write(conn):
         found = gold.target(conn, project_id, column_id)
-        dataset_id = repo_gold.newest_dataset(conn, column_id)
+        pictures = is_image(found.spec)
+        if not pictures and any(c.image_model is not None for c in contenders):
+            raise InvalidRequestError("only a column that makes images takes an image model")
+        if pictures and rows is None:
+            raise InvalidRequestError("give the number of rows to compare; pictures are not scored")
+        dataset_id = None if pictures else repo_gold.newest_dataset(conn, column_id)
         if dataset_id is None:
             dataset_id = gold.current_dataset(conn, project_id).id
         dataset = repo_datasets.get_dataset(conn, dataset_id)
         assert dataset is not None  # it was just found
-        labels = {label.row_idx: label for label in repo_gold.list_labels(conn, column_id, dataset_id)}
+        known = [] if pictures else repo_gold.list_labels(conn, column_id, dataset_id)
+        labels = {label.row_idx: label for label in known}
         chosen = _choose_rows(
             column_id,
             dataset_id,
@@ -230,6 +252,11 @@ def create_arena(
                     f"version {version.version} of the column answers with {version.spec.type},"
                     f" the column now with {found.spec.type}; they cannot be compared"
                 )
+            if is_image(version.spec) is not pictures:
+                raise InvalidRequestError(
+                    f"version {version.version} of the column and the column now do not both"
+                    " make images; they cannot be compared"
+                )
             versions.append(version.version)
 
         arena = repo_arenas.create(conn, project_id, column_id, dataset_id, chosen, entries)
@@ -247,6 +274,11 @@ def create_arena(
                     rows=chosen,
                     column_ids=list(needed),
                     version_ids={column_id: pinned} if pinned is not None else None,
+                    image_models=(
+                        {column_id: contender.image_model}
+                        if contender.image_model is not None
+                        else None
+                    ),
                     dataset_id=dataset_id,
                     arena_id=arena.id,
                     arena_label=name,
@@ -287,15 +319,22 @@ def _entries(conn: sqlite3.Connection, arena: repo_arenas.Arena) -> list[_Entry]
     return found
 
 
-def _slots(conn: sqlite3.Connection, run: repo_runs.Run, allowed: tuple[str, ...] | None) -> int:
+def _slots(
+    conn: sqlite3.Connection,
+    run: repo_runs.Run,
+    allowed: tuple[str, ...] | None,
+    image_model: str | None,
+) -> int:
     """Requests at once on the machines that would take this contender's work."""
+    kind = CHAT if image_model is None else IMAGE
     return sum(
         machine.slots
         for machine, host in _fleet(conn)
-        if assess_machine(
+        if host.kind in HOST_KINDS[kind]
+        and assess_machine(
             machine,
             host,
-            models=run.snapshot.models,
+            models=run.snapshot.models if image_model is None else (image_model,),
             run_machines=run.snapshot.machine_ids or None,
             project_machines=allowed,
         ).usable
@@ -335,14 +374,20 @@ def report(conn: sqlite3.Connection, arena_id: str) -> Report:
         run, cells = entry.run, list(entry.cells.values())
         totals = repo_arenas.attempt_totals(conn, run.id, arena.column_id)
         seconds = sum(ms for ms, _ in totals.values()) / 1000 / len(totals) if totals else None
-        tokens = sum(t for _, t in totals.values()) / len(totals) if totals else None
-        slots = _slots(conn, run, project.allowed_machines)
+        image_model = _image_model(entry.spec)
+        tokens = (
+            sum(t for _, t in totals.values()) / len(totals)
+            if totals and image_model is None
+            else None
+        )
+        slots = _slots(conn, run, project.allowed_machines, image_model)
         version = repo_columns.get_version(conn, entry.version_id)
         contenders.append(
             ContenderReport(
                 label=run.arena_label or "",
                 run_id=run.id,
                 models=run.snapshot.models,
+                image_model=image_model,
                 column_version_id=entry.version_id,
                 version=version.version if version is not None else 0,
                 status=run.status,
@@ -403,6 +448,7 @@ def rows(
     Reads only."""
     arena = _require(conn, arena_id)
     entries = _entries(conn, arena)
+    pictures = is_image(entries[0].spec)  # two pictures always differ: say nothing
     found: list[Row] = []
     for row in arena.rows:
         label = arena.gold.get(row)
@@ -433,7 +479,9 @@ def rows(
                 )
             )
         disagree = any(not _same(kind, given[0][1], value) for kind, value in given[1:])
-        differs = disagree or any(answer.correct is False for answer in answers)
+        differs = not pictures and (
+            disagree or any(answer.correct is False for answer in answers)
+        )
         found.append(
             Row(
                 row=row,

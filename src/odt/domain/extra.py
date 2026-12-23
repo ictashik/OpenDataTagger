@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from odt.contracts import AnswerType, ColumnSpec
@@ -130,6 +130,18 @@ def image_of(spec: ColumnSpec) -> ImageSettings | None:
     found["name_from"] = spec.extra.get("ImageNaming")
     found["format"] = spec.extra.get("ImageFormat")
     return _image({k: v for k, v in found.items() if k in _IMAGE_KEYS}, "ImageParams")
+
+
+def with_image_model(spec: ColumnSpec, model: str) -> ColumnSpec:
+    """The image column making one picture per cell with ``model``: what an
+    arena's contender runs (§21). Every other setting stays as it is."""
+    raw = spec.extra.get("image")
+    if raw is None:  # a column the v1 import made
+        found = image_of(spec)
+        assert found is not None  # asked of image columns only
+        raw = asdict(found)
+    settings = {**raw, "model": model, "num_images": 1}
+    return replace(spec, extra={**spec.extra, "image": settings})
 
 
 def _image(raw: Mapping[str, Any], field: str) -> ImageSettings:
