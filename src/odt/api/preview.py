@@ -16,6 +16,7 @@ from odt.api import models
 from odt.contracts import RunSnapshot
 from odt.db import repo_cells, repo_columns, repo_datasets, repo_projects, repo_runs
 from odt.domain import column_dependencies, evaluate_condition
+from odt.domain.extra import images_waited_for
 from odt.domain.quality import first_call_additions
 from odt.engine.runs import build_prompt
 
@@ -58,6 +59,7 @@ def preview_cell(
         dataset.columns,
         [other.name for _, _, other in columns[:position]],
         spec.condition.field if spec.condition else "",
+        images_waited_for(spec),
     )
 
     outputs = _answers(conn, project.id, dataset.id, row_idx)
