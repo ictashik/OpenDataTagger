@@ -7,8 +7,9 @@ all three:
     A doubtful or invalid first answer is replaced by the answer of ``to``.
 ``{"consensus": {"voters": ["<tag>", "same"], "min_agree": 3}}``
     Each voter is one more call; the most frequent answer wins.
-``{"verify":    {"by": ["<tag>"]}}``
-    A second call says whether the first answer is right. It only flags.
+``{"verify":    {"by": ["<tag>"], "think": "low", "max_tokens": 2048}}``
+    A second call says whether the first answer is right. It only flags. Its
+    ``think`` and ``max_tokens`` are the verdict call's own, not the column's.
 
 The spec is checked here when a column is saved and again when a run starts.
 """
@@ -19,7 +20,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from odt.contracts import AnswerType, ColumnSpec
+from odt.contracts import AnswerType, ColumnSpec, Think
 from odt.domain.chunking import options_source
 from odt.domain.extra import is_image
 from odt.domain.stats import matches
@@ -32,6 +33,11 @@ SAME = "same"
 #: The temperature of that second asking, when the column's is 0.
 SAME_TEMPERATURE = 0.7
 FLAG_LIMIT = 200
+#: The level the verdict call thinks at when the verify setting does not say:
+#: the lowest level that works for models that cannot turn thinking off (#89).
+VERIFY_THINK = Think.LOW
+#: The most tokens a verdict call may be given, as for a column's ``max_tokens``.
+VERIFY_TOKENS_LIMIT = 200_000
 
 #: The block a cascade with ``not_sure`` adds after the task.
 NOT_SURE_TEXT = 'If you are not certain that your answer is right, set "sure" to false.'
@@ -88,6 +94,10 @@ class Consensus:
 class Verify:
     by: tuple[str, ...]
     """Tags treated as one model, like the run's."""
+    think: Think = VERIFY_THINK
+    """The level the verdict call thinks at; the column's ``think`` never is."""
+    max_tokens: int | None = None
+    """None: 1024 if the verdict does not think, else 8000 (§20)."""
 
 
 Quality = Cascade | Consensus | Verify
@@ -116,8 +126,12 @@ def quality_of(spec: ColumnSpec) -> Quality | None:
         return _cascade(spec, body, field)
     if mode == "consensus":
         return _consensus(spec, body, field)
-    _only(body, ("by",), field)
-    return Verify(_tags(body, "by", field))
+    _only(body, ("by", "think", "max_tokens"), field)
+    return Verify(
+        _tags(body, "by", field),
+        _think_level(body, "think", field),
+        _token_limit(body, "max_tokens", field),
+    )
 
 
 def _only(body: Mapping[str, Any], known: Sequence[str], field: str) -> None:
@@ -135,6 +149,25 @@ def _tags(body: Mapping[str, Any], key: str, field: str) -> tuple[str, ...]:
     ):
         raise QualityError(f"{field}.{key}", "must be a list of model tags, at least one")
     return tuple(tag.strip() for tag in listed)
+
+
+def _think_level(body: Mapping[str, Any], key: str, field: str) -> Think:
+    level = body.get(key)
+    if level is None:
+        return VERIFY_THINK
+    if level not in list(Think):
+        raise QualityError(f"{field}.{key}", f"must be one of {', '.join(Think)}")
+    return Think(level)
+
+
+def _token_limit(body: Mapping[str, Any], key: str, field: str) -> int | None:
+    limit = body.get(key)
+    if limit is None:
+        return None
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= VERIFY_TOKENS_LIMIT:
+        problem = f"must be a whole number from 1 to {VERIFY_TOKENS_LIMIT}"
+        raise QualityError(f"{field}.{key}", problem)
+    return limit
 
 
 def _cascade(spec: ColumnSpec, body: Mapping[str, Any], field: str) -> Cascade:

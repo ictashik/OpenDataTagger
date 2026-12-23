@@ -198,7 +198,19 @@
           "additionalProperties": false,
           "required": ["by"],
           "description": "A second model says whether the answer is right. It only flags.",
-          "properties": { "by": { "$ref": "#/$defs/tags" } }
+          "properties": {
+            "by": { "$ref": "#/$defs/tags" },
+            "think": {
+              "enum": ["off", "low", "medium", "high"],
+              "description": "How much the second model thinks, whatever the column says. Default: low."
+            },
+            "max_tokens": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200000,
+              "description": "Token limit of the verdict, at least 512. Omit for automatic."
+            }
+          }
         },
         "gold": { "$ref": "#/$defs/gold" }
       },
