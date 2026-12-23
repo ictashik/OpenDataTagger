@@ -23,6 +23,11 @@ request, or mutate between requests):
   giving the same vector and shared words a greater similarity. A model that is
   not in ``model_tags`` answers 404. ``fail_embeddings`` makes it answer
   ``fail_status``.
+- ``POST /api/pull`` (ollama mode): the NDJSON a real pull sends, over
+  ``pull_seconds``; the model is then listed. ``pull_error`` ends it with an
+  error line and ``pull_cut`` ends it before ``success``. ``DELETE
+  /api/delete`` removes a listed model. ``pulls`` and ``deletes`` name what was
+  asked for; ``tag_info`` adds fields to a tag's ``/api/tags`` entry.
 - ``delay_s``: sleep before answering every request (timeout tests).
   ``completion_delay_s`` delays completions only, so health probes stay quick.
 - ``fail_nth``: every Nth request fails with ``fail_status`` (default 500) and
@@ -129,6 +134,14 @@ class FakeServer:
         self.version: str = "0.0.0-fake"
         self.model_tags: list[str] = ["fake-model"]
         self.context_length: int | None = 4096
+        # pulling and deleting (ollama mode)
+        self.tag_info: dict[str, dict[str, Any]] = {}
+        self.pull_seconds: float = 0.0
+        self.pull_size: int = 2_000_000_000
+        self.pull_error: str | None = None
+        self.pull_cut: bool = False
+        self.pulls: list[str] = []
+        self.deletes: list[str] = []
         #: Tags /api/tags and /api/show mark as served from elsewhere, as cloud models are.
         self.remote_tags: set[str] = set()
         # router-mode discovery data: several machines, different models/contexts
@@ -197,6 +210,11 @@ class FakeServer:
         delay = self.delay_s + (self.completion_delay_s if is_completion else 0.0)
         if delay > 0:
             await asyncio.sleep(delay)
+        if not fail and self.mode == "ollama" and (method, path) == ("POST", "/api/pull"):
+            self.requests[index] = replace(entry, status=200)
+            self._write_log({"event": "response", "id": log_id, "status": 200})
+            await self._pull(body, send)  # streamed, unlike every other reply
+            return
         if fail:
             status, response_headers, response_body = _json_response(
                 self.fail_status, self._failure_body()
@@ -249,12 +267,17 @@ class FakeServer:
         if method == "GET" and path == "/api/version":
             return _json_response(200, {"version": self.version})
         if method == "GET" and path == "/api/tags":
-            listed = [{"name": t, "model": t} | self._remote(t) for t in self.model_tags]
+            listed = [
+                {"name": t, "model": t} | self.tag_info.get(t, {}) | self._remote(t)
+                for t in self.model_tags
+            ]
             return _json_response(200, {"models": listed})
         if method == "POST" and path == "/api/show":
             return _json_response(200, self._ollama_show(body))
         if method == "POST" and path == "/api/embed":
             return self._embed_response(body)
+        if method == "DELETE" and path == "/api/delete":
+            return self._delete_response(body)
         return _not_found(method, path)
 
     def _respond_router(self, method: str, path: str) -> tuple[int, list[tuple[str, str]], bytes]:
@@ -309,6 +332,58 @@ class FakeServer:
         if model not in self.model_tags:
             return _json_response(404, {"error": f"model {model!r} not found"})
         return _json_response(200, {"model": model, "embeddings": [_embedding(t) for t in texts]})
+
+    async def _pull(self, body: bytes, send: ASGISend) -> None:
+        """A pull as Ollama streams it: one layer, in ten steps."""
+        try:
+            name = str(json.loads(body)["model"])
+        except (ValueError, TypeError, KeyError):
+            status, headers, said = _json_response(400, {"error": "model is required"})
+        else:
+            status, headers, said = 200, [("content-type", "application/x-ndjson")], b""
+            self.pulls.append(name)
+        encoded = [(key.encode("latin-1"), value.encode("latin-1")) for key, value in headers]
+        await send({"type": "http.response.start", "status": status, "headers": encoded})
+        if status != 200:
+            await send({"type": "http.response.body", "body": said})
+            return
+
+        async def line(event: dict[str, Any]) -> None:
+            data = (json.dumps(event) + "\n").encode()
+            await send({"type": "http.response.body", "body": data, "more_body": True})
+
+        digest = "sha256:" + hashlib.sha256(name.encode("utf-8", "replace")).hexdigest()
+        await line({"status": "pulling manifest"})
+        for step in range(1, 11):
+            await asyncio.sleep(self.pull_seconds / 10)
+            layer = {"status": f"pulling {digest[7:19]}", "digest": digest}
+            await line(layer | {"total": self.pull_size, "completed": self.pull_size * step // 10})
+        if self.pull_error is not None:
+            await line({"error": self.pull_error})
+        elif not self.pull_cut:
+            tag = name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
+            if tag not in self.model_tags:
+                self.model_tags.append(tag)
+            self.tag_info[tag] = {
+                "size": self.pull_size,
+                "details": {"family": "fake", "parameter_size": "1B", "quantization_level": "Q4_0"},
+            }
+            await line({"status": "verifying sha256 digest"})
+            await line({"status": "success"})
+        await send({"type": "http.response.body", "body": b""})
+
+    def _delete_response(self, body: bytes) -> tuple[int, list[tuple[str, str]], bytes]:
+        try:
+            name = str(json.loads(body)["model"])
+        except (ValueError, TypeError, KeyError):
+            return _json_response(400, {"error": "model is required"})
+        self.deletes.append(name)
+        for tag in (name, f"{name}:latest"):
+            if tag in self.model_tags:
+                self.model_tags.remove(tag)
+                self.tag_info.pop(tag, None)
+                return 200, [], b""
+        return _json_response(404, {"error": f"model '{name}' not found"})
 
     def _router_status(self) -> dict[str, Any]:
         return {
@@ -779,6 +854,7 @@ def _parser() -> argparse.ArgumentParser:
     add("--invalid-nth", type=_positive, help="every Nth completion answers with invalid JSON")
     add("--finish-reason", default="stop", help="finish_reason of completions, e.g. length")
     add("--omit-provenance", action="store_true", help="router: leave out both reply headers")
+    add("--pull-seconds", type=float, default=0.0, help="ollama: seconds each pull takes")
     return parser
 
 
@@ -812,6 +888,7 @@ def build_server(args: argparse.Namespace) -> FakeServer:
     server.invalid_nth = args.invalid_nth
     server.finish_reason = args.finish_reason
     server.omit_backend_header = server.omit_model_header = args.omit_provenance
+    server.pull_seconds = args.pull_seconds
     return server
 
 

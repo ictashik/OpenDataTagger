@@ -83,6 +83,11 @@ def test_every_route_of_the_design_exists() -> None:
     GET /api/images/options
     POST /api/images/zip
     POST /api/cells/rerun
+    GET /api/hosts/1/models
+    POST /api/hosts/1/models/pull
+    GET /api/hosts/1/models/pull/1
+    DELETE /api/hosts/1/models
+    GET /api/hosts/1/activity
     """
     expected = sorted(tuple(line.split()) for line in wanted.strip().splitlines())
     assert OPERATIONS == expected
