@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Response, UploadFile
 
 from odt import ingest
 from odt.api import models
-from odt.api.column_rules import check_condition, check_name, check_spec
+from odt.api.column_rules import check_condition, check_image_inputs, check_name, check_spec
 from odt.api.deps import State
 from odt.api.preview import preview_cell
 from odt.api.views import column_or_404, column_out, dataset_out, project_or_404, project_out
@@ -191,6 +191,7 @@ def create_column(project_id: str, body: models.ColumnIn, state: State) -> model
         check_name(spec.name, others, inputs)
         if inputs:
             check_condition(spec, others, inputs)
+            check_image_inputs(spec, others, inputs)
         last = max((c.position for c in existing), default=-1)
         version = repo_columns.create_column(conn, project_id, spec.name, last + 1, spec)
         if body.position is not None:
@@ -228,6 +229,8 @@ def patch_column(column_id: str, body: models.ColumnPatch, state: State) -> mode
                 check_name(spec.name, others, inputs)
             if "condition" in changes and inputs:
                 check_condition(spec, others, inputs)
+            if "extra" in changes and inputs:
+                check_image_inputs(spec, others, inputs)
             repo_columns.edit_spec(conn, column_id, spec)
         restored = body.archived is False and column.archived
         if restored:

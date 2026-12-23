@@ -9,7 +9,14 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 
 from odt.contracts import AnswerType, ColumnSpec
-from odt.domain.extra import holds_token
+from odt.domain.extra import (
+    ExtraError,
+    holds_token,
+    image_inputs_of,
+    image_of,
+    images_waited_for,
+    is_image,
+)
 from odt.domain.quality import QualityError, quality_of
 
 
@@ -47,6 +54,23 @@ def check_spec(spec: ColumnSpec) -> None:
         raise _invalid(
             "a model hub token is not kept in a column: give it to the image server instead"
         )
+    try:
+        if spec.extra.get("image") is not None:  # v1's ImageParams are checked at run start
+            image_of(spec)
+        if image_inputs_of(spec) and is_image(spec):
+            raise _invalid("an image column sends no images")
+    except ExtraError as error:
+        raise _invalid(str(error)) from error
+
+
+def check_image_inputs(
+    spec: ColumnSpec, others: Sequence[str], input_columns: Sequence[str]
+) -> None:
+    """An image of a column that does not exist would fail every row. Which of
+    them hold images, and come earlier, is checked when a run starts."""
+    for name in images_waited_for(spec):
+        if name == spec.name or (name not in others and name not in input_columns):
+            raise _invalid(f"images names {name!r}, which is not another column")
 
 
 def check_name(name: str, others: Sequence[str], input_columns: Sequence[str]) -> None:
