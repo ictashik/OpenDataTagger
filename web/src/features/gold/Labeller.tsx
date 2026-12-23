@@ -9,6 +9,7 @@ import type { Project } from "@/features/projects/data";
 import { isShortcut } from "@/features/run/grid/keyGuard";
 import { useKeydown } from "@/features/run/inspector/useKeydown";
 import { formatCount } from "@/lib/format";
+import { ResizeSeparator, usePanelWidth } from "@/shell/ResizeSeparator";
 import { AnswerControl, choicesOf } from "./AnswerControl";
 import { bySource, type Column } from "./data";
 import { ImportDialog } from "./ImportDialog";
@@ -17,6 +18,7 @@ import { useLabelling } from "./useLabelling";
 
 export function Labeller({ project, column }: { project: Project; column: Column }) {
   const session = useLabelling(project.id, column.id);
+  const labelsWidth = usePanelWidth("gold-labels", { min: 176, max: 480, initial: 224 });
   const [importing, setImporting] = useState(false);
   const { current, label, gold } = session;
   const choices = choicesOf(column.spec);
@@ -85,7 +87,10 @@ export function Labeller({ project, column }: { project: Project; column: Column
               </Button>
             </div>
 
-            <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_14rem]">
+            <div
+              className="relative grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_var(--odt-panel-gold-labels)]"
+              style={labelsWidth.style}
+            >
               <div className="grid min-w-0 gap-3">
                 {session.problem && <InlineError error={new Error(session.problem)} />}
                 <InlineError error={session.error} />
@@ -176,6 +181,13 @@ export function Labeller({ project, column }: { project: Project; column: Column
                   </EmptyState>
                 )}
               </div>
+              <ResizeSeparator
+                label="Labelled rows"
+                panel={labelsWidth}
+                side="right"
+                gap={16}
+                className="hidden lg:block"
+              />
               <LabelList
                 labels={labels}
                 current={current?.row ?? null}
