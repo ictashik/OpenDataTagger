@@ -12,14 +12,16 @@ flag of ``cells_by_row_range``): a pending cell is **ready** when every cell
 it depends on in the same row is done, skipped, or has an ``edit`` review, and
 **blocked** when one of them is failed without an edit. A cell depends on
 earlier output columns of the same row by position: those in its resolved
-context (§7), plus ``condition.field`` when that names an earlier output column.
+context (§7), plus ``condition.field`` when that names an earlier output column,
+plus the image columns whose images it sends (§22).
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -27,6 +29,7 @@ from odt.contracts import ColumnSpec
 from odt.db._common import now
 from odt.db.connection import write
 from odt.db.repo_counters import CELL_SEQ, next_value
+from odt.domain.extra import images_waited_for
 
 #: Cell statuses, in the §6 state machine's order.
 STATUSES = ("pending", "leased", "done", "skipped", "failed", "cancelled")
@@ -70,6 +73,8 @@ class Cell:
     flag: str | None
     seq: int
     updated_at: str
+    seed: int | None = None
+    """The wanted seed of an image cell's next generation (§22)."""
 
 
 @dataclass(frozen=True)
@@ -133,7 +138,7 @@ _COLUMNS = (
     "c.id, c.run_id, c.row_idx, c.column_id, c.column_version_id, c.status,"
     " c.value, c.explanation, c.tries, c.machine_id, c.machine_name, c.served_model,"
     " c.prompt_tokens, c.completion_tokens, c.elapsed_ms, c.error, c.lease_expires_at,"
-    " c.flag, c.seq, c.updated_at"
+    " c.flag, c.seq, c.updated_at, c.seed"
 )
 
 
@@ -163,6 +168,7 @@ def _cell_from_row(row: sqlite3.Row) -> Cell:
         flag=str(row["flag"]) if row["flag"] is not None else None,
         seq=int(row["seq"]),
         updated_at=str(row["updated_at"]),
+        seed=int(row["seed"]) if row["seed"] is not None else None,
     )
 
 
@@ -788,7 +794,7 @@ def _dependency_column_ids(
 
     A column depends on earlier output columns only (by position): those in its
     resolved context (§7), plus ``condition.field`` when that names an earlier
-    output column.
+    output column, plus those whose images it sends (§22).
     """
     by_position = sorted(snapshot_columns.items(), key=lambda item: item[1][0])
     earlier: list[tuple[str, str]] = []  # (column_id, name) of earlier output columns
@@ -796,6 +802,7 @@ def _dependency_column_ids(
     for column_id, (_position, spec) in by_position:
         deps: set[str] = set()
         names = _resolved_context_names(spec, earlier, input_names)
+        names = names.union(images_waited_for(spec))
         for earlier_id, earlier_name in earlier:
             if earlier_name in names:
                 deps.add(earlier_id)
@@ -960,14 +967,18 @@ def blocked_pending_cell_ids(conn: sqlite3.Connection, run_id: str) -> set[int]:
 
 
 def ready_pending_cells(
-    conn: sqlite3.Connection, run_id: str, limit: int | None = None
+    conn: sqlite3.Connection,
+    run_id: str,
+    limit: int | None = None,
+    column_ids: Collection[str] | None = None,
 ) -> list[Cell]:
     """Pending cells whose §6 dependencies are all satisfied (ready), ordered
     by row then column position (§10 rule 1). Blocked and in-progress
     dependencies exclude a cell.
 
     Pass ``limit`` (the free slots) on every tick: only about that many cells
-    are then read, however large the run is.
+    are then read, however large the run is. ``column_ids`` narrows the answer
+    to those columns: the engine asks once per kind of call (§22).
     """
     deps_by_column, _ = _run_dependency_context(conn, run_id)
     if limit is not None and limit <= 0:
@@ -975,6 +986,8 @@ def ready_pending_cells(
     found: list[tuple[int, int, Cell]] = []  # (row, position, cell)
     last_row: int | None = None
     for position, (column_id, deps) in enumerate(deps_by_column.items()):
+        if column_ids is not None and column_id not in column_ids:
+            continue
         for cell in _ready_cells_of_column(conn, run_id, column_id, deps, limit, last_row):
             found.append((cell.row_idx, position, cell))
         found.sort(key=lambda item: (item[0], item[1]))
@@ -998,6 +1011,31 @@ def cell_ids_in_rows(
         (run_id, row_from, row_to),
     )
     return {(int(row[1]), str(row[2])): int(row[0]) for row in rows}
+
+
+def sources_by_row_range(
+    conn: sqlite3.Connection, run_id: str, row_from: int, row_to: int
+) -> dict[tuple[int, str], tuple[str, ...]]:
+    """``{(row_idx, column_id): sources}`` of the answered cells of these rows
+    that used reference data (§23)."""
+    rows = conn.execute(
+        f"SELECT row_idx, column_id, sources FROM cells INDEXED BY {_ROW_INDEX}"
+        " WHERE run_id = ? AND row_idx BETWEEN ? AND ? AND sources IS NOT NULL",
+        (run_id, row_from, row_to),
+    )
+    return {
+        (int(row[0]), str(row[1])): tuple(str(s) for s in json.loads(row[2])) for row in rows
+    }
+
+
+def set_sources(conn: sqlite3.Connection, cell_id: int, sources: Sequence[str]) -> None:
+    """What the model was shown for this answer (§23). Part of the write that
+    records the answer, so it has no ``seq`` of its own."""
+    with write(conn):
+        conn.execute(
+            "UPDATE cells SET sources = ? WHERE id = ?",
+            (json.dumps(list(sources), ensure_ascii=False), cell_id),
+        )
 
 
 def row_cells(conn: sqlite3.Connection, run_id: str, row_idx: int) -> list[RowCell]:

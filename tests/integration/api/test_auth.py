@@ -40,6 +40,8 @@ def test_every_route_of_the_design_exists() -> None:
     GET /api/projects/1/columns
     POST /api/projects/1/columns
     PATCH /api/columns/1
+    PUT /api/columns/1/position
+    GET /api/projects/1/graph
     POST /api/projects/1/preview
     GET /api/projects/1/runs
     POST /api/projects/1/runs
@@ -72,6 +74,24 @@ def test_every_route_of_the_design_exists() -> None:
     POST /api/projects/1/arenas
     GET /api/arenas/1
     GET /api/arenas/1/rows
+    GET /api/runs/1/counts
+    GET /api/machines/usage
+    GET /api/planspec/schema
+    POST /api/projects/1/config
+    GET /api/projects/1/references
+    POST /api/projects/1/references
+    DELETE /api/references/1
+    GET /api/images
+    GET /api/images/1/file
+    GET /api/images/options
+    POST /api/images/zip
+    POST /api/cells/rerun
+    GET /api/hosts/1/models
+    POST /api/hosts/1/models/pull
+    GET /api/hosts/1/models/pull/1
+    DELETE /api/hosts/1/models
+    GET /api/hosts/1/activity
+    GET /api/schedule
     """
     expected = sorted(tuple(line.split()) for line in wanted.strip().splitlines())
     assert OPERATIONS == expected

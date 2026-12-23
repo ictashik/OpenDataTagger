@@ -1,5 +1,6 @@
 /** One cell in words and a tone. The state is never a colour alone. */
 import type { Tone } from "@/components/tone";
+import { imageUrl } from "@/features/images/spec";
 import type { CellView } from "./cellStore";
 
 export interface CellDisplay {
@@ -7,16 +8,25 @@ export interface CellDisplay {
   /** Beside the text: the machine, or what a person did. */
   note: string | null;
   tone: Tone | null;
+  /** The address of the picture to show for the text, in an image column. */
+  picture?: string;
 }
 
 export function shownValue(value: string | null): string {
   return value === null || value === "" ? "(empty)" : value;
 }
 
-export function describeCell(cell: CellView): CellDisplay {
-  const value = shownValue(cell.effective_value);
+/** `image`: the column makes pictures, so a value that names a file is one. */
+export function describeCell(cell: CellView, image = false): CellDisplay {
+  const picture = image ? imageUrl(cell.effective_value) : null;
+  const described = describe(cell, picture ? "picture" : shownValue(cell.effective_value));
+  return picture && described.text === "picture" ? { ...described, picture } : described;
+}
+
+function describe(cell: CellView, value: string): CellDisplay {
   if (cell.review?.action === "reject") return { text: "rejected", note: null, tone: "muted" };
-  if (cell.review?.action === "edit") return { text: value, note: "✎ edited", tone: null };
+  if (cell.review?.action === "edit")
+    return { text: value, note: value === "picture" ? "✎ chosen" : "✎ edited", tone: null };
   switch (cell.status) {
     case "pending":
       return cell.blocked

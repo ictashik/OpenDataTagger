@@ -2,8 +2,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router";
 import { Page } from "@/components/page";
-import { QueryState } from "@/components/states";
+import { EmptyState, QueryState } from "@/components/states";
 import { Button } from "@/components/ui/button";
+import { isImageSpec } from "@/features/images/spec";
 import { useProjectScreen } from "@/features/projects/data";
 import { ColumnPicker } from "./ColumnPicker";
 import { columnsQuery } from "./data";
@@ -16,7 +17,9 @@ export default function GoldPage() {
   const columns = useQuery(columnsQuery(projectId));
   const [params, setParams] = useSearchParams();
   const asked = params.get("column");
-  const active = (columns.data ?? []).filter((c) => !c.archived);
+  const all = (columns.data ?? []).filter((c) => !c.archived);
+  // A picture has no right answer to write down.
+  const active = all.filter((c) => !isImageSpec(c.spec));
   const column = active.find((c) => c.id === asked) ?? active[0];
 
   return (
@@ -38,7 +41,15 @@ export default function GoldPage() {
         {(p) => (
           <QueryState query={columns}>
             {() =>
-              !column || !p.dataset ? (
+              !column && all.length > 0 && p.dataset ? (
+                <EmptyState title="Pictures are not labelled">
+                  They have no right answer.{" "}
+                  <Link to={`/projects/${p.id}/arena`} className="underline">
+                    Compare image models in the Arena
+                  </Link>
+                  .
+                </EmptyState>
+              ) : !column || !p.dataset ? (
                 <NeedsSetup projectId={p.id} hasData={!!p.dataset} />
               ) : (
                 <>

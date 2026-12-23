@@ -6,6 +6,9 @@
  * (DESIGN §26). assessMachines below repeats `assess_machine` of
  * odt.engine.runs for the arena screen's per-tag hint until that screen asks
  * the route too; keep the order of the reasons the same.
+ *
+ * These are the chat models: an image server (`sd`, §22) takes none of them,
+ * and its models are not offered for a run or a quality setting.
  */
 import type { Host } from "./data";
 
@@ -22,7 +25,7 @@ export function assessMachines(
   models: string[],
   allowedMachines: string[] | null,
 ): MachineChoice[] {
-  return hosts.flatMap((host) =>
+  return hosts.filter((host) => host.kind !== "sd").flatMap((host) =>
     host.machines.map((machine) => {
       let reason: string | null = null;
       if (allowedMachines !== null && !allowedMachines.includes(machine.id)) {

@@ -12,7 +12,8 @@ export default function FleetPage() {
         <strong className="text-ink">Trusted</strong> machines may be sent the rows of your data.
         A machine nobody has trusted is sent nothing. A{" "}
         <strong className="text-ink">drained</strong> machine finishes what it has and takes nothing
-        new. New hosts start untrusted, except Ollama on this computer.
+        new, as does one outside its <strong className="text-ink">hours</strong>. New hosts start
+        untrusted, except Ollama or an image server on this computer.
       </p>
       <QueryState
         query={hosts}

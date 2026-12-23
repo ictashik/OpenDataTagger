@@ -12,6 +12,7 @@ from odt.api import models
 from odt.api.deps import State
 from odt.api.views import host_out, machine_out
 from odt.db import repo_fleet, write
+from odt.domain import schedule
 from odt.engine import probe_host
 from odt.engine.health import is_loopback_url
 
@@ -39,6 +40,17 @@ def _host_or_404(conn: sqlite3.Connection, host_id: str) -> repo_fleet.Host:
     if host is None:
         raise HTTPException(404, "no such host")
     return host
+
+
+def _hours(windows: list[models.WindowIn] | None) -> str | None:
+    if windows is None:
+        return None
+    try:
+        return schedule.encode_hours(
+            schedule.windows_of([w.model_dump(by_alias=True) for w in windows])
+        )
+    except schedule.ScheduleError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/hosts")
@@ -73,7 +85,7 @@ def patch_host(host_id: str, body: models.HostPatch, state: State) -> models.Hos
         if (
             url is not None
             and url != host.base_url
-            and not (host.kind == "ollama" and is_loopback_url(url))
+            and not (host.kind in ("ollama", "sd") and is_loopback_url(url))
         ):
             for machine in repo_fleet.list_machines(conn, host_id):
                 repo_fleet.set_trusted(conn, machine.id, False)
@@ -111,6 +123,8 @@ def patch_machine(machine_id: str, body: models.MachinePatch, state: State) -> m
             repo_fleet.set_trusted(conn, machine_id, body.trusted)
         if body.drained is not None:
             repo_fleet.set_drained(conn, machine_id, body.drained)
+        if "hours" in body.model_fields_set:  # a person's alone to set (§24)
+            repo_fleet.set_hours(conn, machine_id, _hours(body.hours))
         machine = repo_fleet.get_machine(conn, machine_id)
         assert machine is not None
         return machine_out(machine)

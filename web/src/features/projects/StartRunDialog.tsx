@@ -7,7 +7,10 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Checkbox, Input } from "@/components/ui/input";
 import { formatCount } from "@/lib/format";
+import { isImageSpec } from "@/features/images/spec";
 import { roleInWords } from "@/features/quality/flag-in-words";
+import { startAfter } from "@/features/schedule/hours";
+import { StartAt } from "@/features/schedule/StartAt";
 import { keys, type Host, type Project } from "./data";
 import { knownModels } from "./machines";
 
@@ -17,13 +20,17 @@ function Choices({
   project,
   hosts,
   sample: startAsSample,
+  sampleRows,
   initialModels,
+  onStarted,
   onDone,
 }: {
   project: Project;
   hosts: Host[];
   sample: boolean;
+  sampleRows?: number;
   initialModels?: readonly string[];
+  onStarted?: (runId: string) => void;
   onDone: () => void;
 }) {
   const served = knownModels(hosts, project.allowed_machines);
@@ -33,11 +40,28 @@ function Choices({
     initialModels ? [...initialModels] : null,
   );
   const [sample, setSample] = useState(startAsSample);
-  const [rows, setRows] = useState(String(DEFAULT_SAMPLE));
+  const [rows, setRows] = useState(String(sampleRows ?? DEFAULT_SAMPLE));
+  const [at, setAt] = useState<string | null>(null);
+  const when = startAfter(at);
+  const later = when.start ? { start_after: when.start } : {};
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const models = picked ?? known.slice(0, 1);
+  // A column that makes images has its own model: with nothing else to answer,
+  // the run is asked for none.
+  const columns = useQuery({
+    queryKey: keys.columns(project.id),
+    queryFn: () =>
+      unwrap(
+        api.GET("/api/projects/{project_id}/columns", {
+          params: { path: { project_id: project.id } },
+        }),
+      ),
+  });
+  const pictured = columns.data?.filter((c) => isImageSpec(c.spec)).length ?? 0;
+  const onlyImages = pictured > 0 && pictured === columns.data?.length;
+  const models = onlyImages ? [] : (picked ?? known.slice(0, 1));
+  const chosen = onlyImages || models.length > 0;
   const total = project.dataset?.row_count ?? 0;
   const wanted = Number(rows);
   const rowsValid = !sample || (Number.isInteger(wanted) && wanted >= 1);
@@ -52,16 +76,22 @@ function Choices({
   // engine's alone now (I4), so the dialog asks instead of repeating it. Under
   // keys.project, so saving a column's quality (which invalidates it) refreshes.
   const preview = useQuery({
-    queryKey: [...keys.project(project.id), "run-preview", models.join(","), sample ? wanted : null],
+    queryKey: [
+      ...keys.project(project.id),
+      "run-preview",
+      models.join(","),
+      sample ? wanted : null,
+      when.start,
+    ],
     queryFn: () =>
       unwrap(
         api.POST("/api/projects/{project_id}/runs/preview", {
           params: { path: { project_id: project.id } },
-          body: { models, sample_rows: sample ? wanted : null, priority: 0 },
+          body: { models, sample_rows: sample ? wanted : null, priority: 0, ...later },
         }),
       ),
     placeholderData: keepPreviousData,
-    enabled: models.length > 0 && rowsValid && !blocker,
+    enabled: chosen && rowsValid && !blocker && !when.problem,
   });
 
   const start = useMutation({
@@ -69,19 +99,20 @@ function Choices({
       unwrap(
         api.POST("/api/projects/{project_id}/runs", {
           params: { path: { project_id: project.id } },
-          body: { models, sample_rows: sample ? wanted : null, priority: 0 },
+          body: { models, sample_rows: sample ? wanted : null, priority: 0, ...later },
         }),
       ),
     onSuccess: async (run) => {
       await queryClient.invalidateQueries({ queryKey: keys.projects });
       onDone();
-      void navigate(`/runs/${run.id}`);
+      if (onStarted) onStarted(run.id);
+      else void navigate(`/runs/${run.id}`);
     },
   });
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!blocker && models.length > 0 && rowsValid) start.mutate();
+    if (!blocker && chosen && rowsValid && !when.problem) start.mutate();
   };
 
   return (
@@ -109,31 +140,39 @@ function Choices({
         </label>
       </fieldset>
 
-      <fieldset className="grid gap-1">
-        <legend className="mb-1 font-semibold">Models</legend>
-        {known.length === 0 && (
-          <p className="text-attention">
-            No model is known.{" "}
-            <Link to="/fleet" className="underline">
-              Add and probe a host in Fleet
-            </Link>
-            .
-          </p>
-        )}
-        {known.map((tag) => (
-          <label key={tag} className="flex items-center gap-2">
-            <Checkbox
-              checked={models.includes(tag)}
-              onChange={(e) =>
-                setPicked(
-                  e.target.checked ? [...models, tag] : models.filter((model) => model !== tag),
-                )
-              }
-            />
-            {tag}
-          </label>
-        ))}
-      </fieldset>
+      {onlyImages ? (
+        <p className="text-muted">
+          Every column makes images with the model set in the column: no chat model is needed.
+        </p>
+      ) : (
+        <fieldset className="grid gap-1">
+          <legend className="mb-1 font-semibold">Models</legend>
+          {known.length === 0 && (
+            <p className="text-attention">
+              No model is known.{" "}
+              <Link to="/fleet" className="underline">
+                Add and probe a host in Fleet
+              </Link>
+              .
+            </p>
+          )}
+          {known.map((tag) => (
+            <label key={tag} className="flex items-center gap-2">
+              <Checkbox
+                checked={models.includes(tag)}
+                onChange={(e) =>
+                  setPicked(
+                    e.target.checked ? [...models, tag] : models.filter((model) => model !== tag),
+                  )
+                }
+              />
+              {tag}
+            </label>
+          ))}
+        </fieldset>
+      )}
+
+      <StartAt value={at} problem={when.problem} onChange={setAt} />
 
       <section aria-label="Machines" className="grid gap-1">
         <h3 className="font-semibold">Machines</h3>
@@ -157,20 +196,30 @@ function Choices({
             </ul>
             {preview.data.wait_reason && (
               <p className="text-attention">
-                The run will wait: {preview.data.wait_reason}.{" "}
-                <Link to="/fleet" className="underline">
-                  Open Fleet
-                </Link>
-                .
+                The run will wait: {preview.data.wait_reason}.
+                {/* A start time alone asks for nothing on Fleet. */}
+                {(at === null || preview.data.wait_reason.includes("; and then ")) && (
+                  <>
+                    {" "}
+                    <Link to="/fleet" className="underline">
+                      Open Fleet
+                    </Link>
+                    .
+                  </>
+                )}
               </p>
             )}
-            {preview.data.needs.some((need) => need.role !== "answer") && (
+            {(pictured > 0 || preview.data.needs.some((need) => need.role !== "answer")) && (
               <div className="grid gap-1">
                 <h3 className="font-semibold">Models each column needs</h3>
                 <ul className="grid gap-1">
                   {preview.data.needs.map((need) => (
                     <li key={`${need.column}:${need.role}`} className="text-[11px]">
-                      {need.column}, {roleInWords(need.role)}:{" "}
+                      {need.column},{" "}
+                      {columns.data?.some((c) => c.name === need.column && isImageSpec(c.spec))
+                        ? "the image model"
+                        : roleInWords(need.role)}
+                      :{" "}
                       {need.models.join(" or ") || "none"}:{" "}
                       {need.machines.join(", ") || "no machine has it; the run will wait"}
                     </li>
@@ -183,7 +232,7 @@ function Choices({
           <p className="text-muted">None yet.</p>
         ) : (
           <p className="text-muted">
-            {models.length === 0
+            {!chosen
               ? "Choose a model to see which machines would take the run."
               : "Checking…"}
           </p>
@@ -203,9 +252,15 @@ function Choices({
         <Button
           type="submit"
           variant="primary"
-          disabled={!!blocker || models.length === 0 || !rowsValid || start.isPending}
+          disabled={!!blocker || !chosen || !rowsValid || !!when.problem || start.isPending}
         >
-          {start.isPending ? "Starting…" : sample ? "Run the sample" : "Start the run"}
+          {start.isPending
+            ? "Starting…"
+            : at !== null
+              ? "Schedule it"
+              : sample
+                ? "Run the sample"
+                : "Start the run"}
         </Button>
       </div>
     </form>
@@ -215,7 +270,9 @@ function Choices({
 function Body(props: {
   project: Project;
   sample: boolean;
+  sampleRows?: number;
   initialModels?: readonly string[];
+  onStarted?: (runId: string) => void;
   onDone: () => void;
 }) {
   const hosts = useQuery({
@@ -232,12 +289,18 @@ export function StartRunDialog({
   open,
   onClose,
   models,
+  sampleRows,
+  onStarted,
 }: {
   project: Project;
   open: "full" | "sample" | null;
   onClose: () => void;
   /** Chosen when the dialog opens (the Arena's "Use this model"). */
   models?: readonly string[];
+  /** How many rows a sample starts with. */
+  sampleRows?: number;
+  /** Stays on the screen with the new run instead of opening it. */
+  onStarted?: (runId: string) => void;
 }) {
   return (
     <Dialog open={open !== null} onOpenChange={(next) => !next && onClose()}>
@@ -249,7 +312,9 @@ export function StartRunDialog({
           <Body
             project={project}
             sample={open === "sample"}
+            sampleRows={sampleRows}
             initialModels={models}
+            onStarted={onStarted}
             onDone={onClose}
           />
         )}

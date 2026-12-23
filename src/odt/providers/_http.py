@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import ssl
+from collections.abc import Callable
 from functools import cache
 from typing import Any
 
@@ -227,6 +228,22 @@ def completion_body(request: CompletionRequest) -> dict[str, Any]:
         },
         "reasoning_effort": effort,
     }
+
+
+def attach_images(
+    body: dict[str, Any], images: tuple[str, ...], reference: Callable[[str], Any]
+) -> dict[str, Any]:
+    """§22: the images as content parts of the user message. ``reference``
+    shapes ``image_url``, which hosts differ on. With no images the body is as
+    it was."""
+    if not images:
+        return body
+    message = next(m for m in reversed(body["messages"]) if m.get("role") == "user")
+    message["content"] = [
+        {"type": "text", "text": message["content"]},
+        *({"type": "image_url", "image_url": reference(uri)} for uri in images),
+    ]
+    return body
 
 
 def parse_reply(

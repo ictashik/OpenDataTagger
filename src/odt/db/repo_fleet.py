@@ -41,6 +41,8 @@ class Machine:
     context_length: int | None
     version: str | None
     seen_at: str | None
+    hours: str | None = None
+    """When it may take work (§24): a JSON list of windows, None for any time."""
 
 
 def _row_to_host(row: sqlite3.Row) -> Host:
@@ -68,13 +70,14 @@ def _row_to_machine(row: sqlite3.Row) -> Machine:
         context_length=int(row["context_length"]) if row["context_length"] is not None else None,
         version=str(row["version"]) if row["version"] is not None else None,
         seen_at=str(row["seen_at"]) if row["seen_at"] is not None else None,
+        hours=str(row["hours"]) if row["hours"] is not None else None,
     )
 
 
 _SELECT_HOST = "SELECT id, name, kind, base_url, settings, enabled, created_at FROM hosts"
 _SELECT_MACHINE = (
     "SELECT id, host_id, name, trusted, drained, healthy, slots, models,"
-    " context_length, version, seen_at FROM machines"
+    " context_length, version, seen_at, hours FROM machines"
 )
 
 
@@ -85,7 +88,7 @@ def add_host(
     base_url: str,
     settings: dict[str, Any] | None = None,
 ) -> Host:
-    """Insert a host. A ``kind`` outside ('ollama','router') raises
+    """Insert a host. A ``kind`` outside ('ollama','router','sd') raises
     ``sqlite3.IntegrityError`` (CHECK constraint)."""
     host = Host(
         id=new_id(),
@@ -256,6 +259,13 @@ def set_trusted(conn: sqlite3.Connection, machine_id: str, trusted: bool) -> Non
 def set_drained(conn: sqlite3.Connection, machine_id: str, drained: bool) -> None:
     with write(conn):
         conn.execute("UPDATE machines SET drained = ? WHERE id = ?", (int(drained), machine_id))
+
+
+def set_hours(conn: sqlite3.Connection, machine_id: str, hours: str | None) -> None:
+    """When the machine may take new work (§24), as ``schedule.encode_hours``
+    writes it; None for any time. A person's setting: a probe leaves it."""
+    with write(conn):
+        conn.execute("UPDATE machines SET hours = ? WHERE id = ?", (hours, machine_id))
 
 
 def set_healthy(conn: sqlite3.Connection, machine_id: str, healthy: bool) -> None:

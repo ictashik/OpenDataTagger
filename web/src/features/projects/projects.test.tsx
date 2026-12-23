@@ -68,6 +68,61 @@ describe("projects", () => {
     expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/projects/p1")).toBe(true);
   });
 
+  const config = () => new File(["OutputColumn,PromptTemplate"], "config.csv", { type: "text/csv" });
+
+  it("adds a config file's columns with the data, and passes its warnings on", async () => {
+    const user = userEvent.setup();
+    const appended = fakeFormData();
+    const calls = fakeApi({
+      "GET /api/projects": [],
+      "GET /api/status": { engine_running: true, runs: [] },
+      "POST /api/projects": project,
+      "POST /api/projects/p1/dataset": project.dataset,
+      "POST /api/projects/p1/config": { columns: [], warnings: ["a made-up warning"] },
+      "GET /api/projects/p1": project,
+      "GET /api/projects/p1/columns": [],
+    });
+    const { router } = renderApp("/projects");
+    await screen.findByText("No projects yet");
+    expect(screen.getByRole("link", { name: "job schema (JSON)" })).toHaveAttribute(
+      "href",
+      "/api/planspec/schema",
+    );
+    await user.upload(screen.getByLabelText("Data file"), file());
+    await user.upload(screen.getByLabelText("Config file (optional)"), config());
+    await user.click(screen.getByRole("button", { name: "Create project" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/projects/p1/columns"));
+    expect(await screen.findByRole("list", { name: "Import warnings" })).toHaveTextContent(
+      "a made-up warning",
+    );
+    const uploads = calls.filter((c) => c.method === "POST").map((c) => c.path);
+    expect(uploads).toEqual(["/api/projects", "/api/projects/p1/dataset", "/api/projects/p1/config"]);
+    expect(appended.map(([, sent]) => (sent as File).name)).toEqual(["field notes.csv", "config.csv"]);
+  });
+
+  it("takes the project back when its config file is refused", async () => {
+    const user = userEvent.setup();
+    fakeFormData();
+    const calls = fakeApi({
+      "GET /api/projects": [],
+      "GET /api/status": { engine_running: true, runs: [] },
+      "POST /api/projects": project,
+      "POST /api/projects/p1/dataset": project.dataset,
+      "POST /api/projects/p1/config": Response.json(
+        { detail: "the config file has no output columns" },
+        { status: 422 },
+      ),
+      "DELETE /api/projects/p1": new Response(null, { status: 204 }),
+    });
+    renderApp("/projects");
+    await screen.findByText("No projects yet");
+    await user.upload(screen.getByLabelText("Data file"), file());
+    await user.upload(screen.getByLabelText("Config file (optional)"), config());
+    await user.click(screen.getByRole("button", { name: "Create project" }));
+    expect(await screen.findByText(/has no output columns/)).toBeInTheDocument();
+    expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/projects/p1")).toBe(true);
+  });
+
   it("says there is no machine yet, and starts nothing", async () => {
     const user = userEvent.setup();
     fakeApi({
@@ -176,5 +231,14 @@ describe("assessMachines", () => {
   it("lists first the model that most usable machines have", () => {
     const two = [host("a", [machine("a", { models: ["z"] })]), host("b", [machine("b", { models: ["a"], trusted: false })])];
     expect(knownModels(two as Host[], null)).toEqual(["z", "a"]);
+  });
+
+  it("never offers an image server's models as chat models", () => {
+    const mixed = [
+      host("a", [machine("a", { models: ["tiny:1b"] })]),
+      host("pictures", [machine("pictures", { models: ["org/image-model"] })], { kind: "sd" }),
+    ] as Host[];
+    expect(knownModels(mixed, null)).toEqual(["tiny:1b"]);
+    expect(assessMachines(mixed, ["tiny:1b"], null).map((m) => m.label)).toEqual(["a/a"]);
   });
 });

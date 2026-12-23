@@ -675,14 +675,14 @@ focus; WCAG AA contrast; tabular numerals; 100,000 rows scroll smoothly.
 | D2 | FastAPI, React, SQLite | accepted 2026-12-22 |
 | D3 | New projects use trusted machines only | accepted 2026-12-22 |
 | D4 | Pipeline graph view returns in M4 | accepted 2026-12-22 |
-| D5 | Licence (proposed Apache-2.0) | **open**: operator to confirm who holds rights in the code |
-| D6 | "Uncertain" is what the model says (an `unsure` answer, or `"sure": false`) or what another model disputes. No self-scoring from probabilities. One quality mode per column | proposed |
-| D7 | When a later call is given up, the answer already held is kept and flagged; a consensus tie takes the first answer | proposed |
-| D8 | Gold labels carry their source. Labels sent through MCP are `agent`, which never replaces `human` | proposed |
-| D9 | The Arena counts a row without an answer as wrong | proposed |
-| D10 | A retrieval failure fails the call (v1 answered without the references). No numpy; 20,000 chunks per project | proposed |
-| D11 | Images: no Hugging Face token in column specs; v1's estimate and compare screens become a sample run and an Arena | proposed |
-| D12 | MCP makes no network requests and has no tool for hosts, trust, hours or deletion | proposed |
+| D5 | Licence: Apache-2.0 | accepted 2026-12-23: the operator holds the rights |
+| D6 | "Uncertain" is what the model says (an `unsure` answer, or `"sure": false`) or what another model disputes. No self-scoring from probabilities. One quality mode per column | accepted 2026-12-23 |
+| D7 | When a later call is given up, the answer already held is kept and flagged; a consensus tie takes the first answer | accepted 2026-12-23 |
+| D8 | Gold labels carry their source. Labels sent through MCP are `agent`, which never replaces `human` | accepted 2026-12-23 |
+| D9 | The Arena counts a row without an answer as wrong | accepted 2026-12-23 |
+| D10 | A retrieval failure fails the call (v1 answered without the references). No numpy; 20,000 chunks per project | accepted 2026-12-23 |
+| D11 | Images: no Hugging Face token in column specs; v1's estimate and compare screens become a sample run and an Arena | accepted 2026-12-23 |
+| D12 | MCP makes no network requests and has no tool for hosts, trust, hours or deletion | accepted 2026-12-23 |
 
 ---
 
@@ -884,11 +884,18 @@ CLI write `human`; labels arriving through MCP are `agent` whatever the plan say
 (row data, no model answer shown); the reviews of a run (`accept` → the value, `edit` → the edit, `reject` →
 left out); a data column, refused if the column's context would show it to the model; PlanSpec (§25).
 
-**Arena.** A column, a list of contenders `{label, models, column_version_id?}`, and rows. Rows default to
+**Arena.** A column, a list of contenders `{label, models, column_version_id?, image_model?}`, and rows. Rows default to
 the gold rows of the newest dataset that has gold for the column. Each contender is an ordinary run with
 `arena_id`, with cells only for those rows: the column and the columns it depends on. Gold is copied into
 `arenas.gold` when the arena is created. Arena runs are left out of run lists and `/api/status`. An arena over
 rows without gold is a **comparison**: answers side by side, no scores.
+
+**Image columns** (§16 D11, v1's compare screen) are always a comparison: gold is not used, and the request
+says which rows of the current data. A contender names `image_model`; its run makes one picture per row of
+the column with that model, without the column's `check` (the model's first picture is the one compared) and
+with every other setting of it, frozen in the run's snapshot only, so the column is not changed. `models` are
+then for the chat columns it depends on, and may be empty. No row is marked as differing. The report gives
+each contender's `image_model`, and no tokens.
 
 **Report**, per contender, computed separately for human and agent gold (agreement with an agent is not
 accuracy, and the report says so):
@@ -1123,23 +1130,29 @@ PLANSPEC.md, the schema and `capabilities()`, exactly as here.
 M3  GET|POST /api/projects/{id}/gold          ?column_id ; POST {column_id, labels | from_run | from_column, dataset_id?}
     GET      /api/projects/{id}/gold/queue    ?column_id&limit → rows without a label
     GET|POST /api/projects/{id}/arenas        POST {column_id, contenders[], rows?}
+             contender: {label?, models[], column_version_id?, image_model?}; image columns: §21
     GET      /api/arenas/{id}                 the report
     GET      /api/arenas/{id}/rows?offset&limit
     POST     /api/projects/{id}/runs/preview  {models[], sample_rows?, priority?} → what a run would do; writes nothing
 M4  GET      /api/images?project_id&filter&offset&limit     GET /api/images/{id}/file
-    GET      /api/images/options              LoRAs and schedulers
+             also ?run_id and ?cell_id → {total, offset, counts, items[] of image cells with their images[]}
+    GET      /api/images/options              models, LoRAs and schedulers of the image servers
     POST     /api/images/zip                  {project_id? | cell_ids?}
-    POST     /api/cells/rerun                 {cell_ids, same_seed?}
+    POST     /api/cells/rerun                 {cell_ids, same_seed?} → {rerun[], refused[{cell_id, detail}]}
+    POST     /api/cells/{id}/rerun            also {same_seed?}
     GET|POST /api/projects/{id}/references    DELETE /api/references/{id}
     GET      /api/runs/{id}/counts?column_id
     GET      /api/projects/{id}/graph         PUT /api/columns/{id}/position
     POST     /api/projects/{id}/config        a v1 config CSV
     GET      /api/planspec/schema
+    GET      /api/machines/usage                        cells and tokens per machine
     GET      /api/hosts/{id}/models           POST /api/hosts/{id}/models/pull {name, kind?: model|lora, token?}
     GET      /api/hosts/{id}/models/pull/{job}
     DELETE   /api/hosts/{id}/models?name=
+    GET      /api/hosts/{id}/activity             an sd host: what it is doing, its log, its machine's load
     PATCH    /api/machines/{id}               also {hours?}
-    POST     /api/projects/{id}/runs          also {seeds_from?, start_after?}
+    POST     /api/projects/{id}/runs          also {seeds_from?, start_after?}; preview takes start_after too
+    GET      /api/schedule                    the server's time; each machine's hours and why they close it now
 ```
 
 The gold POST's ``dataset_id?`` pins the labels to the data they are of; ``from_run`` takes none — a run's labels are of the run's own data.
@@ -1152,7 +1165,7 @@ odt gold show PROJECT --column NAME
 odt arena PROJECT --column NAME --model A --model B … [--rows N] [--wait] ; odt arena report ID
 odt ref add PROJECT FILE --embedding-model TAG ; odt ref list|remove
 odt images zip RUN --out images.zip
-odt machine hours HOST/MACHINE 22:00-07:00|always ; odt run … --at TIME
+odt machine hours HOST/MACHINE [22:00-07:00 …|always] ; odt run … --at TIME
 ```
 
 Rows a person or an agent writes or reads by hand count from 1: a plan's gold, `results`, the labels file

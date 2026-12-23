@@ -12,16 +12,25 @@ an unhealthy machine.
 
 from __future__ import annotations
 
+import math
 import time
+from collections.abc import Sequence
 from typing import Any
 
 import httpx
 
 from odt.config import is_cloud_model
-from odt.contracts import CompletionRequest, CompletionResult, MachineInfo, ProviderError
+from odt.contracts import (
+    CompletionRequest,
+    CompletionResult,
+    MachineInfo,
+    Outcome,
+    ProviderError,
+)
 from odt.providers._http import (
     CONNECT_TIMEOUT_S,
     PROBE_TIMEOUT_S,
+    attach_images,
     check_response,
     client_timeout,
     completion_body,
@@ -108,7 +117,7 @@ class OllamaProvider:
     async def complete(self, request: CompletionRequest) -> CompletionResult:
         """One completion against /v1/chat/completions (§8 wire format)."""
         refuse_cloud(request.model)
-        body = completion_body(request)
+        body = attach_images(completion_body(request), request.images, lambda uri: uri)
         async with httpx.AsyncClient(
             timeout=client_timeout(request.timeout_s, self._connect_timeout_s),
             transport=self._transport,
@@ -122,6 +131,46 @@ class OllamaProvider:
         answered = data.get("model")
         model = answered if isinstance(answered, str) and answered else request.model
         return parse_reply(data, served_by=self._host_name, model=model, elapsed_ms=elapsed_ms)
+
+    async def embed(
+        self, model: str, texts: Sequence[str], *, timeout_s: float
+    ) -> list[list[float]]:
+        """One vector for each text, from ``POST /api/embed`` (§23)."""
+        refuse_cloud(model)
+        async with httpx.AsyncClient(
+            timeout=client_timeout(timeout_s, self._connect_timeout_s),
+            transport=self._transport,
+            trust_env=False,
+            verify=ssl_context(),
+        ) as client:
+            response = await send(
+                client,
+                "POST",
+                f"{self._base_url}/api/embed",
+                json_body={"model": model, "input": list(texts)},
+            )
+        vectors = check_response(response).get("embeddings")
+        if (
+            not isinstance(vectors, list)
+            or len(vectors) != len(texts)
+            or not all(_is_vector(vector) for vector in vectors)
+            or len({len(vector) for vector in vectors}) != 1
+        ):
+            raise ProviderError(Outcome.INVALID, "the reply holds no vector for every text")
+        return vectors
+
+
+def _is_vector(value: Any) -> bool:
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(
+            isinstance(number, (int, float))
+            and not isinstance(number, bool)
+            and math.isfinite(number)
+            for number in value
+        )
+    )
 
 
 def _is_remote(doc: dict[str, Any]) -> bool:

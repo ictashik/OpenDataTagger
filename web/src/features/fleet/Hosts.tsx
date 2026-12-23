@@ -11,6 +11,7 @@ import { patchHost, probeHost, useFleetMutation, type Host, type Kind } from "./
 const URL_HINT: Record<Kind, string> = {
   ollama: "For Ollama on this computer: http://127.0.0.1:11434",
   router: "The address of the fleet router.",
+  sd: "For the image server on this computer: http://127.0.0.1:7860",
 };
 
 /** Adds the host, then probes it to find its machines. */
@@ -45,7 +46,7 @@ export function AddHost() {
       className="grid gap-2 rounded-lg border border-line bg-panel p-3"
     >
       <h2 className="font-sans font-semibold">Add a host</h2>
-      <div className="grid items-start gap-2 sm:grid-cols-[1fr_8rem_2fr_6rem]">
+      <div className="grid items-start gap-2 sm:grid-cols-[1fr_10rem_2fr_6rem]">
         <Field label="Host name">
           {(control) => (
             <Input {...control} value={name} onChange={(e) => setName(e.target.value)} />
@@ -56,6 +57,7 @@ export function AddHost() {
             <Select {...control} value={kind} onChange={(e) => setKind(e.target.value as Kind)}>
               <option value="ollama">Ollama</option>
               <option value="router">router</option>
+              <option value="sd">image server</option>
             </Select>
           )}
         </Field>

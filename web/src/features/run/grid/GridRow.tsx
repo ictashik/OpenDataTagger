@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { TONE_TEXT } from "@/components/tone";
+import { Picture } from "@/features/images/Picture";
 import { cn } from "@/lib/cn";
 import { describeCell } from "./cellDisplay";
 import type { CellView, RowCells } from "./cellStore";
@@ -19,12 +20,16 @@ const TINT = {
   muted: "",
 } as const;
 
-function OutputCell({ cell }: { cell: CellView | undefined }) {
+function OutputCell({ cell, image }: { cell: CellView | undefined; image?: boolean }) {
   if (!cell) return <span className="text-muted">…</span>;
-  const { text, note, tone } = describeCell(cell);
+  const { text, note, tone, picture } = describeCell(cell, image);
   return (
     <>
-      <span className={cn("truncate", tone && TONE_TEXT[tone])}>{text}</span>
+      {picture ? (
+        <Picture src={picture} alt={text} className="h-12 w-20 shrink-0 object-contain" />
+      ) : (
+        <span className={cn("truncate", tone && TONE_TEXT[tone])}>{text}</span>
+      )}
       {/* A space for screen readers; flex drops it on screen. */}{" "}
       {note && <small className="shrink-0 truncate text-[10px] text-muted">{note}</small>}
     </>
@@ -47,6 +52,7 @@ export const GridRow = memo(function GridRow({
   inputs,
   selectedColumn,
   onSelect,
+  height = ROW_HEIGHT,
 }: {
   /** Where the row is in the shown list, from 0. */
   position: number;
@@ -60,18 +66,21 @@ export const GridRow = memo(function GridRow({
   inputs: Record<string, string> | undefined;
   selectedColumn: string | null;
   onSelect: (rowIdx: number, columnId: string) => void;
+  height?: number;
 }) {
+  // Text sits in the middle of the row, less the border under it.
+  const line = `${height - 1}px`;
   return (
     <div
       role="row"
       aria-rowindex={position + 2}
       className="absolute left-0 flex border-b border-line"
-      style={{ top, height: ROW_HEIGHT }}
+      style={{ top, height }}
     >
       <div
         role="rowheader"
-        className="sticky left-0 z-10 shrink-0 border-r border-line bg-bg px-2 text-right leading-[27px] text-muted"
-        style={{ width: ROWNUM_WIDTH }}
+        className="sticky left-0 z-10 shrink-0 border-r border-line bg-bg px-2 text-right text-muted"
+        style={{ width: ROWNUM_WIDTH, lineHeight: line }}
       >
         {rowIdx + 1}
       </div>
@@ -85,8 +94,8 @@ export const GridRow = memo(function GridRow({
               role="gridcell"
               aria-colindex={column.index + 2}
               title={value}
-              className="shrink-0 truncate border-r border-line px-2 leading-[27px]"
-              style={{ width: column.width }}
+              className="shrink-0 truncate border-r border-line px-2"
+              style={{ width: column.width, lineHeight: line }}
             >
               {value ?? <span className="text-muted">…</span>}
             </div>
@@ -104,7 +113,7 @@ export const GridRow = memo(function GridRow({
             tabIndex={-1}
             aria-colindex={column.index + 2}
             aria-selected={selected}
-            title={cell?.effective_value ?? undefined}
+            title={column.image ? undefined : (cell?.effective_value ?? undefined)}
             onClick={() => onSelect(rowIdx, column.id)}
             className={cn(
               "flex shrink-0 cursor-pointer items-center justify-between gap-2 border-r border-line px-2",
@@ -113,7 +122,7 @@ export const GridRow = memo(function GridRow({
             )}
             style={{ width: column.width }}
           >
-            <OutputCell cell={cell} />
+            <OutputCell cell={cell} image={column.image} />
           </div>
         );
       })}
