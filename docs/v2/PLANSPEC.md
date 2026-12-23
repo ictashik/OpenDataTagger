@@ -154,7 +154,7 @@ A plan is applied, not just run, so submitting twice is safe (agents retry).
 | Part | What happens |
 |---|---|
 | `name` | the project of that name, created if missing |
-| columns | a changed spec becomes a new column version; a missing one is archived; nothing is deleted |
+| columns | a changed spec becomes a new column version; a missing one is archived, and `validate` and `submit` name it; nothing is deleted |
 | data | same content → same dataset; otherwise a new dataset. Earlier runs keep theirs |
 | `quality.gold` | its labels are set on that dataset. A changed `quality` mode is a new column version; changed labels are not |
 | `run` | if an identical run (specs, dataset, models, sample) exists and is not stopped, it is returned with `existing: true`; `force_new_run` starts another. A `sample` of every row is the full run, and an unfinished run none of whose machines is still allowed is not reused |

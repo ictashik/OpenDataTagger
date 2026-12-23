@@ -125,7 +125,10 @@ def build_server(cwd: Path | None = None) -> MCPServer:
     def validate(plan: PlanArgument = None, path: PathArgument = None) -> dict[str, Any]:
         """Check a plan without calling any model. Returns its problems, or the
         compiled columns, the exact messages for the first row, the number of
-        model calls and which machines would take the work."""
+        model calls and which machines would take the work.
+        `preview.will_archive` names the project's columns that `submit` would
+        archive because the plan does not list them; if you did not mean to
+        remove them, ask the person first."""
         found, base = jobs.mcp_plan(place, plan, path)
         return jobs.validate(found, base, place.roots)
 
@@ -135,7 +138,8 @@ def build_server(cwd: Path | None = None) -> MCPServer:
     ) -> dict[str, Any]:
         """Create or update the plan's project and start its run. Submitting the
         same plan again returns the same run unless force_new_run is true. Gold
-        labels in the plan are recorded as an agent's."""
+        labels in the plan are recorded as an agent's. A column of the project
+        that the plan does not list is archived; `archived` names them."""
         found, base = jobs.mcp_plan(place, plan, path)
         return jobs.submit(
             found, base, place.roots, force_new_run=force_new_run, gold_source="agent"
