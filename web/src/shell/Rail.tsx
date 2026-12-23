@@ -24,7 +24,8 @@ function RailLink({ to, label, end, alsoUnder, count }: Item) {
         className={({ isActive }) =>
           cn(
             "flex items-center justify-between gap-2 rounded-[5px] px-2 py-1 text-muted hover:text-ink",
-            (isActive || under) && "bg-panel text-ink shadow-[inset_2px_0_var(--accent)]",
+            // A filled container with a full border: a one-sided bar reads as a glitch on a rounded item (#86).
+            (isActive || under) && "bg-panel text-ink shadow-[inset_0_0_0_1px_var(--accent)]",
           )
         }
       >
