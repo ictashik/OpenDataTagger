@@ -51,6 +51,7 @@ from odt.contracts import (
     ProviderError,
     ReadyCell,
     Target,
+    Think,
 )
 from odt.db import repo_attempts as attempts
 from odt.db import repo_cells as cells
@@ -1402,6 +1403,11 @@ def _record(
             outcome = Outcome.SERVER_ERROR
             error = "answered by a machine that is not recorded for this host"
 
+        # §27: only a call that asked for thinking keeps it. A model told not to
+        # think may send reasoning all the same.
+        asked = launch.request.think is not Think.OFF
+        thought = result if result is not None and asked and result.thinking else None
+
         def attempt(outcome: Outcome, error: str | None) -> None:
             attempts.record_attempt(
                 conn,
@@ -1416,6 +1422,8 @@ def _record(
                 error=error,
                 prompt_tokens=result.prompt_tokens if result else None,
                 completion_tokens=result.completion_tokens if result else None,
+                thinking=thought.thinking if thought else None,
+                thinking_chars=thought.thinking_chars if thought else None,
             )
 
         if reply.disallowed is not None:  # I4 (§9): discard, pause, say so
