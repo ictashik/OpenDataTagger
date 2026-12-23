@@ -55,6 +55,8 @@ class TracedServer(FakeServer):
         return backend.name, backend.model
 
     def _reply_content(self, request: Any) -> str:
+        if "messages" not in request:  # its sender died before the whole body arrived
+            return ""
         answer = answer_for(self._answering, request["messages"][1]["content"])
         reply = {"answer": answer}
         schema = request["response_format"]["json_schema"]["schema"]
