@@ -24,6 +24,7 @@ from odt.db import (
     write,
 )
 from odt.ingest.images import remove_project
+from odt.ingest.reference import remove_project_files
 
 router = APIRouter(tags=["projects"])
 
@@ -97,6 +98,7 @@ def delete_project(project_id: str, state: State) -> None:
         repo_projects.delete(conn, project_id)
     # After the commit: a delete that fails must not have cost the files.
     remove_project(state.settings.data_dir, project_id)
+    remove_project_files(state.settings.data_dir, project_id)
 
 
 # --- data ------------------------------------------------------------------------

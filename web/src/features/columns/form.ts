@@ -106,8 +106,15 @@ function number(value: string): number | null | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-/** `spec` is set only when nothing is wrong. The server checks again. */
-export function toSpec(draft: Draft): { spec?: Omit<ColumnIn, "position" | "extra">; errors: Errors } {
+/**
+ * `spec` is set only when nothing is wrong. The server checks again.
+ * `optionsLookedUp`: the column takes its options from reference files (§23),
+ * so it lists none.
+ */
+export function toSpec(
+  draft: Draft,
+  optionsLookedUp = false,
+): { spec?: Omit<ColumnIn, "position" | "extra">; errors: Errors } {
   const errors: Errors = {};
   const name = draft.name.trim();
   if (!name) errors.name = "Give the column a name.";
@@ -118,7 +125,7 @@ export function toSpec(draft: Draft): { spec?: Omit<ColumnIn, "position" | "extr
     .map((option) => option.trim())
     .filter(Boolean);
   if (draft.type === "category") {
-    if (options.length === 0) errors.options = "List at least one option.";
+    if (options.length === 0 && !optionsLookedUp) errors.options = "List at least one option.";
     else if (new Set(options).size !== options.length) errors.options = "Two options are the same.";
   }
 
