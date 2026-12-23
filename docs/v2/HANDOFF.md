@@ -1,87 +1,63 @@
-# Handoff, 23 December 2026
+# Handoff, 23 December 2026 (second)
 
-The build was stopped on the owner's request. Nothing is running. 35 of the 49 tasks on [PLAN.md](PLAN.md)
-are built.
+The build was stopped on the owner's request while T49, T50 and T51 were in progress. Nothing is running.
 
 ## Where everything is
 
 | | |
 |---|---|
-| v1 fixes (M0) | merged into `main` (#51) |
-| v2, everything finished | branch `integration/v2`, one roll-up PR into `v2` |
-| Unfinished M4 groundwork (T40) | branch `task/T40`, draft PR. **Do not merge** |
+| All of M4 except T49 (T40–T48), the landing page, the licence | branch `integration/m4`, not yet merged into `v2` |
+| T49, PlanSpec and MCP M4 keys | branch `task/T49`, draft PR #85, part done |
+| T50, docs, demo, upgrade notes | branch `task/T50`, draft PR #76; only the landing page and licence are done |
+| T51, security review | branch `task/T51`, claim only, no PR |
+| T52, install rehearsal | not claimed |
 
-`integration/v2` stacks one branch and PR per task, because nothing was merged into `v2` while building.
+`integration/m4` stacks one branch and PR per task (#71, #75–#84).
 
-## Merging
+## What was verified
 
-1. Merge the roll-up PR with a **merge commit, not squash**. The stacked PRs then close as merged.
-2. Bring `main` into `v2` afterwards. One conflict is expected, in `.gitignore`: both sides added the same
-   three data-file lines; keep one copy.
+On `integration/m4` at `9062736`: `make check` (1,601 Python tests, the end-to-end test, 281 web tests) and
+`make web-e2e` (16 browser tests) passed. Later commits change only this file.
 
-## Running it
+On `task/T49` at `bfba6d4`: lint and types clean, the PlanSpec and MCP tests pass (246). The full
+`make check` has not been run.
 
-```bash
-make setup && make check            # Python, web, the resilience test
-cd web && npx playwright install chromium && cd ..
-make web-e2e                        # the whole job in a browser, computer and phone
-uv run odt host add local http://127.0.0.1:11434 --kind ollama
-uv run odt serve                    # web app and engine, http://127.0.0.1:8600
-```
+## What is left, in order
 
-The sign-in token is printed at start and kept in the data directory. For opencode, see [MCP.md](MCP.md).
-
-## What is built
-
-| Milestone | State |
-|---|---|
-| M0 v1 fixes | done, merged |
-| M1 engine and CLI | done (T10–T19, T29) |
-| M2 web and phone | done (T20–T28) |
-| PlanSpec and local MCP server | done (T31, T30) |
-| M3 trust | gold set, Arena, cascade, consensus, verify and PlanSpec keys done (T32–T35, T37). **T36 not started** |
-| M4 parity | **T40 part built; T41–T49 not started** |
-| M5 release | **T50–T52 not started** |
-
-On the finished code: 1,143 Python tests, the resilience test and 155 web tests passed, and CI on the roll-up
-PR passed all three jobs, the browser journeys included.
+1. **T49:** add `run.schedule` (PR #83 lists what it needs), run `make check`, write up the differences from
+   the design, review, mark ready, stack on `integration/m4`.
+2. **T50:** `CONTRIBUTING.md`, `demo/`, `docs/v2/UPGRADE.md` (say to back up a v2 data folder first:
+   migration 0005 rebuilds `hosts`), walk the M4 parity table, add M4 to `readme.md`, and reword
+   `docs/v2/README.md`, which still calls v2 unreleased.
+3. **T51:** as [M5.md](plan/M5.md).
+4. **T52:** after T50.
+5. Update [PLAN.md](PLAN.md): the statuses, and DESIGN §16 D6–D12 are accepted, not waiting.
+6. Roll-up PR from `integration/m4` into `v2`, merged with a **merge commit, not squash**, once checks and CI
+   pass. The owner has agreed to this.
+7. Merge `v2` into `main` once M5 passes (also agreed). CI must run on pull requests to `main`.
+8. Set the version (0.1.0 today; 2.0.0 proposed, not yet confirmed) and publish a GitHub release with the
+   installable package.
 
 ## How far to trust it
 
-- It has **not** run on a real fleet or a real router. Everything was tested against fake servers, plus one
-  five-row job through the MCP server on a local Ollama with a 1B model.
-- Most PRs were checked only by the agent that wrote them. The database, parsing, provider and scheduler work
-  had a second review; those reviewers' own fixes were not reviewed again. No person has reviewed any of it.
-- Docker was built only in CI. `pipx` was not tried. The phone pairing QR code was not scanned by a phone.
-
-## Picking up
-
-**T36, quality settings on screen.** Branch `task/T36` holds only the claim commit; reuse it. It was also
-going to close two gaps: a run-preview route over `engine.preview_run` for the start dialog (the web app has
-its own copy of the machine rule in `features/projects/machines.ts`), and a `dataset_id` on `POST …/gold`, so
-that replacing data while labelling cannot put a label on the wrong rows.
-
-**T40, parity groundwork.** Holds migrations `0005`–`0007`, `domain/extra.py`, `domain/schedule.py` and edits
-across the engine, providers and database. 8 of 1,086 tests failed when it was saved, among them the
-exact-list tests for migrations and contract fields that the task is expected to extend. It conflicts with
-`integration/v2` in `engine/runs.py`, `providers/ollama.py` and `providers/router.py`.
-
-Then T41, T43, T45, T46, T42, T47, the optional T44, T48, T49, and M5.
-
-Follow [RULES.md](RULES.md). Merge with `git -c core.hooksPath=/dev/null merge`.
+- One small trial of an earlier build (text columns, 12 synthetic rows) ran on real Ollama servers without
+  failures. Image generation, reference lookups, the Models page and the router have only run against fake
+  servers.
+- Most PRs were checked only by the agent that wrote them, then by the combined test runs. No person has
+  reviewed any of it.
 
 ## Known gaps
 
-- A host that fails instantly can still cost a cell two of its three tries. It is now rested; a guarantee needs
-  a change to DESIGN §10 rule 5 (proposal in #43).
-- A run started when no machine was trusted follows the project's live machine list.
-- Run grid: the arrow keys do nothing until the grid has been clicked. A removed column cannot be restored
-  later. Arena runs use up run numbers. `odt gold` cannot remove a label.
-- `odt bench` has only run against fake servers.
+- Approving a picture cannot undo an earlier choice without a contract change, and a small race is left
+  between the gallery's re-read and its accept.
+- Reference indexing follows the project's machines, not a run's narrowing (DESIGN §23).
+- A machine reached through a tunnel looks like this computer: `this_computer` in a plan includes it, and the
+  Models page shows this computer's hardware and "fits" column for it.
+- The picture check and image inputs have no screen or command; they are set through a plan (T49), a config
+  upload or the API.
+- The earlier gaps still hold: a host that fails instantly can cost a cell two of its three tries; arrow keys
+  in the run grid need a click first; `odt bench` has only run against fake servers.
 
-## Decisions for the owner
+## Rules
 
-- **Cloud models are refused** (`-cloud`, `:cloud` tags) unless `ODT_ALLOW_CLOUD_MODELS=1`, because a local
-  Ollama would otherwise send rows off the machine.
-- DESIGN §16, D6–D12, and the "decided without the design" note in each PR.
-- When v2 replaces v1 on `main`. (The licence is decided since: Apache-2.0, D5.)
+Follow [RULES.md](RULES.md). Merge with `git -c core.hooksPath=/dev/null merge`. Never `git pull`.
