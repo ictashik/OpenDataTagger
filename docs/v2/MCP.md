@@ -1,0 +1,74 @@
+# `odt mcp`: tagging jobs from your coding agent
+
+A coding agent such as opencode writes a job file ([PlanSpec](PLANSPEC.md)), `odt mcp` takes it over stdio,
+and the engine on your computer runs it. The server opens no socket, makes no request and starts no process
+(DESIGN §18).
+
+**Privacy.** Whatever a tool returns goes to the model opencode itself is using. For nothing to leave your
+machines, run opencode with a local model.
+
+## Setup
+
+1. Install ODT.
+2. In a terminal, yourself: `odt host add NAME URL --kind ollama`, for Ollama on this computer
+   `odt host add local http://127.0.0.1:11434 --kind ollama`. A machine that is not on this computer also needs
+   `odt machine trust HOST/MACHINE`.
+3. Start the engine and leave it running: `odt serve` or `odt engine`.
+4. Add this to `opencode.json` in the folder you work in, or to `~/.config/opencode/opencode.json` for every
+   folder:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "odt": {
+        "type": "local",
+        "command": ["odt", "mcp"]
+      }
+    }
+  }
+}
+```
+
+   - `odt` not on PATH, running from a checkout:
+     `"command": ["uv", "run", "--project", "<path to the checkout>", "odt", "mcp"]`. `--project` keeps the
+     working folder, which decides which files may be read.
+   - A data directory or data folders elsewhere:
+     `"environment": {"ODT_DATA_DIR": "<folder>", "ODT_PLAN_ROOTS": "<folder>"}`. Use the same
+     `ODT_DATA_DIR` for the engine.
+5. `opencode mcp list` shows `odt` connected. Its tools are named `odt_<tool>`. opencode reaches MCP tools
+   through its code mode by default; `"codemode": false` beside `"command"` lists them directly, which may
+   suit a small local model.
+
+Then ask, for example: "Use odt to tag the sentiment of every row of `reviews.csv`. Sample five rows first."
+
+## Tools
+
+| Tool | Does |
+|---|---|
+| `capabilities` | the plan's JSON schema, an example, which plan suits which job, how to write a good one |
+| `models` | hosts and machines, their model tags and state |
+| `validate` | every problem of a plan with where it is and how to fix it, or what the plan would do |
+| `submit` | creates or updates the plan's project and starts its run; safe to repeat |
+| `projects`, `runs` | lists |
+| `status` | counts, why a run waits, and whether an engine is running |
+| `summary` | how often each value occurs per column, and failed, blocked, unsure and pending cells |
+| `results` | one page of rows; input values only with `include_inputs` |
+| `pause`, `resume`, `stop`, `retry_failed` | run control; `retry_failed` is refused when a person reviewed a failed cell |
+| `export` | CSV, XLSX or JSONL to a new file |
+
+Adding hosts, trusting or draining a machine, widening where a project's data may go and deleting are not
+tools: a person does them.
+
+## Files
+
+- Plans and data are read only under the folder the server was started in, or a folder listed in
+  `ODT_PLAN_ROOTS` (several separated by `:`), links followed, and never inside ODT's data directory.
+- Started in your home folder or above it, only `ODT_PLAN_ROOTS` counts and paths must be absolute.
+- `export` writes under the same folders, only a name ending in its format, and never over an existing file.
+
+## Without an agent
+
+`odt plan validate FILE` and `odt plan submit FILE` (with `--json` for scripts) do what `validate` and
+`submit` do, with the plan file's folder as the starting point.

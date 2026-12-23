@@ -150,6 +150,14 @@ def _read_config(path: Path, max_bytes: int, warnings: list[str]) -> list[Column
     return list(specs.values())
 
 
+def read_config(
+    path: str | os.PathLike[str], *, max_bytes: int = MAX_BYTES
+) -> tuple[list[ColumnSpec], list[str]]:
+    """The output columns of a v1 config CSV, and what to warn about."""
+    warnings: list[str] = []
+    return _read_config(Path(path), max_bytes, warnings), warnings
+
+
 def _import_one(
     conn: sqlite3.Connection, folder: Path, record: dict[str, str], max_bytes: int
 ) -> V1Project:

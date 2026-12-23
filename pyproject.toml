@@ -12,6 +12,7 @@ dependencies = [
     "referencing>=0.28.4",   # keeps jsonschema from fetching $ref URLs (T12)
     "python-multipart>=0.0.9", # file uploads for the API (T22)
     "openpyxl>=3.1",         # XLSX export (T16)
+    "mcp>=2.4,<3",           # MCP server over stdio for a local coding agent (T30)
 ]
 
 [dependency-groups]

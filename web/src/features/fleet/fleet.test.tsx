@@ -1,0 +1,95 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { fakeApi, host, machine } from "@/features/projects/fakeApi";
+import { renderApp } from "@/test/renderApp";
+import { commonVersion, type Machine } from "./data";
+
+describe("fleet", () => {
+  it("trusts a machine only after saying what that means", async () => {
+    const user = userEvent.setup();
+    const calls = fakeApi({
+      "GET /api/hosts": [host("a", [machine("a", { trusted: false })])],
+      "PATCH /api/machines/m-a": machine("a"),
+    });
+    renderApp("/fleet");
+    expect(await screen.findByText(/No machine is trusted/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Trust a/a" }));
+    const dialog = screen.getByRole("dialog", { name: "Trust a/a?" });
+    expect(dialog).toHaveTextContent("It will be sent the rows of your data");
+    expect(calls.some((c) => c.method === "PATCH")).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "Trust it" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ trusted: true }),
+    );
+  });
+
+  it("drains without asking, and highlights the version that differs", async () => {
+    const user = userEvent.setup();
+    const calls = fakeApi({
+      "GET /api/hosts": [
+        host("a", [machine("a")]),
+        host("b", [machine("b")]),
+        host("c", [machine("c", { version: "0.9", healthy: false })]),
+      ],
+      "PATCH /api/machines/m-a": machine("a"),
+    });
+    renderApp("/fleet");
+    expect(await screen.findByText("! 0.9 (differs)")).toBeInTheDocument();
+    expect(screen.getByText("✕ down")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Drain a/a" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ drained: true }),
+    );
+  });
+
+  it("adds a host, probes it and says when it does not answer", async () => {
+    const user = userEvent.setup();
+    const added = host("new", []);
+    const calls = fakeApi({
+      "GET /api/hosts": [],
+      "POST /api/hosts": added,
+      "POST /api/hosts/h-new/probe": { ok: false, error: "connection refused", host: added },
+    });
+    renderApp("/fleet");
+    await screen.findByText("No hosts yet");
+    await user.type(screen.getByRole("textbox", { name: "Host name" }), "new");
+    await user.type(screen.getByRole("textbox", { name: "Address" }), "http://127.0.0.1:1");
+    await user.click(screen.getByRole("button", { name: "Add and probe" }));
+    expect(await screen.findByText(/did not answer: connection refused/)).toBeInTheDocument();
+    expect(calls.find((c) => c.path === "/api/hosts" && c.method === "POST")?.body).toEqual({
+      name: "new",
+      kind: "ollama",
+      base_url: "http://127.0.0.1:1",
+      max_concurrency: 1,
+    });
+  });
+
+  it("finds the common version", () => {
+    const run = (...versions: (string | null)[]) =>
+      commonVersion(versions.map((version) => ({ version })) as Machine[]);
+    expect(run("1.0", "1.0", null)).toBeNull();
+    expect(run("0.9", "1.0", "0.9")).toBe("0.9");
+    expect(run("0.9", "0.10")).toBe("0.10");
+  });
+});
+
+describe("machine lanes", () => {
+  it("shows each machine's slots, rate and state under the run", async () => {
+    fakeApi({
+      "GET /api/runs/r1": {
+        status: "running",
+        machines: [
+          { id: "1", name: "alpha", state: "working", in_flight: 1, slots: 2, rate_per_min: 14 },
+          { id: "2", name: "beta", state: "not_allowed", in_flight: 0, slots: 1, rate_per_min: 0 },
+        ],
+      },
+    });
+    renderApp("/runs/r1");
+    const lanes = await screen.findByRole("list", { name: "Machine lanes" });
+    const [alpha, beta] = within(lanes).getAllByRole("listitem");
+    expect(alpha).toHaveTextContent("alpha14 /minworking");
+    expect(within(alpha).getByRole("img", { name: "1 of 2 slots busy" })).toBeInTheDocument();
+    expect(beta).toHaveTextContent("not allowed");
+  });
+});
