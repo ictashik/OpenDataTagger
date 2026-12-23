@@ -8,6 +8,7 @@ import { useShellSlots } from "@/components/shell-slots";
 import { InlineError } from "@/components/states";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
+import { featureRail } from "@/shell/features";
 import { setTheme } from "@/theme/theme";
 import { registeredCommands, type Command } from "./registry";
 
@@ -47,6 +48,12 @@ export function PaletteDialog({
           ),
         )
       : []),
+    ...featureRail.flatMap((entry) => {
+      if ("to" in entry) return [go(`rail-${entry.label}`, "Go to", entry.label, entry.to)];
+      if (!projectId) return [];
+      const to = `/projects/${projectId}/${entry.project}`;
+      return [go(`screen-${entry.project}`, "This project", `Go to ${entry.label}`, to)];
+    }),
     go("projects", "Go to", "Projects", "/projects"),
     go("fleet", "Go to", "Fleet", "/fleet"),
     go("models", "Go to", "Models", "/models"),

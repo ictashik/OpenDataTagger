@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from odt.config import cloud_refusal, permitted_models
 from odt.contracts import (
     AnswerType,
     ColumnSpec,
@@ -47,12 +48,9 @@ from odt.domain import (
 )
 from odt.domain.extra import ExtraError, ImageSettings, image_of, is_image
 from odt.domain.quality import (
-    SAME,
-    Cascade,
-    Consensus,
     Quality,
     QualityError,
-    Verify,
+    calls_of,
     first_call_additions,
     quality_of,
 )
@@ -77,6 +75,7 @@ HOST_KINDS = {CHAT: ("ollama", "router"), IMAGE: ("sd",)}
 def kind_of(spec: ColumnSpec) -> str:
     """The kind of a column's first call."""
     return IMAGE if is_image(spec) else CHAT
+
 
 _FINISHED = ("finished", "finished_with_errors")
 
@@ -176,10 +175,20 @@ def assess_machine(
             reason = "down"
         elif (closed := machine_closed(machine.hours, datetime.now().astimezone())) is not None:
             reason = closed
-        elif not set(models) & set(machine.models):
+        elif models and not _sendable(host, models):
+            reason = cloud_refusal(models[0])
+        elif not set(_sendable(host, models)) & set(machine.models):
             has = ", ".join(machine.models) or "no model"
             reason = f"does not have {', '.join(models)} (has {has})"
     return MachineChoice(machine.id, host.name, machine.name, allowed, reason)
+
+
+def _sendable(host: fleet.Host, models: Sequence[str]) -> tuple[str, ...]:
+    """``models`` without those no row may be sent to (I4). Cloud tags are
+    Ollama's (§15); an image server's models are its own downloads."""
+    if host.kind in HOST_KINDS[IMAGE]:
+        return tuple(models)
+    return permitted_models(models)
 
 
 def describe_wait(choices: Sequence[MachineChoice], kind: str = CHAT) -> str:
@@ -331,6 +340,11 @@ def preview_run(
     tags = tuple(dict.fromkeys(tag.strip() for tag in models if tag.strip()))
     if not tags and any(image is None for image in images):
         raise InvalidRequestError("name at least one model")
+    for mode in modes:  # I4: the run's tags, and those its quality settings name
+        for _role, wanted in calls_of(mode, tags):
+            refused = set(wanted) - set(permitted_models(wanted))
+            if refused:
+                raise InvalidRequestError(cloud_refusal(min(refused)))
     #: What each kind of call needs a machine to serve.
     wanted_models: dict[str, tuple[str, ...]] = {}
     if any(image is None for image in images):
@@ -406,22 +420,9 @@ def preview_run(
                 ),
             )
             for spec, mode, image in zip(specs, modes, images, strict=True)
-            for role, wanted in _roles(mode, tags if image is None else (image.model,))
+            for role, wanted in calls_of(mode, tags if image is None else (image.model,))
         ),
     )
-
-
-def _roles(mode: Quality | None, tags: tuple[str, ...]) -> list[tuple[str, tuple[str, ...]]]:
-    """``(role, models)`` of every different call a column may make."""
-    wanted = [("answer", tags)]
-    match mode:
-        case Cascade():
-            wanted.append(("escalation", mode.to))
-        case Consensus():
-            wanted += [("voter", tags if v == SAME else (v,)) for v in mode.voters]
-        case Verify():
-            wanted.append(("verdict", mode.by))
-    return list(dict.fromkeys(wanted))
 
 
 def create_run(

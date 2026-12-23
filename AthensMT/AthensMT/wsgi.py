@@ -14,3 +14,8 @@ from django.core.wsgi import get_wsgi_application
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'AthensMT.settings')
 
 application = get_wsgi_application()
+
+# Imported here because it needs the loaded app registry.
+from tagger_app.startup import ensure_database  # noqa: E402
+
+ensure_database()

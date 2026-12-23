@@ -28,6 +28,8 @@ from odt.testing import FakeServer, LoopbackServer
 Work = Callable[[], Awaitable[None]]
 
 TOOLS = [
+    "arena",
+    "arena_report",
     "capabilities",
     "export",
     "models",
@@ -352,6 +354,14 @@ async def test_reading_changes_nothing(
     await agent.call("validate", plan=plan(name="not made"))
     assert list(conn.iterdump()) == before
 
+    # An arena's report reads too (I5).
+    made = await agent.call(
+        "arena", project="parcels", column="mood", models=["fake-model"], rows=2
+    )
+    before = list(conn.iterdump())
+    await agent.call("arena_report", arena=made["id"])
+    assert list(conn.iterdump()) == before
+
 
 async def test_every_tool_works_without_a_socket(
     agent: Agent, host: str, work: Work, monkeypatch: pytest.MonkeyPatch
@@ -373,6 +383,10 @@ async def test_every_tool_works_without_a_socket(
         await agent.call(name, run=run)
     for name in ("pause", "resume", "stop"):
         await agent.call(name, run=fresh)
+    made = await agent.call(
+        "arena", project="parcels", column="mood", models=["fake-model"], rows=2
+    )
+    await agent.call("arena_report", arena=made["id"])
     await agent.call("retry_failed", run=run)
     await agent.call("export", run=run, path="offline.csv")
 

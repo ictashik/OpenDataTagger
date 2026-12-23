@@ -7,7 +7,7 @@ from typing import Any
 
 from arena_helpers import STRONG, World, data_csv, gold_of
 
-from odt.db import repo_gold
+from odt.db import repo_datasets, repo_gold
 from odt.ingest import gold
 
 
@@ -182,3 +182,61 @@ def test_gold_belongs_to_the_data_it_was_given_for(world: World) -> None:
     # An arena scores the newest data that has gold.
     made = world.arena(project, column, STRONG)
     assert (made["dataset_id"], made["dataset_rows"], made["rows"]) == (old, 3, 3)
+
+
+def test_labels_can_be_pinned_to_an_earlier_dataset(world: World) -> None:
+    project = world.project(rows=3)
+    column = world.column(project)
+    path = f"/api/projects/{project}/gold"
+    first = repo_datasets.list_datasets(world.conn, project)[0].id
+    world.label(project, column, [0, 1])
+    assert world.gold(project, column)["dataset_id"] == first
+
+    # More data arrives, and the project's current data is no longer the first.
+    world.ok("POST", f"/api/projects/{project}/dataset", files={"file": ("more.csv", data_csv(5))})
+    assert world.gold(project, column)["dataset_id"] != first
+
+    pinned = world.ok(
+        "POST",
+        path,
+        json={
+            "column_id": column,
+            "dataset_id": first,
+            "labels": [{"row": 0, "value": "good"}, {"row": 1, "value": None}],
+        },
+    )
+    assert pinned["dataset_id"] == first and pinned["removed"] == 1
+    assert [label.row_idx for label in repo_gold.list_labels(world.conn, column, first)] == [0]
+    current = world.gold(project, column)["dataset_id"]
+    assert repo_gold.list_labels(world.conn, column, current) == []
+
+    response = world.client.post(
+        path, json={"column_id": column, "dataset_id": "nope", "labels": []}
+    )
+    assert response.status_code == 404
+
+
+def test_a_data_column_of_an_earlier_dataset_can_be_the_answer_key(world: World) -> None:
+    project = world.project(rows=3)
+    column = world.column(project)
+    path = f"/api/projects/{project}/gold"
+    first = repo_datasets.list_datasets(world.conn, project)[0].id
+    world.ok("POST", f"/api/projects/{project}/dataset", files={"file": ("more.csv", data_csv(5))})
+
+    answer = world.ok(
+        "POST", path, json={"column_id": column, "dataset_id": first, "from_column": "truth"}
+    )
+    # The first dataset has 3 rows; the current one has 5.
+    assert (answer["dataset_id"], answer["stored"]) == (first, 3)
+    assert [label.value for label in repo_gold.list_labels(world.conn, column, first)] == [
+        "good",
+        "bad",
+        "good",
+    ]
+    current = world.gold(project, column)["dataset_id"]
+    assert repo_gold.list_labels(world.conn, column, current) == []
+
+    said = world.refused(
+        "POST", path, json={"column_id": column, "from_run": "nope", "dataset_id": first}
+    )
+    assert "from_run's labels are of the run's data; give no dataset_id" in said

@@ -187,3 +187,19 @@ async def test_reply_with_an_empty_provenance_header_is_no_provenance(
     # the error names exactly the headers that were empty
     assert ("X-Router-Backend" in message) is empty_backend
     assert ("X-Router-Model" in message) is empty_model
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"model": "big:cloud"}, {"allow_models": ("fake-model", "big:cloud")}],
+)
+async def test_i4_a_router_is_not_asked_for_a_cloud_tag(
+    make_request: Any, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    monkeypatch.delenv("ODT_ALLOW_CLOUD_MODELS", raising=False)
+    server = FakeServer(mode="router")
+
+    with pytest.raises(ProviderError, match="Ollama's cloud"):
+        await _provider(server).complete(make_request(**fields))
+
+    assert server.requests == []

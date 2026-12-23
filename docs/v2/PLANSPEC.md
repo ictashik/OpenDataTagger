@@ -110,6 +110,38 @@ Why: <why>                    (if given)
 - `{Column}` is substituted by DESIGN §7 in `prompt` only as usual. Added text containing `{name}` of a real
   column is a validation error, so nothing is substituted by accident.
 
+### `quality`: a second opinion, and right answers
+
+`columns[].quality` holds at most one of `cascade`, `consensus` and `verify`, and optionally `gold`. The
+`run.models` give the first answer in all three; the other tags name further models (DESIGN §20).
+
+```json
+{ "name": "topic", "type": "category", "prompt": "What is this about?",
+  "options": ["billing", "bug", "other"], "unsure": true,
+  "quality": {
+    "cascade": { "to": ["<a stronger tag>"], "values": ["unsure"], "not_sure": true },
+    "gold": { "source": "agent", "labels": [ {"row": 1, "value": "billing"}, {"row": 2, "value": "bug"} ] }
+  } }
+```
+
+| Mode | What happens | Keys |
+|---|---|---|
+| `cascade` | the `to` models answer again when the first answer is invalid, is one of `values`, or (with `not_sure`) the model says it is not sure | `to`; `values` (`category` and `bool` only); `not_sure` |
+| `consensus` | one more call per voter; the most frequent answer wins, a tie takes the earliest; flagged when fewer than `min_agree` (default: all) agree | `voters` (tags, or `"same"` for the run's model again); `min_agree`. `category`, `bool`, `number`, `labels`, or a `json_schema` list of strings |
+| `verify` | a second model says whether the answer is right; "no" flags the cell and keeps the answer | `by` |
+
+The modes compile to the column's `extra.quality`. `gold` does not: it is applied to the project's gold set,
+which no model is shown and which the Arena scores against.
+
+- `source` is who decided the answers, `human` or `agent`. **Through MCP they are recorded as `agent`
+  whatever the file says**; `odt plan submit` keeps the file's. An agent's label never replaces a person's.
+- `labels` are written in the plan. `row` is the number `results` returns, **counting from 1**, in the data
+  after `keep`, `split`, `window` and `limit`. A value is written as the column answers (`true` or `"yes"`, a
+  number, a list for `labels`).
+- `column` names a data column that already holds the answers, instead of `labels`. It is refused when the
+  model that fills this column, or one it depends on, would be shown it: leave it out with `context`.
+- Nothing is ever removed by submitting a plan.
+
 Checks beyond the schema: output names are unique and collide with no input column or `<name>_exp`;
 the plan's `context` names input columns; a column's `context` and `condition.field` name an input column or an
 **earlier** output; options are unique ignoring case; an example's `answer` is valid for its column (a `bool`
@@ -124,6 +156,7 @@ A plan is applied, not just run, so submitting twice is safe (agents retry).
 | `name` | the project of that name, created if missing |
 | columns | a changed spec becomes a new column version; a missing one is archived; nothing is deleted |
 | data | same content → same dataset; otherwise a new dataset. Earlier runs keep theirs |
+| `quality.gold` | its labels are set on that dataset. A changed `quality` mode is a new column version; changed labels are not |
 | `run` | if an identical run (specs, dataset, models, sample) exists and is not stopped, it is returned with `existing: true`; `force_new_run` starts another. A `sample` of every row is the full run, and an unfinished run none of whose machines is still allowed is not reused |
 | no `run` | the project is set up and nothing is called |
 
@@ -133,7 +166,9 @@ To tag new rows later, submit the same plan with only the new rows: same project
 
 - **A plan can only narrow where data goes (I4).** `run.machines` is intersected with what the project already
   allows. `this_computer` means machines of `ollama` hosts on a loopback address: a router passes work on to
-  other machines, so its machines never count, and a model tag ending `cloud` is refused. A plan cannot add a
+  other machines, so its machines never count, and a model tag ending `-cloud` or `:cloud` is refused, the
+  models of `quality` included (refused in every plan unless a person allowed cloud models, DESIGN §15).
+  A plan cannot add a
   host, trust a machine or widen an earlier restriction; a person does that with the CLI or the web app.
 - **Paths** are resolved, symlinks included, and must lie under the plan file's folder (CLI), the MCP server's
   working folder, or a folder listed in `ODT_PLAN_ROOTS`. `folder` skips hidden files, binary files, files over
@@ -153,8 +188,9 @@ To tag new rows later, submit the same plan with only the new rows: same project
 
 ## 7. Uses
 
-**v1** works on the M1 engine. **M3** and **M4** need those milestones. Keys for them are added to the schema
-with the feature; until then the compiler rejects them, and `capabilities` says what this build supports.
+**v1** works on the M1 engine. **M3** (built) adds `quality` and the Arena; **M4** needs its milestone. Keys
+are added to the schema with the feature; until then the compiler rejects them, and `capabilities` says what
+this build supports.
 
 | Someone wants to | How | When |
 |---|---|---|
@@ -185,10 +221,10 @@ with the feature; until then the compiler rejects them, and `capabilities` says 
 | Test prompts before spending time | `validate`, then `sample` | v1 |
 | Tag new rows later | submit again with the new rows | v1 |
 | Keep sensitive data on this computer | `run.machines: "this_computer"` | v1 |
-| Self-agreement or agreement between models | votes | M3 |
-| Second model checks the first | verify | M3 |
-| Cheap model first, strong one for hard rows | cascade | M3 |
-| Measure accuracy and choose a model | gold set, Arena | M3 |
+| Self-agreement or agreement between models | `quality.consensus` | M3 |
+| Second model checks the first | `quality.verify` | M3 |
+| Cheap model first, strong one for hard rows | `quality.cascade` | M3 |
+| Measure accuracy and choose a model | `quality.gold`, then the `arena` and `arena_report` tools | M3 |
 | Huge code lists (thousands of options) | retrieval over the list | M4 |
 | Tag against a policy or codebook document | references | M4 |
 | Caption or classify images; make-and-check | image input and output | M4 |
@@ -208,4 +244,5 @@ lookup per row; audio and video.
 - `explain: false` for extraction and bulk labels; keep it where a person will review.
 - `think: off` first. Raise it only if the sample shows wrong answers.
 - Always validate, then sample. Look at the value counts before the full run.
+- `quality` costs extra calls. Use it on the judgement that matters, after a sample shows why.
 - Never put personal data into `examples`.

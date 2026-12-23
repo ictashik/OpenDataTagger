@@ -129,6 +129,8 @@ class FakeServer:
         self.version: str = "0.0.0-fake"
         self.model_tags: list[str] = ["fake-model"]
         self.context_length: int | None = 4096
+        #: Tags /api/tags and /api/show mark as served from elsewhere, as cloud models are.
+        self.remote_tags: set[str] = set()
         # router-mode discovery data: several machines, different models/contexts
         self.backends: list[FakeBackend] = _default_backends()
         # behaviour switches
@@ -247,9 +249,8 @@ class FakeServer:
         if method == "GET" and path == "/api/version":
             return _json_response(200, {"version": self.version})
         if method == "GET" and path == "/api/tags":
-            return _json_response(
-                200, {"models": [{"name": tag, "model": tag} for tag in self.model_tags]}
-            )
+            listed = [{"name": t, "model": t} | self._remote(t) for t in self.model_tags]
+            return _json_response(200, {"models": listed})
         if method == "POST" and path == "/api/show":
             return _json_response(200, self._ollama_show(body))
         if method == "POST" and path == "/api/embed":
@@ -286,7 +287,13 @@ class FakeServer:
         model_info: dict[str, Any] = {}
         if self.context_length is not None and isinstance(name, str) and name:
             model_info[f"{name}.context_length"] = self.context_length
-        return {"model_info": model_info, "capabilities": ["completion"]}
+        reply = {"model_info": model_info, "capabilities": ["completion"]}
+        return reply | (self._remote(name) if isinstance(name, str) else {})
+
+    def _remote(self, tag: str) -> dict[str, str]:
+        if tag not in self.remote_tags:
+            return {}
+        return {"remote_host": "https://cloud.invalid", "remote_model": tag}
 
     def _embed_response(self, body: bytes) -> tuple[int, list[tuple[str, str]], bytes]:
         if self.fail_embeddings:
