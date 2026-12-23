@@ -9,7 +9,7 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 
 from odt.contracts import AnswerType, ColumnSpec
-from odt.domain.extra import ExtraError, is_image, retrieval_of
+from odt.domain.extra import ExtraError, holds_token, is_image, retrieval_of
 from odt.domain.quality import QualityError, quality_of
 
 
@@ -55,6 +55,10 @@ def check_spec(spec: ColumnSpec) -> None:
         raise _invalid(str(error)) from error
     if spec.extra.get("retrieval") is not None and is_image(spec):
         raise _invalid("an image column cannot look things up")
+    if holds_token(spec):
+        raise _invalid(
+            "a model hub token is not kept in a column: give it to the image server instead"
+        )
 
 
 def check_name(name: str, others: Sequence[str], input_columns: Sequence[str]) -> None:
