@@ -72,6 +72,13 @@ describe("run grid", () => {
     expect(header()).toHaveTextContent("paused");
   });
 
+  it("lets the run controls wrap, so none is cut off out of reach", async () => {
+    await open();
+    const stop = within(header()).getByRole("button", { name: "Stop" });
+    expect(stop.closest(".overflow-x-auto, .overflow-hidden")).toBeNull();
+    expect(stop.closest(".flex-wrap")).not.toBeNull();
+  });
+
   it("asks before stopping", async () => {
     const { server, user } = await open();
     await user.click(within(header()).getByRole("button", { name: "Stop" }));
