@@ -117,6 +117,7 @@ function Choices({
 
       <section aria-label="Machines" className="grid gap-1">
         <h3 className="font-semibold">Machines</h3>
+        {hosts.length === 0 && <p className="text-muted">None yet.</p>}
         <ul className="grid gap-1">
           {machines.map((m) => (
             <li key={m.id} className="flex flex-wrap items-baseline gap-x-2">
