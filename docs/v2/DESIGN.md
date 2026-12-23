@@ -166,6 +166,7 @@ CREATE TABLE runs (
   snapshot TEXT NOT NULL,                    -- JSON RunSnapshot (§8). Written once (I2)
   priority INTEGER NOT NULL DEFAULT 0,
   sample_rows INTEGER,
+  sample_seed INTEGER,                     -- the seed a random sample was drawn with; NULL otherwise
   created_at TEXT NOT NULL,
   started_at TEXT,
   finished_at TEXT,
@@ -229,6 +230,15 @@ edited value; `reject` → empty; `accept` or no review → `cells.value`. Promp
 the effective value. A review also bumps the cell's `seq`. A re-run deletes the cell's reviews.
 
 A project's current dataset is its newest one. Runs keep pointing at the dataset they started on.
+
+**Sampling.** `runs.sample_rows` says how many rows a run takes, not which ones. `sample_mode` chooses:
+`first` (the default) takes rows 0…N-1, as before; `random` takes N of them, drawn once at creation as
+`sorted(random.Random(seed).sample(range(row_count), N))`, where `seed` is the request's `sample_seed`,
+or one the engine draws (a non-negative integer below 2³¹) and stores in `runs.sample_seed`. Two runs of
+a project made with the same `sample_seed` on the same dataset take the same rows, so two models can be
+compared on them; the cells record their `row_idx`, which is the record of the rows used. A run whose
+creation was interrupted completes on the same rows when it is resumed. A full run (`sample_rows` unset)
+takes every row in order, and keeps `sample_seed` NULL.
 
 **The database is the only state.** A data or config CSV is read once, at upload or import, into these
 tables, and the file is not kept. Nothing reads it again, no `_tagged.csv` is written while a run goes, and
@@ -529,7 +539,7 @@ POST   /api/projects/{id}/dataset           multipart file
 GET    /api/projects/{id}/rows?offset&limit
 GET|POST /api/projects/{id}/columns         PATCH /api/columns/{id}   (creates a version)
 POST   /api/projects/{id}/preview           {column_id,row_idx} → {messages, schema}
-GET|POST /api/projects/{id}/runs            POST body {models[], sample_rows?, priority?}
+GET|POST /api/projects/{id}/runs            POST body {models[], sample_rows?, sample_mode?, sample_seed?, priority?}
 GET    /api/runs/{id}                       RunSummary
 POST   /api/runs/{id}/pause|resume|stop|retry-failed
 GET    /api/runs/{id}/rows?filter=all|failed|blocked|flagged&offset&limit    → {total, row_idx[]}
@@ -570,7 +580,7 @@ odt serve [--host 127.0.0.1] [--port 8600]
 odt host add NAME URL --kind ollama|router [--slots N] ; odt host list ; odt host probe NAME
 odt machine trust|untrust|drain|resume HOST/MACHINE
 odt project create NAME --data file.csv [--config config.csv] ; odt project list
-odt run PROJECT --model TAG [--model TAG] [--sample N] [--wait]
+odt run PROJECT --model TAG [--model TAG] [--sample N] [--sample-mode first|random] [--sample-seed K] [--wait]
 odt status [RUN] ; odt pause|resume|stop|retry-failed RUN ; odt engine
 odt export RUN --format csv --out file.csv [--provenance]
 odt import-v1 PATH/TO/AthensMT
@@ -695,6 +705,7 @@ migrations or contract fields gets the new names added to its list, which does n
 |---|---|---|
 | 5 | Migration `0004`: tables `votes`, `gold`, `arenas`; columns `cells.escalated`, `runs.arena_id`, `runs.arena_label`; triggers (§19, §21) | T32 |
 | 5 | Migrations `0005`–`0007`: tables `images`, `node_positions`, `reference_files`, `reference_chunks`; columns `cells.seed`, `cells.sources`, `runs.seeds_from`, `runs.start_after`, `machines.hours`; `hosts.kind` also allows `sd` (§22–§24) | T40 |
+| 5 | Migration `0008`: column `runs.sample_seed`; the run-start body gains `sample_mode?`, `sample_seed?`, `odt run` gains `--sample-mode`, `--sample-seed` (§5 Sampling) | issue #92 |
 | 6 | A leased cell that needs another call returns to `pending` with `tries` 0 (§19) | T32 |
 | 6 | A run is also `waiting` when it is scheduled for later or its machines are outside their hours (§24) | T40, T48 |
 | 7 | Optional `sure` property and line, verify and check messages, `Reference data:` block. A column without `quality` or retrieval sends exactly what it sends today | T34, T43, T44 |
@@ -1125,7 +1136,7 @@ M3  GET|POST /api/projects/{id}/gold          ?column_id ; POST {column_id, labe
     GET|POST /api/projects/{id}/arenas        POST {column_id, contenders[], rows?}
     GET      /api/arenas/{id}                 the report
     GET      /api/arenas/{id}/rows?offset&limit
-    POST     /api/projects/{id}/runs/preview  {models[], sample_rows?, priority?} → what a run would do; writes nothing
+    POST     /api/projects/{id}/runs/preview  {models[], sample_rows?, sample_mode?, sample_seed?, priority?} → what a run would do; writes nothing
 M4  GET      /api/images?project_id&filter&offset&limit     GET /api/images/{id}/file
     GET      /api/images/options              LoRAs and schedulers
     POST     /api/images/zip                  {project_id? | cell_ids?}
@@ -1139,7 +1150,7 @@ M4  GET      /api/images?project_id&filter&offset&limit     GET /api/images/{id}
     GET      /api/hosts/{id}/models/pull/{job}
     DELETE   /api/hosts/{id}/models?name=
     PATCH    /api/machines/{id}               also {hours?}
-    POST     /api/projects/{id}/runs          also {seeds_from?, start_after?}
+    POST     /api/projects/{id}/runs          also {seeds_from?, start_after?}; also {sample_mode?, sample_seed?}
 ```
 
 The gold POST's ``dataset_id?`` pins the labels to the data they are of; ``from_run`` takes none — a run's labels are of the run's own data.
