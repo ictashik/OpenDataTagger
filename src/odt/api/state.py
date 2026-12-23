@@ -17,6 +17,7 @@ from pathlib import Path
 from odt.api.auth import LoginLimiter, PairingCodes, Sessions, load_token
 from odt.db import connect, open_db
 from odt.engine import database_path, default_data_dir
+from odt.engine.notify import webhook_url_from_env
 from odt.engine.runs import DB_FILENAME
 from odt.ingest import MAX_BYTES
 
@@ -31,6 +32,8 @@ class Settings:
     allowed_hosts: frozenset[str]
     web_dir: Path | None
     """``ODT_WEB_DIR``; None looks for the built app in the usual places."""
+    webhook_url: str | None
+    """``ODT_WEBHOOK_URL``, for the engine this server runs."""
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -46,6 +49,7 @@ class Settings:
             max_upload_bytes=int(megabytes) * 1024 * 1024 if megabytes else MAX_BYTES,
             allowed_hosts=frozenset(h.strip().lower().rstrip(".") for h in hosts if h.strip()),
             web_dir=Path(web).expanduser() if web else None,
+            webhook_url=webhook_url_from_env(),
         )
 
 

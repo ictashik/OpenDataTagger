@@ -13,7 +13,8 @@ Each tick:
 2. for every ``running`` or ``waiting`` run, take its ready cells, skip those
    whose condition is false, and build the prompt of the rest;
 3. ``scheduler.plan`` assigns them; they are leased in one transaction;
-4. settle each run's status: finished, waiting (with the reason) or running.
+4. settle each run's status: finished, waiting (with the reason) or running,
+   and tell the operator's webhook, if there is one, what changed.
 
 Database calls run in one thread with its own connection.
 """
@@ -55,6 +56,7 @@ from odt.db import repo_runs as runs
 from odt.db import write
 from odt.db._common import now
 from odt.domain import ParsedAnswer, evaluate_condition, parse_completion
+from odt.engine import notify
 from odt.engine.health import (
     PROBE_TIMEOUT_S,
     discover,
@@ -155,6 +157,7 @@ class _State:
     refused: frozenset[tuple[str, str]]  # (run id, host id): no_eligible_backend
     resting: frozenset[str]  # run ids not to scan again yet
     avoid: dict[int, tuple[str, ...]]
+    active: dict[str, str]  # run id -> status, after the last tick
 
 
 @dataclass(frozen=True)
@@ -196,6 +199,7 @@ class _Plan:
     active: dict[str, str]  # run id -> status, after this tick
     skipped: int
     scanned_far: list[str]  # run ids
+    notices: list[notify.Notice]
 
 
 @dataclass(frozen=True)
@@ -232,12 +236,14 @@ class Engine:
         probe_interval_s: float = PROBE_INTERVAL_S,
         probe_timeout_s: float = PROBE_TIMEOUT_S,
         provider_factory: Callable[[fleet.Host], Provider] = make_host_provider,
+        webhook_url: str | None = None,
     ) -> None:
         self.data_dir = Path(data_dir) if data_dir is not None else default_data_dir()
         self.tick_s = tick_s
         self.probe_interval_s = probe_interval_s
         self.probe_timeout_s = probe_timeout_s
         self._provider_factory = provider_factory
+        self._webhook = webhook_url or notify.webhook_url_from_env()
         self._lock: int | None = None
         self._executor: ThreadPoolExecutor | None = None
         self._conn: sqlite3.Connection | None = None
@@ -254,6 +260,8 @@ class Engine:
         self._probes: dict[str, asyncio.Task[None]] = {}
         self._next_probe: dict[str, float] = {}
         self._active: dict[str, str] = {}
+        self._posts: set[asyncio.Task[None]] = set()
+        self._told_waiting: dict[str, float] = {}
         self._wake = asyncio.Event()
 
     # -- the lock ----------------------------------------------------------
@@ -325,6 +333,8 @@ class Engine:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="odt-engine-db")
         try:
             await self._db(cells.release_all_leases)  # §10: start-up
+            # A run already waiting is not news again after a restart.
+            self._active = await self._db(_active_statuses)
             await self._probe_all()
             yield
         finally:
@@ -345,6 +355,10 @@ class Engine:
                     entry.task.cancel()
                 tasks.append(entry.task)
         await asyncio.gather(*tasks, return_exceptions=True)
+        if self._posts:  # "finished" is often the last thing an engine does
+            _, late = await asyncio.wait(self._posts, timeout=notify.TIMEOUT_S)
+            for post in late:
+                post.cancel()
         assert self._executor is not None
         try:
             await self._db(cells.release_all_leases)
@@ -453,6 +467,7 @@ class Engine:
         for run_id in planned.scanned_far:
             self._resting[run_id] = time.monotonic() + self.probe_interval_s
         self._start_probes(planned.hosts)
+        self._send(planned.notices)
         self._active = planned.active
         return bool(planned.launches or planned.skipped)
 
@@ -467,7 +482,21 @@ class Engine:
             refused=frozenset(key for key, until in self._refused.items() if until > moment),
             resting=frozenset(r for r, until in self._resting.items() if until > moment),
             avoid={cell_id: tuple(sorted(m)) for cell_id, m in self._avoid.items()},
+            active=dict(self._active),
         )
+
+    def _send(self, notices: list[notify.Notice]) -> None:
+        """Post each notice beside the ticks: a slow webhook holds up nothing."""
+        for item in notices:
+            if item.body["event"] == "waiting":
+                moment = time.monotonic()
+                if moment < self._told_waiting.get(item.run_id, 0.0):
+                    continue
+                self._told_waiting[item.run_id] = moment + notify.WAITING_QUIET_S
+            assert self._webhook is not None
+            post = asyncio.create_task(notify.post(self._webhook, item.body))
+            self._posts.add(post)
+            post.add_done_callback(self._posts.discard)
 
     def _finished(self, cell_id: int, entry: _InFlight, task: asyncio.Task[None]) -> None:
         if self._in_flight.get(cell_id) is entry:
@@ -508,9 +537,12 @@ class Engine:
 
         for item in work:
             _settle(conn, item)
-        statuses = {r.id: r.status for r in runs.list_runs_by_status(conn, _ACTIVE)}
+        statuses = _active_statuses(conn)
         far = [item.run.id for item in work if item.scanned_far]
-        return _Plan(launches, cancel, list(hosts.values()), statuses, skipped, far)
+        notices: list[notify.Notice] = []
+        if self._webhook:
+            notices = _notices(conn, state.active, {run.id for run in active}, statuses)
+        return _Plan(launches, cancel, list(hosts.values()), statuses, skipped, far, notices)
 
     def _reconcile_leases(
         self, conn: sqlite3.Connection, active: list[runs.Run], state: _State
@@ -829,6 +861,30 @@ def _lease(
         allow_models=allow_models,
     )
     return _Launch(assignment.cell_id, run.id, host, machine, request, spec, run.snapshot.max_tries)
+
+
+def _active_statuses(conn: sqlite3.Connection) -> dict[str, str]:
+    return {run.id: run.status for run in runs.list_runs_by_status(conn, _ACTIVE)}
+
+
+def _notices(
+    conn: sqlite3.Connection,
+    before: dict[str, str],
+    active: set[str],
+    after: dict[str, str],
+) -> list[notify.Notice]:
+    """What to tell about the runs that are no longer as the last tick left them."""
+    found: list[notify.Notice] = []
+    for run_id in sorted(before.keys() | active):
+        if before.get(run_id) == after.get(run_id, ""):
+            continue
+        run = runs.get_run(conn, run_id)
+        if run is None or run.status == before.get(run_id):
+            continue
+        made = notify.notice(conn, run)
+        if made is not None:
+            found.append(made)
+    return found
 
 
 def _settle(conn: sqlite3.Connection, work: _RunWork) -> None:

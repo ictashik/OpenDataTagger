@@ -647,6 +647,9 @@ focus; WCAG AA contrast; tabular numerals; 100,000 rows scroll smoothly.
 - Admin token: `ODT_ADMIN_TOKEN`, else generated on first start into `$ODT_DATA_DIR/token` (mode 0600) and
   printed once. Every `/api` route needs the session cookie or `Authorization: Bearer`.
 - Binds `127.0.0.1` unless told otherwise. No debug mode in releases.
+- `ODT_WEBHOOK_URL` (optional): the engine posts JSON there when a run finishes, fails, waits or is paused
+  by the engine: the project, the run, its cell counts and, for a waiting run, the reason. Never row data,
+  answers or a machine's error text. The address is never logged.
 - Session cookie: `HttpOnly`, `SameSite=Strict`, `Secure` when served over HTTPS.
 - Trust: router backends start untrusted. A direct `ollama` host starts trusted only if its address is
   loopback. With no trusted machine, a run waits and says how to trust one.
