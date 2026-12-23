@@ -45,6 +45,7 @@ from odt.domain import (
     render_prompt,
     resolve_context,
 )
+from odt.domain.extra import ExtraError, ImageSettings, image_of, is_image
 from odt.domain.quality import (
     SAME,
     Cascade,
@@ -55,6 +56,7 @@ from odt.domain.quality import (
     first_call_additions,
     quality_of,
 )
+from odt.domain.schedule import machine_closed
 
 #: The database inside ``$ODT_DATA_DIR`` (§15).
 DB_FILENAME = "odt.sqlite3"
@@ -65,6 +67,16 @@ DEFAULT_MAX_TRIES = 3
 CHUNK_CELLS = 5000
 #: The window of ``rate_per_min`` (§11).
 RATE_WINDOW_S = 60.0
+#: The kinds of call, and the hosts that take each (§22). ``plan()`` runs once
+#: per kind, with that kind's hosts.
+CHAT = "chat"
+IMAGE = "image"
+HOST_KINDS = {CHAT: ("ollama", "router"), IMAGE: ("sd",)}
+
+
+def kind_of(spec: ColumnSpec) -> str:
+    """The kind of a column's first call."""
+    return IMAGE if is_image(spec) else CHAT
 
 _FINISHED = ("finished", "finished_with_errors")
 
@@ -162,16 +174,19 @@ def assess_machine(
             reason = "drained"
         elif not machine.healthy:
             reason = "down"
+        elif (closed := machine_closed(machine.hours, datetime.now().astimezone())) is not None:
+            reason = closed
         elif not set(models) & set(machine.models):
             has = ", ".join(machine.models) or "no model"
             reason = f"does not have {', '.join(models)} (has {has})"
     return MachineChoice(machine.id, host.name, machine.name, allowed, reason)
 
 
-def describe_wait(choices: Sequence[MachineChoice]) -> str:
+def describe_wait(choices: Sequence[MachineChoice], kind: str = CHAT) -> str:
     """Why no machine can take a run's work, with the way out."""
     if not choices:
-        return "no machine is known; add a host: odt host add NAME URL --kind ollama|router"
+        wanted = "|".join(HOST_KINDS[kind])
+        return f"no machine is known; add a host: odt host add NAME URL --kind {wanted}"
     listed = "; ".join(f"{c.label}: {c.reason}" for c in choices if c.reason is not None)
     if any(choice.allowed for choice in choices):
         return f"no machine can take the work ({listed})"
@@ -301,32 +316,48 @@ def preview_run(
     if not specs:
         raise InvalidRequestError("the project has no output columns; add one first")
     modes: list[Quality | None] = []
+    images: list[ImageSettings | None] = []
     for spec in specs:
         if spec.type is AnswerType.CATEGORY and not spec.options:
             raise InvalidRequestError(f"column {spec.name!r} is a category with no options")
         try:
             modes.append(quality_of(spec))
-        except QualityError as error:
+            images.append(image_of(spec))
+        except (QualityError, ExtraError) as error:
             raise InvalidRequestError(f"column {spec.name!r}: {error}") from error
+        image = images[-1]
+        if image is not None and not image.model:
+            raise InvalidRequestError(f"column {spec.name!r}: choose an image model")
     tags = tuple(dict.fromkeys(tag.strip() for tag in models if tag.strip()))
-    if not tags:
+    if not tags and any(image is None for image in images):
         raise InvalidRequestError("name at least one model")
+    #: What each kind of call needs a machine to serve.
+    wanted_models: dict[str, tuple[str, ...]] = {}
+    if any(image is None for image in images):
+        wanted_models[CHAT] = tags
+    if any(image is not None for image in images):
+        wanted_models[IMAGE] = tuple(dict.fromkeys(i.model for i in images if i is not None))
 
     known = _fleet(conn)
     if machine_ids is not None:
         unknown = set(machine_ids) - {machine.id for machine, _ in known}
         if unknown:
             raise NotFoundError(f"no machine with id {', '.join(sorted(unknown))}")
-    choices = tuple(
-        assess_machine(
-            machine,
-            host,
-            models=tags,
-            run_machines=None if machine_ids is None else set(machine_ids),
-            project_machines=project.allowed_machines,
+    by_kind = {
+        kind: tuple(
+            assess_machine(
+                machine,
+                host,
+                models=needed,
+                run_machines=None if machine_ids is None else set(machine_ids),
+                project_machines=project.allowed_machines,
+            )
+            for machine, host in known
+            if host.kind in HOST_KINDS[kind]
         )
-        for machine, host in known
-    )
+        for kind, needed in wanted_models.items()
+    }
+    choices = tuple(choice for found in by_kind.values() for choice in found)
     if machine_ids is not None and not any(choice.allowed for choice in choices):
         raise InvalidRequestError(
             "none of the selected machines is trusted and allowed by the project"
@@ -346,7 +377,14 @@ def preview_run(
         unprobed_hosts=tuple(
             host.name for host in fleet.list_hosts(conn) if host.id not in with_machines
         ),
-        wait_reason=None if any(c.usable for c in choices) else describe_wait(choices),
+        wait_reason=next(
+            (
+                describe_wait(found, kind)
+                for kind, found in by_kind.items()
+                if not any(choice.usable for choice in found)
+            ),
+            None,
+        ),
         needs=tuple(
             ModelNeed(
                 spec.name,
@@ -355,7 +393,8 @@ def preview_run(
                 tuple(
                     choice.label
                     for machine, host in known
-                    if (
+                    if host.kind in HOST_KINDS[kind_of(spec)]
+                    and (
                         choice := assess_machine(
                             machine,
                             host,
@@ -366,8 +405,8 @@ def preview_run(
                     ).usable
                 ),
             )
-            for spec, mode in zip(specs, modes, strict=True)
-            for role, wanted in _roles(mode, tags)
+            for spec, mode, image in zip(specs, modes, images, strict=True)
+            for role, wanted in _roles(mode, tags if image is None else (image.model,))
         ),
     )
 
@@ -569,6 +608,7 @@ def _start(conn: sqlite3.Connection, run_id: str) -> runs.Run:
         status, reason = "running", None
         if not run.snapshot.machine_ids:
             project = projects.get(conn, run.project_id)
+            kinds = dict.fromkeys(kind_of(spec) for _, _, spec in run.snapshot.columns)
             choices = [
                 assess_machine(
                     machine,
@@ -578,9 +618,10 @@ def _start(conn: sqlite3.Connection, run_id: str) -> runs.Run:
                     project_machines=project.allowed_machines if project else None,
                 )
                 for machine, host in _fleet(conn)
+                if any(host.kind in HOST_KINDS[kind] for kind in kinds)
             ]
             if not any(choice.allowed for choice in choices):
-                status, reason = "waiting", describe_wait(choices)
+                status, reason = "waiting", describe_wait(choices, next(iter(kinds)))
         runs.set_status(conn, run_id, status, wait_reason=reason, started_at=now())
         return _require_run(conn, run_id)
 
@@ -946,7 +987,10 @@ def run_summary(conn: sqlite3.Connection, run_id: str) -> RunSummary:
     # carry none: a backend that just answered counts as working then.
     unattributed = activity[None].in_flight if None in activity else 0
     machines: list[MachineSummary] = []
+    kinds = {kind_of(spec) for _, _, spec in run.snapshot.columns}
     for machine, host in _fleet(conn):
+        if not any(host.kind in HOST_KINDS[kind] for kind in kinds):
+            continue  # an image server has no part in a run of text, nor the reverse
         choice = assess_machine(
             machine,
             host,

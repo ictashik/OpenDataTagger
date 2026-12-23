@@ -12,12 +12,13 @@ from __future__ import annotations
 import os
 import sqlite3
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from odt.contracts import ColumnSpec, Condition
 from odt.db import repo_columns, repo_datasets, repo_projects
 from odt.db.connection import write
+from odt.domain.extra import is_image
 from odt.ingest.csvio import decode_text, parse_delimited
 from odt.ingest.errors import IngestError
 from odt.ingest.tables import MAX_BYTES, read_table, store_table
@@ -133,6 +134,17 @@ def _column_spec(record: dict[str, str]) -> ColumnSpec:
     )
 
 
+def _image_column(spec: ColumnSpec, record: dict[str, str]) -> ColumnSpec:
+    """An image column as §22 has it. v1 kept the naming column and the format
+    on the project; here they belong to the column."""
+    kept = {
+        key: record.get(name, "").strip()
+        for key, name in (("ImageNaming", "image_naming_column"), ("ImageFormat", "image_format"))
+    }
+    extra = spec.extra | {key: value for key, value in kept.items() if value}
+    return replace(spec, explain=False, extra=extra)
+
+
 def _read_config(path: Path, max_bytes: int, warnings: list[str]) -> list[ColumnSpec]:
     columns, records = _read_records(path, max_bytes)
     if "OutputColumn" not in columns or "PromptTemplate" not in columns:
@@ -187,6 +199,7 @@ def _import_one(
         specs = _read_config(config_path, max_bytes, warnings)
 
     mode = "image" if record.get("mode", "").strip() == "image" else "text"
+    specs = [_image_column(spec, record) if is_image(spec) else spec for spec in specs]
     if mode == "image":
         warnings.append("an image project: this version cannot generate images yet, do not run it")
     for spec in specs:
