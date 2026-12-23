@@ -63,6 +63,7 @@ def create_run(project_id: str, body: models.RunIn, state: State) -> models.RunS
             priority=body.priority,
             seeds_from=body.seeds_from,
             start_after=body.start_after,
+            column_ids=body.column_ids,
         )
         return summary_model(engine.run_summary(conn, created.run_id))
 
@@ -78,6 +79,7 @@ def preview_run(project_id: str, body: models.RunIn, state: State) -> models.Run
             sample_rows=body.sample_rows,
             priority=body.priority,
             start_after=body.start_after,
+            column_ids=body.column_ids,
         )
     # Built field by field: dataclasses.asdict would leave out MachineChoice.label.
     return models.RunPreviewOut(
@@ -110,6 +112,12 @@ def preview_run(project_id: str, body: models.RunIn, state: State) -> models.Run
                 machines=list(need.machines),
             )
             for need in preview.needs
+        ],
+        added=[
+            models.AddedColumnOut(
+                column_id=extra.column_id, column=extra.column, needed_by=list(extra.needed_by)
+            )
+            for extra in preview.added
         ],
     )
 

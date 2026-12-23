@@ -245,6 +245,8 @@ class RunIn(_Input):
     """A run of this project whose image seeds are used again (§22)."""
     start_after: str | None = Field(default=None, max_length=50)
     """ISO-8601 with an offset (§24): nothing is leased for the run before it."""
+    column_ids: list[str] | None = Field(default=None, max_length=1000)
+    """The columns to run, None for all. Those they depend on come too (§6)."""
 
 
 class MachineChoiceOut(BaseModel):
@@ -273,6 +275,15 @@ class ModelNeedOut(BaseModel):
     """``HOST/MACHINE`` of those that would take the call."""
 
 
+class AddedColumnOut(BaseModel):
+    """A column that runs although it was not chosen: chosen ones depend on it."""
+
+    column_id: str
+    column: str
+    needed_by: list[str]
+    """The columns of the run that depend on it directly."""
+
+
 class RunPreviewOut(BaseModel):
     """What a run would do, before and without starting it."""
 
@@ -291,6 +302,8 @@ class RunPreviewOut(BaseModel):
     """Set when no machine would take work now."""
     needs: list[ModelNeedOut]
     """Every model each column needs, in column order."""
+    added: list[AddedColumnOut]
+    """What was added to the columns chosen (§6); none when all were."""
 
 
 class RunCounts(BaseModel):
