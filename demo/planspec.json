@@ -1,0 +1,51 @@
+{
+  "planspec": 1,
+  "name": "council-letters",
+  "description": "Sort the letters a small town council receives: topic, how quickly to act, keywords, and whether a reply is needed this week.",
+  "data": { "file": "./data/letters.csv" },
+  "context": ["letter"],
+  "columns": [
+    {
+      "name": "topic",
+      "type": "category",
+      "prompt": "What is this letter about?",
+      "options": [
+        {"value": "roads", "means": "potholes, lanes, junctions, traffic"},
+        {"value": "bins", "means": "refuse collection and recycling"},
+        {"value": "parks", "means": "parks, play equipment, trees"},
+        {"value": "noise", "means": "music, bandstands, loud premises"},
+        {"value": "planning", "means": "licences, permissions, changes to a place"},
+        {"value": "other"}
+      ],
+      "unsure": true
+    },
+    {
+      "name": "priority",
+      "type": "number",
+      "prompt": "How quickly should the council act on this?",
+      "minimum": 1,
+      "maximum": 3,
+      "anchors": {
+        "1": "can wait",
+        "2": "this month",
+        "3": "this week"
+      }
+    },
+    {
+      "name": "keywords",
+      "type": "labels",
+      "prompt": "Which subjects does the letter raise? Choose every one that applies.",
+      "options": ["safety", "money", "access", "green", "events"]
+    },
+    {
+      "name": "reply_this_week",
+      "type": "bool",
+      "prompt": "Does the council need to reply this week?",
+      "condition": {"field": "topic", "op": "==", "value": "planning", "default": "no"}
+    }
+  ],
+  "run": {
+    "models": ["tiny:1b"],
+    "machines": "this_computer"
+  }
+}

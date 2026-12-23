@@ -6,6 +6,8 @@ rag_projects.json
 
 # v2
 !tests/fixtures/**/*.csv
+# The demo's own synthetic letters (demo/README.md); never real data.
+!demo/data/*.csv
 *.sqlite3
 .venv/
 __pycache__/
