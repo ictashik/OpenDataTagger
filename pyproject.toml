@@ -9,8 +9,10 @@ dependencies = [
     "pydantic>=2.8",         # request/response models for the API (T20)
     "httpx>=0.27",           # outbound HTTP to provider hosts (T13)
     "jsonschema>=4.23",      # validate model JSON answers against column schemas (T12)
+    "referencing>=0.28.4",   # keeps jsonschema from fetching $ref URLs (T12)
     "python-multipart>=0.0.9", # file uploads for the API (T22)
     "openpyxl>=3.1",         # XLSX export (T16)
+    "mcp>=2.4,<3",           # MCP server over stdio for a local coding agent (T30)
 ]
 
 [dependency-groups]
@@ -32,6 +34,10 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/odt"]
+
+# Puts web/dist into the wheel as odt/web (`make dist`).
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "scripts/hatch_build.py"
 
 [tool.ruff]
 target-version = "py312"

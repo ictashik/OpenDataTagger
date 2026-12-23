@@ -1,0 +1,987 @@
+"""Run lifecycle (DESIGN §6, §10, §11, §15): everything a person does to a run.
+
+The CLI, the HTTP API, the MCP server and the bench command all call these
+functions, so each rule is written once. They are synchronous and take a
+connection from :func:`open_database`; async callers run them in a thread. They
+only change the database: a running engine (``dispatcher.py``), in this process
+or another, sees the change at its next tick.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from odt.config import cloud_refusal, permitted_models
+from odt.contracts import (
+    AnswerType,
+    ColumnSpec,
+    CompletionResult,
+    Condition,
+    RunSnapshot,
+    Think,
+)
+from odt.db import open_db, write
+from odt.db import repo_cells as cells
+from odt.db import repo_columns as columns
+from odt.db import repo_datasets as datasets
+from odt.db import repo_fleet as fleet
+from odt.db import repo_projects as projects
+from odt.db import repo_reviews as reviews
+from odt.db import repo_runs as runs
+from odt.db import repo_votes as votes
+from odt.db._common import now
+from odt.domain import (
+    ConditionContext,
+    build_messages,
+    build_schema,
+    evaluate_condition,
+    parse_completion,
+    render_prompt,
+    resolve_context,
+)
+from odt.domain.quality import (
+    Quality,
+    QualityError,
+    calls_of,
+    first_call_additions,
+    quality_of,
+)
+
+#: The database inside ``$ODT_DATA_DIR`` (§15).
+DB_FILENAME = "odt.sqlite3"
+DEFAULT_TIMEOUT_S = 300.0
+DEFAULT_MAX_TRIES = 3
+#: Cells written per transaction while a run is created, so that no other
+#: writer waits long for the lock.
+CHUNK_CELLS = 5000
+#: The window of ``rate_per_min`` (§11).
+RATE_WINDOW_S = 60.0
+
+_FINISHED = ("finished", "finished_with_errors")
+
+
+class RunError(Exception):
+    """A request that cannot be carried out. The message says why."""
+
+
+class NotFoundError(RunError):
+    """No such project, run, cell or host."""
+
+
+class NotAllowedError(RunError):
+    """The state machines of DESIGN §6 do not allow this now."""
+
+
+class InvalidRequestError(RunError):
+    """Something in the request is wrong."""
+
+
+# --- the data directory -------------------------------------------------------
+
+
+def default_data_dir() -> Path:
+    """``$ODT_DATA_DIR``, else ``~/.odt`` (§15)."""
+    return Path(os.environ.get("ODT_DATA_DIR") or "~/.odt").expanduser()
+
+
+def database_path(data_dir: Path | str) -> Path:
+    return Path(data_dir) / DB_FILENAME
+
+
+def open_database(data_dir: Path | str | None = None) -> sqlite3.Connection:
+    """Open (and migrate) the database of a data directory, creating both."""
+    directory = Path(data_dir) if data_dir is not None else default_data_dir()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return open_db(database_path(directory))
+
+
+# --- which machines -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class MachineChoice:
+    """What one machine means for one run."""
+
+    machine_id: str
+    host_name: str
+    name: str
+    allowed: bool
+    """The run may send it row data (trusted, and allowed by the project). Only
+    these are frozen into a new run."""
+    reason: str | None
+    """Why it would take no work right now; None when it would."""
+
+    @property
+    def usable(self) -> bool:
+        return self.reason is None
+
+    @property
+    def label(self) -> str:
+        """``HOST/MACHINE``, as the CLI names machines."""
+        return f"{self.host_name}/{self.name}"
+
+
+def assess_machine(
+    machine: fleet.Machine,
+    host: fleet.Host,
+    *,
+    models: Sequence[str],
+    run_machines: Collection[str] | None,
+    project_machines: Collection[str] | None,
+) -> MachineChoice:
+    """The one rule for whether a machine gets a run's work (I4).
+
+    ``run_machines`` is the run's frozen set, or None when it froze none (no
+    trusted machine existed yet: the project's rule then applies as it stands).
+    ``project_machines`` is the project's allowed list, or None for every
+    trusted machine. Trust, drain and health are always read as they are now,
+    so taking trust away stops the data at once.
+    """
+    allowed = False
+    reason: str | None = None
+    if project_machines is not None and machine.id not in project_machines:
+        reason = "not allowed by the project"
+    elif run_machines is not None and machine.id not in run_machines:
+        reason = "not part of this run"
+    elif not machine.trusted:
+        reason = "not trusted"
+    else:
+        allowed = True
+        if not host.enabled:
+            reason = "its host is disabled"
+        elif machine.drained:
+            reason = "drained"
+        elif not machine.healthy:
+            reason = "down"
+        elif models and not permitted_models(models):
+            reason = cloud_refusal(models[0])
+        elif not set(permitted_models(models)) & set(machine.models):
+            has = ", ".join(machine.models) or "no model"
+            reason = f"does not have {', '.join(models)} (has {has})"
+    return MachineChoice(machine.id, host.name, machine.name, allowed, reason)
+
+
+def describe_wait(choices: Sequence[MachineChoice]) -> str:
+    """Why no machine can take a run's work, with the way out."""
+    if not choices:
+        return "no machine is known; add a host: odt host add NAME URL --kind ollama|router"
+    listed = "; ".join(f"{c.label}: {c.reason}" for c in choices if c.reason is not None)
+    if any(choice.allowed for choice in choices):
+        return f"no machine can take the work ({listed})"
+    untrusted = [choice.label for choice in choices if choice.reason == "not trusted"]
+    if untrusted:
+        return (
+            "no trusted machine; trust one: odt machine trust HOST/MACHINE"
+            f" (not trusted: {', '.join(untrusted)})"
+        )
+    return f"no machine is allowed for this run ({listed})"
+
+
+def _fleet(conn: sqlite3.Connection) -> list[tuple[fleet.Machine, fleet.Host]]:
+    hosts = {host.id: host for host in fleet.list_hosts(conn)}
+    return [
+        (machine, hosts[machine.host_id])
+        for machine in fleet.list_machines(conn)
+        if machine.host_id in hosts
+    ]
+
+
+# --- creating a run -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ModelNeed:
+    """One model a column needs, and who could answer with it now (§20)."""
+
+    column: str
+    role: str
+    """What its answer is: ``answer``, ``escalation``, ``voter`` or ``verdict``."""
+    models: tuple[str, ...]
+    """Tags treated as the same model."""
+    machines: tuple[str, ...]
+    """``HOST/MACHINE`` of those that would take the call."""
+
+
+@dataclass(frozen=True)
+class RunPreview:
+    """What a run would do, before and without starting it."""
+
+    project_id: str
+    project_name: str
+    dataset_id: str
+    columns: tuple[str, ...]
+    rows: int
+    cells: int
+    models: tuple[str, ...]
+    sample_rows: int | None
+    priority: int
+    machines: tuple[MachineChoice, ...]
+    unprobed_hosts: tuple[str, ...]
+    """Hosts that have never answered a probe, so their machines are unknown."""
+    wait_reason: str | None
+    """Set when no machine would take work now."""
+    needs: tuple[ModelNeed, ...] = ()
+    """Every model each column needs, in column order."""
+
+    @property
+    def used(self) -> tuple[MachineChoice, ...]:
+        return tuple(choice for choice in self.machines if choice.usable)
+
+    @property
+    def excluded(self) -> tuple[MachineChoice, ...]:
+        return tuple(choice for choice in self.machines if not choice.usable)
+
+
+@dataclass(frozen=True)
+class CreatedRun:
+    run_id: str
+    number: int
+    status: str
+    preview: RunPreview
+
+
+def preview_run(
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    models: Sequence[str],
+    sample_rows: int | None = None,
+    priority: int = 0,
+    machine_ids: Sequence[str] | None = None,
+    rows: Sequence[int] | None = None,
+    column_ids: Collection[str] | None = None,
+    version_ids: Mapping[str, str] | None = None,
+    dataset_id: str | None = None,
+) -> RunPreview:
+    """Check a run request and state what it would do. Writes nothing.
+
+    ``machine_ids`` only narrows: it can never add a machine the project does
+    not allow or a person has not trusted (I4).
+
+    The last four narrow or pin what is run (an arena's contender, §21): the
+    row indexes instead of every row, some of the columns, a version of a
+    column other than its latest, and a dataset other than the newest. The
+    columns a chosen one depends on are the caller's to name.
+    """
+    project = projects.get(conn, project_id)
+    if project is None:
+        raise NotFoundError(f"no project with id {project_id}")
+    if project.mode != "text":
+        raise InvalidRequestError("image projects cannot be run yet")
+    if dataset_id is None:
+        dataset = datasets.current_dataset(conn, project_id)
+    else:
+        dataset = datasets.get_dataset(conn, dataset_id)
+        if dataset is not None and dataset.project_id != project_id:
+            dataset = None
+    if dataset is None:
+        raise InvalidRequestError("the project has no data; add a data file first")
+    if sample_rows is not None and sample_rows < 1:
+        raise InvalidRequestError("sample_rows must be 1 or more")
+    row_count = datasets.count_rows(conn, dataset.id)
+    if sample_rows is not None:
+        row_count = min(row_count, sample_rows)
+    if rows is not None:
+        if sample_rows is not None:
+            raise InvalidRequestError("give rows or sample_rows, not both")
+        outside = [idx for idx in rows if not 0 <= idx < row_count]
+        if outside:
+            raise InvalidRequestError(f"the data has no row {outside[0]}")
+        row_count = len(set(rows))
+    if row_count == 0:
+        raise InvalidRequestError("the data has no rows")
+    specs = [spec for _, _, spec in _columns(conn, project_id, column_ids, version_ids)]
+    if not specs:
+        raise InvalidRequestError("the project has no output columns; add one first")
+    modes: list[Quality | None] = []
+    for spec in specs:
+        if spec.type is AnswerType.CATEGORY and not spec.options:
+            raise InvalidRequestError(f"column {spec.name!r} is a category with no options")
+        try:
+            modes.append(quality_of(spec))
+        except QualityError as error:
+            raise InvalidRequestError(f"column {spec.name!r}: {error}") from error
+    tags = tuple(dict.fromkeys(tag.strip() for tag in models if tag.strip()))
+    if not tags:
+        raise InvalidRequestError("name at least one model")
+    for mode in modes:  # I4: the run's tags, and those its quality settings name
+        for _role, wanted in calls_of(mode, tags):
+            refused = set(wanted) - set(permitted_models(wanted))
+            if refused:
+                raise InvalidRequestError(cloud_refusal(min(refused)))
+
+    known = _fleet(conn)
+    if machine_ids is not None:
+        unknown = set(machine_ids) - {machine.id for machine, _ in known}
+        if unknown:
+            raise NotFoundError(f"no machine with id {', '.join(sorted(unknown))}")
+    choices = tuple(
+        assess_machine(
+            machine,
+            host,
+            models=tags,
+            run_machines=None if machine_ids is None else set(machine_ids),
+            project_machines=project.allowed_machines,
+        )
+        for machine, host in known
+    )
+    if machine_ids is not None and not any(choice.allowed for choice in choices):
+        raise InvalidRequestError(
+            "none of the selected machines is trusted and allowed by the project"
+        )
+    with_machines = {machine.host_id for machine, _ in known}
+    return RunPreview(
+        project_id=project.id,
+        project_name=project.name,
+        dataset_id=dataset.id,
+        columns=tuple(spec.name for spec in specs),
+        rows=row_count,
+        cells=row_count * len(specs),
+        models=tags,
+        sample_rows=sample_rows,
+        priority=priority,
+        machines=choices,
+        unprobed_hosts=tuple(
+            host.name for host in fleet.list_hosts(conn) if host.id not in with_machines
+        ),
+        wait_reason=None if any(c.usable for c in choices) else describe_wait(choices),
+        needs=tuple(
+            ModelNeed(
+                spec.name,
+                role,
+                wanted,
+                tuple(
+                    choice.label
+                    for machine, host in known
+                    if (
+                        choice := assess_machine(
+                            machine,
+                            host,
+                            models=wanted,
+                            run_machines=None if machine_ids is None else set(machine_ids),
+                            project_machines=project.allowed_machines,
+                        )
+                    ).usable
+                ),
+            )
+            for spec, mode in zip(specs, modes, strict=True)
+            for role, wanted in calls_of(mode, tags)
+        ),
+    )
+
+
+def create_run(
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    models: Sequence[str],
+    sample_rows: int | None = None,
+    priority: int = 0,
+    machine_ids: Sequence[str] | None = None,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+    max_tries: int = DEFAULT_MAX_TRIES,
+    rows: Sequence[int] | None = None,
+    column_ids: Collection[str] | None = None,
+    version_ids: Mapping[str, str] | None = None,
+    dataset_id: str | None = None,
+    arena_id: str | None = None,
+    arena_label: str | None = None,
+) -> CreatedRun:
+    """Freeze the configuration (I2), materialise the cells and start the run.
+
+    The run is ``draft`` while its cells are written, in chunks, then
+    ``running`` — or ``waiting`` when no trusted machine exists. A creation
+    that was interrupted stays ``draft``; :func:`resume_run` completes it.
+
+    With ``rows``, the cells of exactly those rows are written together with
+    the run, so it is never half made, and it is stored with ``sample_rows`` 0:
+    there is nothing for :func:`resume_run` to complete. ``arena_id`` and
+    ``arena_label`` mark an arena's contender (§21).
+    """
+    if not timeout_s > 0:
+        raise InvalidRequestError("timeout_s must be more than 0")
+    if max_tries < 1:
+        raise InvalidRequestError("max_tries must be 1 or more")
+    with write(conn):
+        preview = preview_run(
+            conn,
+            project_id,
+            models=models,
+            sample_rows=sample_rows,
+            priority=priority,
+            machine_ids=machine_ids,
+            rows=rows,
+            column_ids=column_ids,
+            version_ids=version_ids,
+            dataset_id=dataset_id,
+        )
+        project = projects.get(conn, project_id)
+        assert project is not None  # preview_run checked, in this transaction
+        snapshot = RunSnapshot(
+            columns=tuple(_columns(conn, project_id, column_ids, version_ids)),
+            context_columns=project.context_columns,
+            models=preview.models,
+            machine_ids=tuple(c.machine_id for c in preview.machines if c.allowed),
+            timeout_s=timeout_s,
+            max_tries=max_tries,
+        )
+        run = runs.create_run(
+            conn,
+            project_id,
+            preview.dataset_id,
+            runs.next_run_number(conn, project_id),
+            snapshot,
+            priority=priority,
+            sample_rows=sample_rows if rows is None else 0,
+            arena_id=arena_id,
+            arena_label=arena_label,
+        )
+        if rows is not None:
+            _materialise(conn, run, while_status="draft", only=sorted(set(rows)))
+    if rows is None:
+        _materialise(conn, run, while_status="draft")
+    started = _start(conn, run.id)
+    return CreatedRun(run.id, run.number, started.status, preview)
+
+
+def _latest_columns(conn: sqlite3.Connection, project_id: str) -> list[tuple[str, str, ColumnSpec]]:
+    """``(column_id, version_id, spec)`` of the active columns, by position."""
+    found: list[tuple[str, str, ColumnSpec]] = []
+    for column in columns.list_columns(conn, project_id):
+        version = columns.latest_version(conn, column.id)
+        if version is not None:
+            found.append((column.id, version.id, version.spec))
+    return found
+
+
+def _columns(
+    conn: sqlite3.Connection,
+    project_id: str,
+    column_ids: Collection[str] | None,
+    version_ids: Mapping[str, str] | None,
+) -> list[tuple[str, str, ColumnSpec]]:
+    """The columns a run freezes: :func:`_latest_columns`, or those of
+    ``column_ids``, each in the version ``version_ids`` names for it."""
+    latest = _latest_columns(conn, project_id)
+    known = {column_id for column_id, _, _ in latest}
+    wanted = known if column_ids is None else set(column_ids)
+    unknown = (wanted | set(version_ids or ())) - known
+    if unknown:
+        raise NotFoundError(f"the project has no column with id {sorted(unknown)[0]}")
+    found: list[tuple[str, str, ColumnSpec]] = []
+    for column_id, version_id, spec in latest:
+        if column_id not in wanted:
+            continue
+        pinned = (version_ids or {}).get(column_id)
+        if pinned is not None and pinned != version_id:
+            version = columns.get_version(conn, pinned)
+            if version is None or version.column_id != column_id:
+                raise NotFoundError(f"the column {spec.name!r} has no version with id {pinned}")
+            version_id, spec = version.id, version.spec
+        found.append((column_id, version_id, spec))
+    return found
+
+
+def _materialise(
+    conn: sqlite3.Connection,
+    run: runs.Run,
+    *,
+    while_status: str,
+    only: Sequence[int] | None = None,
+) -> None:
+    """Write the run's missing cells, chunk by chunk, while it has that status.
+
+    Writing only what is missing makes it safe to run twice, so an interrupted
+    or stopped creation can be completed. A cell whose condition no model
+    answer can change is stored ``skipped`` at once, without a call.
+    """
+    total = datasets.count_rows(conn, run.dataset_id)
+    if run.sample_rows is not None:
+        total = min(total, run.sample_rows)
+    if only is not None:
+        total = len(only)
+    spec_columns = run.snapshot.columns
+    if sum(cells.status_counts(conn, run.id).values()) >= total * len(spec_columns):
+        return
+    names = [spec.name for _, _, spec in spec_columns]
+    early = [
+        (column_id, spec.condition)
+        for position, (column_id, _, spec) in enumerate(spec_columns)
+        if spec.condition is not None and spec.condition.field.strip() not in names[:position]
+    ]
+    step = max(1, CHUNK_CELLS // len(spec_columns))
+    for start in range(0, total, step):
+        if only is None:
+            batch = datasets.get_rows(
+                conn, run.dataset_id, offset=start, limit=min(step, total - start)
+            )
+        else:
+            batch = [
+                datasets.get_rows(conn, run.dataset_id, offset=idx, limit=1)[0]
+                for idx in only[start : start + step]
+            ]
+        if not batch:
+            return
+        with write(conn):
+            current = runs.get_run(conn, run.id)
+            if current is None or current.status != while_status:
+                return
+            first, last = batch[0][0], batch[-1][0]
+            existing = cells.cell_ids_in_rows(conn, run.id, first, last)
+            missing = [
+                (idx, column_id, version_id)
+                for idx, _ in batch
+                for column_id, version_id, _ in spec_columns
+                if (idx, column_id) not in existing
+            ]
+            cells.materialise(conn, run.id, missing)
+            if not early or not missing:
+                continue
+            ids = cells.cell_ids_in_rows(conn, run.id, first, last)
+            new = {(idx, column_id) for idx, column_id, _ in missing}
+            for idx, data in batch:
+                for column_id, condition in early:
+                    if (idx, column_id) in new and not evaluate_condition(condition, data):
+                        cells.mark_skipped(conn, ids[idx, column_id], value=skip_value(condition))
+
+
+def _start(conn: sqlite3.Connection, run_id: str) -> runs.Run:
+    """``draft → running``, or ``waiting`` when no trusted machine was found."""
+    with write(conn):
+        run = _require_run(conn, run_id)
+        if run.status != "draft":
+            return run
+        status, reason = "running", None
+        if not run.snapshot.machine_ids:
+            project = projects.get(conn, run.project_id)
+            choices = [
+                assess_machine(
+                    machine,
+                    host,
+                    models=run.snapshot.models,
+                    run_machines=None,
+                    project_machines=project.allowed_machines if project else None,
+                )
+                for machine, host in _fleet(conn)
+            ]
+            if not any(choice.allowed for choice in choices):
+                status, reason = "waiting", describe_wait(choices)
+        runs.set_status(conn, run_id, status, wait_reason=reason, started_at=now())
+        return _require_run(conn, run_id)
+
+
+def skip_value(condition: Condition) -> str:
+    """What a skipped cell holds: the column's default, "N/A" if unset (§6)."""
+    return condition.default.strip() or "N/A"
+
+
+# --- what a person does to a run ----------------------------------------------
+
+
+def pause_run(conn: sqlite3.Connection, run_id: str) -> RunSummary:
+    """Nothing new is leased; requests already sent finish and are recorded."""
+    if runs.pause_run(conn, run_id) is None:
+        _refuse(conn, run_id, done="paused", action="only a running or waiting run can be paused")
+    return run_summary(conn, run_id)
+
+
+def stop_run(conn: sqlite3.Connection, run_id: str) -> RunSummary:
+    """Open cells are cancelled; the engine abandons the requests in flight."""
+    if runs.stop_run(conn, run_id) is None:
+        _refuse(conn, run_id, done="stopped", action="a finished run cannot be stopped")
+    return run_summary(conn, run_id)
+
+
+def resume_run(conn: sqlite3.Connection, run_id: str) -> RunSummary:
+    """Continue a paused, waiting or stopped run, or finish creating a draft."""
+    run = _require_run(conn, run_id)
+    if run.status == "draft":
+        _materialise(conn, run, while_status="draft")
+        _start(conn, run_id)
+    elif run.status in ("paused", "waiting", "stopped"):
+        if run.status == "stopped":  # it may have been stopped while being created
+            _materialise(conn, run, while_status="stopped")
+        if runs.resume_run(conn, run_id) is None:
+            _refuse(conn, run_id, done="running", action="it cannot be resumed now")
+    elif run.status != "running":
+        raise NotAllowedError(
+            f"run {run.number} is {run.status}; use retry failed, or run a cell again"
+        )
+    return run_summary(conn, run_id)
+
+
+def retry_failed(conn: sqlite3.Connection, run_id: str) -> RunSummary:
+    """Failed cells that no person answered go back to ``pending``; a finished
+    run runs again. A paused, waiting or stopped run keeps its status."""
+    run = _require_run(conn, run_id)
+    if run.status == "draft":
+        raise NotAllowedError(f"run {run.number} is still being created")
+    with write(conn):
+        if cells.has_status(conn, run_id, "failed"):
+            runs.retry_failed_run(conn, run_id)
+    return run_summary(conn, run_id)
+
+
+def rerun_cell(conn: sqlite3.Connection, cell_id: int) -> cells.CellView:
+    """Ask a ``done``, ``failed`` or ``skipped`` cell again; its reviews go."""
+    cell = _require_cell(conn, cell_id)
+    run = _require_run(conn, cell.run_id)
+    if run.status == "draft":
+        raise NotAllowedError(f"run {run.number} is still being created")
+    with write(conn):
+        if cells.rerun_cell(conn, cell_id) is None:
+            raise NotAllowedError(
+                f"only a done, failed or skipped cell can be run again; this one is {cell.status}"
+            )
+        votes.clear(conn, cell_id)  # a failed cell's too (§19: a re-run starts over)
+    return _cell_view(conn, cell_id)
+
+
+def review_cell(
+    conn: sqlite3.Connection, cell_id: int, action: str, value: str | None = None
+) -> cells.CellView:
+    """Accept, edit or reject an answer (§5). The stored answer is never
+    overwritten.
+
+    An ``edit`` is checked against the column's type and can answer a ``failed``
+    cell; on a finished run, cells it unblocks make the run ``running`` again.
+    """
+    if action not in reviews.ACTIONS:
+        raise InvalidRequestError(f"unknown review action {action!r}")
+    with write(conn):
+        cell = _require_cell(conn, cell_id)
+        run = _require_run(conn, cell.run_id)
+        allowed = ("done", "skipped", "failed") if action == "edit" else ("done", "skipped")
+        if run.status == "draft" or cell.status not in allowed:
+            raise NotAllowedError(f"a {cell.status} cell cannot take the review {action!r}")
+        stored: str | None = None
+        if action == "edit":
+            if value is None:
+                raise InvalidRequestError("an edit needs a value")
+            spec = next(s for cid, _, s in run.snapshot.columns if cid == cell.column_id)
+            stored = canonical_value(spec, value)
+        reviews.add_review(conn, cell_id, action, stored)
+        if action == "edit":
+            reopen_if_ready(conn, run.id)
+    return _cell_view(conn, cell_id)
+
+
+def reopen_if_ready(conn: sqlite3.Connection, run_id: str) -> bool:
+    """``finished|finished_with_errors → running`` when cells became ready.
+
+    DESIGN §6 does not say this: an ``edit`` of a failed cell unblocks the
+    cells that depend on it, and without it they would never run.
+    """
+    with write(conn):
+        run = runs.get_run(conn, run_id)
+        if run is None or run.status not in _FINISHED:
+            return False
+        if not cells.ready_pending_cells(conn, run_id, limit=1):
+            return False
+        return runs.reopen_finished_run(conn, run_id) is not None
+
+
+def canonical_value(spec: ColumnSpec, value: str) -> str:
+    """A person's answer, checked and written the way a model's would be (§7)."""
+    answer: Any = value
+    if spec.type in (AnswerType.BOOL, AnswerType.CATEGORY):
+        options = ("yes", "no") if spec.type is AnswerType.BOOL else spec.options
+        wanted = value.strip().casefold()
+        matches = [value] if value in options else []
+        matches += [option for option in options if option.casefold() == wanted]
+        if not matches:
+            raise InvalidRequestError(f"{value!r} is not one of {', '.join(options)}")
+        answer = matches[0]
+    elif spec.type in (AnswerType.NUMBER, AnswerType.JSON):
+        try:
+            answer = json.loads(value)
+        except (ValueError, RecursionError) as error:
+            raise InvalidRequestError(f"not valid {spec.type}: {error}") from error
+    reply = CompletionResult(
+        text=json.dumps({"answer": answer}),
+        prompt_tokens=0,
+        completion_tokens=0,
+        thinking_chars=0,
+        elapsed_ms=0,
+        served_by="",
+        model="",
+        finish_reason="stop",
+    )
+    parsed = parse_completion(reply, replace(spec, explain=False))
+    if parsed.value is None:
+        raise InvalidRequestError(parsed.error)
+    return parsed.value
+
+
+def _require_run(conn: sqlite3.Connection, run_id: str) -> runs.Run:
+    run = runs.get_run(conn, run_id)
+    if run is None:
+        raise NotFoundError(f"no run with id {run_id}")
+    return run
+
+
+def _require_cell(conn: sqlite3.Connection, cell_id: int) -> cells.Cell:
+    try:
+        return cells.get_cell(conn, cell_id)
+    except KeyError:
+        raise NotFoundError(f"no cell with id {cell_id}") from None
+
+
+def _cell_view(conn: sqlite3.Connection, cell_id: int) -> cells.CellView:
+    view = cells.get_cell_view(conn, cell_id)
+    if view is None:
+        raise NotFoundError(f"no cell with id {cell_id}")
+    return view
+
+
+def _refuse(conn: sqlite3.Connection, run_id: str, *, done: str, action: str) -> None:
+    """Raise for a refused transition, unless the run already is where it was
+    asked to go: asking twice is not an error."""
+    run = _require_run(conn, run_id)
+    if run.status != done:
+        raise NotAllowedError(f"run {run.number} is {run.status}; {action}")
+
+
+# --- prompts ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CellPrompt:
+    """Exactly what a cell's request carries (§7)."""
+
+    messages: tuple[dict[str, str], ...]
+    schema: dict[str, Any]
+
+
+def max_tokens_for(spec: ColumnSpec) -> int:
+    if spec.max_tokens is not None:
+        return spec.max_tokens
+    return 1024 if spec.think is Think.OFF else 8000
+
+
+def build_prompt(
+    snapshot: RunSnapshot,
+    position: int,
+    input_columns: Sequence[str],
+    row: Mapping[str, str],
+    outputs: Mapping[str, cells.RowCell],
+    *,
+    before_task: Sequence[str] = (),
+    after_task: Sequence[str] = (),
+    extra: Mapping[str, Any] | None = None,
+) -> CellPrompt:
+    """The messages and schema of the column at ``position`` for one row, from
+    the frozen snapshot and the row's effective values so far. The last three
+    arguments add to them: see ``build_messages`` and ``build_schema``."""
+    spec = snapshot.columns[position][2]
+    record, context = record_and_context(snapshot, position, input_columns, row, outputs)
+    condition_context: ConditionContext | None = None
+    condition = spec.condition
+    if condition is not None and condition.send_context:
+        for earlier in range(position):
+            column_id, _, other = snapshot.columns[earlier]
+            cell = outputs.get(column_id)
+            generated = cell is not None and cell.status == "done" and cell.review != "reject"
+            if other.name != condition.field.strip() or cell is None or not generated:
+                continue
+            _, other_context = record_and_context(snapshot, earlier, input_columns, row, outputs)
+            condition_context = ConditionContext(
+                column=other.name,
+                prompt=render_prompt(other.prompt, other_context),
+                answer=cell.effective_value or "",
+                # An edited answer is a person's: the model's reasons for its own
+                # answer do not belong to it.
+                explanation="" if cell.review == "edit" else cell.explanation or "",
+            )
+    return CellPrompt(
+        messages=build_messages(
+            spec,
+            record,
+            context,
+            condition_context,
+            before_task=before_task,
+            after_task=after_task,
+        ),
+        schema=build_schema(spec, extra),
+    )
+
+
+def record_and_context(
+    snapshot: RunSnapshot,
+    position: int,
+    input_columns: Sequence[str],
+    row: Mapping[str, str],
+    outputs: Mapping[str, cells.RowCell],
+) -> tuple[list[tuple[str, str]], dict[str, str]]:
+    """The row as the column at ``position`` may see it: every value so far in
+    display order, and those in its resolved context (§7)."""
+    record = [(name, row.get(name, "")) for name in input_columns]
+    for column_id, _, spec in snapshot.columns[:position]:
+        cell = outputs.get(column_id)
+        if cell is not None and (cell.status in ("done", "skipped") or cell.review == "edit"):
+            record.append((spec.name, cell.effective_value or ""))
+    values = dict(record)
+    names = resolve_context(
+        snapshot.columns[position][2].context,
+        snapshot.context_columns,
+        input_columns,
+        [spec.name for _, _, spec in snapshot.columns[:position]],
+    )
+    return record, {name: values[name] for name in names if name in values}
+
+
+def cell_prompt(conn: sqlite3.Connection, cell_id: int) -> CellPrompt:
+    """The prompt of a cell as it would be sent now (§11 cell detail)."""
+    cell = _require_cell(conn, cell_id)
+    run = _require_run(conn, cell.run_id)
+    dataset = datasets.get_dataset(conn, run.dataset_id)
+    if dataset is None:
+        raise NotFoundError(f"run {run.number} has lost its data")
+    row = datasets.get_rows(conn, dataset.id, offset=cell.row_idx, limit=1)[0][1]
+    position = next(
+        i for i, (column_id, _, _) in enumerate(run.snapshot.columns) if column_id == cell.column_id
+    )
+    outputs = {c.column_id: c for c in cells.row_cells(conn, run.id, cell.row_idx)}
+    additions = first_call_additions(run.snapshot.columns[position][2])
+    return build_prompt(run.snapshot, position, dataset.columns, row, outputs, **additions)
+
+
+# --- RunSummary (§11), computed here and nowhere else --------------------------
+
+
+@dataclass(frozen=True)
+class RunCounts:
+    """``pending`` leaves out ``blocked``, so the parts add up to ``total``."""
+
+    total: int
+    pending: int
+    leased: int
+    done: int
+    skipped: int
+    failed: int
+    blocked: int
+    cancelled: int
+
+
+@dataclass(frozen=True)
+class MachineSummary:
+    id: str
+    name: str
+    state: str
+    """``working``, ``idle``, ``drained``, ``down`` or ``not_allowed``."""
+    in_flight: int
+    slots: int
+    rate_per_min: float
+
+
+@dataclass(frozen=True)
+class RunSummary:
+    id: str
+    project_id: str
+    project_name: str
+    number: int
+    status: str
+    wait_reason: str | None
+    counts: RunCounts
+    needs_review: int
+    rate_per_min: float
+    eta_seconds: int | None
+    started_at: str | None
+    finished_at: str | None
+    machines: tuple[MachineSummary, ...]
+    last_seq: int
+    """The newest change of the run's cells; where an event stream starts."""
+
+
+def run_summary(conn: sqlite3.Connection, run_id: str) -> RunSummary:
+    """The §11 RunSummary. ``dataclasses.asdict`` gives its JSON shape."""
+    run = _require_run(conn, run_id)
+    project = projects.get(conn, run.project_id)
+    # Read before the counts: a change in between is then replayed, not lost.
+    last_seq = cells.last_seq(conn, run_id)
+    found = cells.status_counts(conn, run_id)
+    blocked = len(cells.blocked_pending_cell_ids(conn, run_id)) if found.get("pending") else 0
+    counts = RunCounts(
+        total=sum(found.values()),
+        pending=found.get("pending", 0) - blocked,
+        leased=found.get("leased", 0),
+        done=found.get("done", 0),
+        skipped=found.get("skipped", 0),
+        failed=found.get("failed", 0),
+        blocked=blocked,
+        cancelled=found.get("cancelled", 0),
+    )
+    # The rate is over the last minute, or less for a run younger than that.
+    window = RATE_WINDOW_S
+    if run.started_at is not None:
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(run.started_at)).total_seconds()
+        window = min(RATE_WINDOW_S, max(age, 1.0))
+    moving = run.status in ("running", "waiting", "paused")
+    activity = {a.machine_id: a for a in cells.machine_activity(conn, run_id, RATE_WINDOW_S)}
+
+    def per_minute(done: int) -> float:
+        return round(done * 60.0 / window, 1) if moving else 0.0
+
+    rate = per_minute(sum(a.done_in_window for a in activity.values()))
+    eta: int | None = None
+    if run.status == "running" and rate > 0:
+        eta = round((counts.pending + counts.leased) * 60.0 / rate)
+
+    # A router names the machine only in its reply, so its cells in flight
+    # carry none: a backend that just answered counts as working then.
+    unattributed = activity[None].in_flight if None in activity else 0
+    machines: list[MachineSummary] = []
+    for machine, host in _fleet(conn):
+        choice = assess_machine(
+            machine,
+            host,
+            models=run.snapshot.models,
+            run_machines=run.snapshot.machine_ids or None,
+            project_machines=project.allowed_machines if project else None,
+        )
+        seen = activity.get(machine.id)
+        in_flight = seen.in_flight if seen else 0
+        done = seen.done_in_window if seen else 0
+        if not choice.allowed:
+            state = "not_allowed"
+        elif machine.drained:
+            state = "drained"
+        elif not machine.healthy or not host.enabled:
+            state = "down"
+        elif in_flight or (host.kind == "router" and unattributed and done):
+            state = "working"
+        else:
+            state = "idle"
+        machines.append(
+            MachineSummary(
+                id=machine.id,
+                name=machine.name,
+                state=state,
+                in_flight=in_flight,
+                slots=machine.slots,
+                rate_per_min=per_minute(done),
+            )
+        )
+    return RunSummary(
+        id=run.id,
+        project_id=run.project_id,
+        project_name=project.name if project else "",
+        number=run.number,
+        status=run.status,
+        wait_reason=run.wait_reason,
+        counts=counts,
+        needs_review=cells.count_needs_review(conn, run_id),
+        rate_per_min=rate,
+        eta_seconds=eta,
+        started_at=run.started_at,
+        finished_at=run.finished_at,
+        machines=tuple(machines),
+        last_seq=last_seq,
+    )

@@ -1,4 +1,18 @@
-"""Model providers implementing the Provider protocol: ollama.py, router.py, factory.py.
+"""Model providers implementing the Provider protocol (DESIGN §8, §9).
 
-Filled in by T13 (DESIGN §8 wire format, §9 router contract).
+- ``ollama.py``: one Ollama server is one host with one machine.
+- ``router.py``: the batch door of a fleet router (I8: batch path only).
+- ``factory.py``: ``make_provider(kind, base_url, …)`` for host records.
+- ``_http.py``: private shared wire format and §8 error mapping.
 """
+
+from odt.providers.factory import make_provider
+from odt.providers.ollama import OllamaProvider
+from odt.providers.router import DisallowedBackendError, RouterProvider
+
+__all__ = [
+    "DisallowedBackendError",
+    "OllamaProvider",
+    "RouterProvider",
+    "make_provider",
+]
