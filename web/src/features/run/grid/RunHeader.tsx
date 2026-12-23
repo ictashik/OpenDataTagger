@@ -19,7 +19,7 @@ export function actionLabel(action: RunAction, run: RunSummary): string {
 
 function pace(run: RunSummary): string {
   if (run.status !== "running") return "";
-  const left = run.eta_seconds === null ? "" : ` · ~${formatDuration(run.eta_seconds)} left`;
+  const left = run.eta_seconds === null ? "" : ` · ~${formatDuration(run.eta_seconds)}`;
   return `${formatCount(run.rate_per_min)} cells/min${left}`;
 }
 
@@ -43,7 +43,7 @@ export function RunHeader() {
         <StatusBadge kind="run" status={run.status} />
         <ProgressBar
           label="Run progress"
-          className="w-40"
+          className="hidden w-28 xl:flex"
           total={total}
           segments={[
             { value: answered, tone: "ok" },
@@ -54,7 +54,9 @@ export function RunHeader() {
         <span>
           {formatCount(answered)} / {formatCount(total)} cells
         </span>
-        <span className="text-muted">{pace(run)}</span>
+        <span className="text-muted" title="Rate and time left">
+          {pace(run)}
+        </span>
         <span aria-hidden className="flex-1" />
         {run.needs_review > 0 && (
           <Link to="?filter=flagged" replace className="rounded-full text-attention">
