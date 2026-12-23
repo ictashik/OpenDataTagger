@@ -14,6 +14,7 @@ import { ColumnPanels } from "@/shell/ColumnPanels";
 import { ColumnEditor } from "./ColumnEditor";
 import { ColumnList } from "./ColumnList";
 import { draftFrom, EMPTY_DRAFT, toSpec, type Column, type Draft } from "./form";
+import { ImportConfig } from "./ImportConfig";
 import { PreviewPane } from "./PreviewPane";
 
 const NEW = "new";
@@ -337,6 +338,7 @@ export default function ColumnsPage() {
                     so prompts can use its columns.
                   </EmptyState>
                 )}
+                <ImportConfig projectId={p.id} />
                 <Workspace project={p} columns={list} />
               </>
             )}

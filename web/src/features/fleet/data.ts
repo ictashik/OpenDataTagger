@@ -18,6 +18,16 @@ export function useHosts() {
   });
 }
 
+/** Cells answered and tokens used, per machine that has done anything. */
+export function useUsage() {
+  return useQuery({
+    queryKey: ["fleet", "usage"],
+    queryFn: () => unwrap(api.GET("/api/machines/usage")),
+    // Counted over every run there is: not on every probe.
+    refetchInterval: 15_000,
+  });
+}
+
 /** A change to the fleet: reload it afterwards, however it went. */
 export function useFleetMutation<Variables, Result>(
   mutationFn: (variables: Variables) => Promise<Result>,

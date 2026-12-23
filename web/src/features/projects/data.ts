@@ -46,6 +46,21 @@ export function uploadDataset(projectId: string, file: File) {
   );
 }
 
+/** A v1 config file: its output columns are added after the project's own. */
+export function uploadConfig(projectId: string, file: File) {
+  return unwrap(
+    api.POST("/api/projects/{project_id}/config", {
+      params: { path: { project_id: projectId } },
+      body: { file: file.name },
+      bodySerializer: () => {
+        const form = new FormData();
+        form.append("file", file);
+        return form;
+      },
+    }),
+  );
+}
+
 export function isActive(status: string): boolean {
   return status === "running" || status === "waiting" || status === "draft";
 }

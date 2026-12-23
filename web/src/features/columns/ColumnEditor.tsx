@@ -56,6 +56,8 @@ export function ColumnEditor({
         ? available.filter((c) => draft.context.includes(c))
         : defaults;
   const hidden = unfilled(draft.prompt, [...available, ...later], visible);
+  /** What the prompt names and this column could see. */
+  const named = available.filter((name) => draft.prompt.includes(`{${name}}`));
 
   const insert = (name: string) => {
     const box = prompt.current;
@@ -238,6 +240,16 @@ export function ColumnEditor({
             )}
           </div>
         )}
+        <div>
+          <Button
+            size="sm"
+            disabled={named.length === 0}
+            title={named.length === 0 ? "The prompt names no column: write {Column} in it" : undefined}
+            onClick={() => onChange({ ...draft, contextMode: "chosen", context: named })}
+          >
+            Choose the columns the prompt names
+          </Button>
+        </div>
       </fieldset>
 
       <fieldset className="grid gap-2">

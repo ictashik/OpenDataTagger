@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { column, fakeApi, project } from "@/features/projects/fakeApi";
+import { column, fakeApi, fakeFormData, project } from "@/features/projects/fakeApi";
 import { renderApp } from "@/test/renderApp";
 import { draftFrom, EMPTY_DRAFT, toSpec } from "./form";
 
@@ -117,5 +117,82 @@ describe("the column editor", () => {
         { archived: false, position: 0 },
       ]),
     );
+  });
+});
+
+describe("context from the prompt", () => {
+  it("chooses exactly the columns the prompt names", async () => {
+    const user = userEvent.setup();
+    const one = column("c1", "animal", { prompt: "About {notes}, {nothing}." });
+    const calls = fakeApi({
+      "GET /api/projects/p1": project,
+      "GET /api/projects/p1/columns": [one],
+      "PATCH /api/columns/c1": one,
+      "POST /api/projects/p1/preview": preview,
+    });
+    renderApp("/projects/p1/columns");
+    const button = await screen.findByRole("button", { name: "Choose the columns the prompt names" });
+    await user.click(button);
+    expect(screen.getByRole("radio", { name: "Only the columns I choose" })).toBeChecked();
+    const group = screen.getByRole("group", { name: "Context columns" });
+    expect(within(group).getByRole("checkbox", { name: "notes" })).toBeChecked();
+    expect(within(group).getByRole("checkbox", { name: "title" })).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "PATCH")?.body).toMatchObject({ context: ["notes"] }),
+    );
+  });
+
+  it("is not offered when the prompt names no column", async () => {
+    fakeApi({
+      "GET /api/projects/p1": project,
+      "GET /api/projects/p1/columns": [column("c1", "animal", { prompt: "Say {other}." })],
+      "POST /api/projects/p1/preview": preview,
+    });
+    renderApp("/projects/p1/columns");
+    expect(
+      await screen.findByRole("button", { name: "Choose the columns the prompt names" }),
+    ).toBeDisabled();
+  });
+});
+
+describe("importing a config file", () => {
+  const file = () => new File(["OutputColumn,PromptTemplate"], "config.csv", { type: "text/csv" });
+
+  it("adds its columns to the project and says so", async () => {
+    const user = userEvent.setup();
+    const appended = fakeFormData();
+    const saved: unknown[] = [];
+    fakeApi({
+      "GET /api/projects/p1": project,
+      "GET /api/projects/p1/columns": () => saved,
+      "POST /api/projects/p1/config": () => {
+        saved.push(column("c1", "imported"));
+        return { columns: saved, warnings: [] };
+      },
+      "POST /api/projects/p1/preview": preview,
+    });
+    renderApp("/projects/p1/columns");
+    await user.upload(await screen.findByLabelText("Config file"), file());
+    expect(await screen.findByText("Added 1 column.")).toHaveAttribute("role", "status");
+    expect(await screen.findByRole("textbox", { name: "Name" })).toHaveValue("imported");
+    expect(appended).toEqual([["file", expect.objectContaining({ name: "config.csv" })]]);
+  });
+
+  it("says why a file was refused", async () => {
+    const user = userEvent.setup();
+    fakeFormData();
+    fakeApi({
+      "GET /api/projects/p1": project,
+      "GET /api/projects/p1/columns": [],
+      "POST /api/projects/p1/config": Response.json(
+        { detail: "the project already has these columns: 'a'" },
+        { status: 409 },
+      ),
+    });
+    renderApp("/projects/p1/columns");
+    await user.upload(await screen.findByLabelText("Config file"), file());
+    expect(await screen.findByRole("alert")).toHaveTextContent("already has these columns");
+    expect(screen.queryByText(/^Added/)).not.toBeInTheDocument();
   });
 });

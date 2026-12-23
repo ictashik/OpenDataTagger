@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import sqlite3
 import zipfile
 from collections.abc import Sequence
@@ -30,8 +31,13 @@ from odt.ingest.errors import IngestError
 #: The upload limit of DESIGN §15.
 MAX_BYTES = 50 * 1024 * 1024
 
-#: A workbook is a zip: refuse one that unpacks to more than this times the limit.
-_XLSX_EXPANSION = 20
+#: A workbook is a zip, and an upload is not trusted. It may unpack to this many
+#: times the size limit, hold this many times the limit of text (one stored text
+#: can fill any number of cells), Excel's number of rows, and this many cells.
+_XLSX_EXPANSION = 10
+_XLSX_TEXT = 4
+_XLSX_MAX_ROWS = 1_048_576
+_XLSX_MAX_CELLS = 10_000_000
 
 _ZIP_MAGIC = b"PK\x03\x04"
 _XLS_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -167,22 +173,63 @@ def _excel_text(value: Any) -> str:
     return str(value)
 
 
+def _unpacked(data: bytes, limit: int) -> io.BytesIO:
+    """The workbook's zip again, unpacked and stored, at most ``limit`` bytes.
+
+    The sizes a zip declares do not bound what reading a part in one go expands
+    to. Here every part is read in chunks and cut at its declared size, and
+    openpyxl is given only that.
+    """
+    copy = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source:
+        parts = {part.filename: part for part in source.infolist()}
+        if sum(part.file_size for part in parts.values()) > limit:
+            raise IngestError("the workbook unpacks to far more than the size limit")
+        with zipfile.ZipFile(copy, "w") as target:
+            for name, part in parts.items():
+                with source.open(part) as read, target.open(name, "w") as written:
+                    shutil.copyfileobj(read, written, 1 << 20)
+    return copy
+
+
+def _sheet_rows(sheet: Any, max_bytes: int) -> list[list[str]]:
+    """The non-empty rows of a worksheet, as strings, without trailing empties."""
+    # The sheet's own claim about its size may be wrong: it would cut data off.
+    sheet.reset_dimensions()
+    found: list[list[str]] = []
+    width = seen = text = 0
+    for number, values in enumerate(sheet.iter_rows(values_only=True), start=1):
+        if number > _XLSX_MAX_ROWS:
+            raise IngestError(f"the worksheet has more than {_XLSX_MAX_ROWS:,} rows")
+        seen += len(values)
+        if seen > _XLSX_MAX_CELLS:
+            raise IngestError(f"the worksheet has more than {_XLSX_MAX_CELLS:,} cells")
+        cells = [_excel_text(value) for value in values]
+        while cells and cells[-1] == "":
+            cells.pop()
+        if not cells:
+            continue
+        text += sum(map(len, cells))
+        if text > max_bytes * _XLSX_TEXT:
+            raise IngestError("the worksheet holds far more text than the size limit")
+        found.append(cells)
+        width = max(width, len(cells))
+        if width * len(found) > _XLSX_MAX_CELLS:  # short rows are padded to the widest
+            raise IngestError(f"the worksheet has more than {_XLSX_MAX_CELLS:,} cells")
+    return found
+
+
 def _read_xlsx(data: bytes, max_bytes: int) -> Table:
     """The first worksheet, with the header in its first non-empty row."""
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            unpacked = sum(entry.file_size for entry in archive.infolist())
-        if unpacked > max_bytes * _XLSX_EXPANSION:
-            raise IngestError("the workbook unpacks to far more than the size limit")
-        book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        book = openpyxl.load_workbook(
+            _unpacked(data, max_bytes * _XLSX_EXPANSION),
+            read_only=True,
+            data_only=True,
+            keep_links=False,
+        )
         try:
-            found: list[list[str]] = []
-            for values in book.worksheets[0].iter_rows(values_only=True):
-                cells = [_excel_text(value) for value in values]
-                while cells and cells[-1] == "":
-                    cells.pop()
-                if cells:
-                    found.append(cells)
+            found = _sheet_rows(book.worksheets[0], max_bytes)
         finally:
             book.close()
     except IngestError:
