@@ -36,6 +36,10 @@ def _print_machines(machines: dict[str, Any]) -> None:
         print(f"  {excluded['name']}: excluded: {excluded['reason']}")
 
 
+def _names(columns: list[str]) -> str:
+    return ", ".join(map(repr, columns))
+
+
 def _print_skipped(skipped: list[dict[str, str]]) -> None:
     for item in skipped:
         print(f"  skipped {item['path']}: {item['reason']}")
@@ -62,11 +66,15 @@ def _print_preview(preview: dict[str, Any]) -> None:
             models = " or ".join(need["models"])
             print(f"  {need['column']}, {need['role']}: {models}: {said}")
     _print_skipped(preview["skipped_files"])
+    if preview["will_archive"]:
+        print(f"\nNot in the plan, so submit would archive: {_names(preview['will_archive'])}")
 
 
 def _print_submitted(result: dict[str, Any]) -> None:
     run = result["run"]
     print(f"Project {result['project']['name']} ({result['project']['id']}).")
+    if result["archived"]:
+        print(f"Archived, as the plan does not list them: {_names(result['archived'])}.")
     for gold in result["gold"]:
         line = f"Gold of {gold['column']!r}: {gold['stored']} labels stored as {gold['source']}"
         if gold["kept_human"]:
