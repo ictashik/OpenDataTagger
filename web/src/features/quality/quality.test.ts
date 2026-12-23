@@ -39,6 +39,8 @@ const cascade: QualityDraft = {
   voters: "",
   minAgree: "",
   by: "",
+  checkThink: "low",
+  checkTokens: "",
 };
 
 describe("tagsOf", () => {
@@ -82,6 +84,21 @@ describe("draftOf and buildQuality", () => {
   it("round-trips a verify", () => {
     const quality = { verify: { by: ["checker"] } };
     expect(buildQuality(draftOf({ quality }))).toEqual(quality);
+  });
+
+  it("round-trips the checker's own thinking and token limit, leaving the defaults unsaid", () => {
+    const quality = { verify: { by: ["checker"], think: "off", max_tokens: 2048 } };
+    const draft = draftOf({ quality });
+    expect([draft.checkThink, draft.checkTokens]).toEqual(["off", "2048"]);
+    expect(buildQuality(draft)).toEqual(quality);
+    expect(draftOf({ quality: { verify: { by: ["a"] } } }).checkThink).toBe("low");
+    expect(buildQuality(draftOf({ quality: { verify: { by: ["a"], think: "low" } } }))).toEqual({
+      verify: { by: ["a"] },
+    });
+    // A limit that is no number is left to the server to refuse.
+    expect(buildQuality({ ...draft, checkTokens: "many" })).toEqual({
+      verify: { by: ["checker"], think: "off", max_tokens: "many" },
+    });
   });
 
   it("reads an unknown shape as no mode, and knows it is unknown", () => {
@@ -137,6 +154,16 @@ describe("warningsOf", () => {
     expect(warningsOf({ ...cascade, mode: "verify" }, spec())).toEqual([
       "Verify needs at least one model to check the answer.",
     ]);
+  });
+
+  it("warns when the checker's token limit is no limit", () => {
+    const verify = { ...cascade, mode: "verify" as const, by: "a" };
+    expect(warningsOf({ ...verify, checkTokens: "512" }, spec())).toEqual([]);
+    for (const checkTokens of ["0", "1.5", "many", "200001"]) {
+      expect(warningsOf({ ...verify, checkTokens }, spec())).toEqual([
+        "The checker's token limit is a whole number from 1 to 200000.",
+      ]);
+    }
   });
 
   it("warns when how many must agree is out of range", () => {
