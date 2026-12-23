@@ -1,9 +1,9 @@
 """The ``odt`` command line (DESIGN §12).
 
 Commands only read or change the database; the engine does the work. ``host
-add``, ``host probe`` and ``run`` (when no engine is running) also probe hosts,
-and ``engine`` and ``run --wait`` run the engine itself. ``serve`` belongs to
-``odt.api.serve``.
+add``, ``host probe``, ``bench`` and ``run`` (when no engine is running) also
+probe hosts, ``bench`` sends made-up cells of its own, and ``engine`` and
+``run --wait`` run the engine itself. ``serve`` belongs to ``odt.api.serve``.
 
 The exit code is 0 only on success, 1 on a failure and 2 on a usage error.
 """
@@ -15,17 +15,20 @@ import asyncio
 import contextlib
 import dataclasses
 import importlib
-import json
 import logging
 import signal
 import sqlite3
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any, TextIO, TypeAlias
+from typing import Any, TextIO
 from urllib.parse import urlsplit
 
+from odt.commands import CliError, Subparsers, register_all
+from odt.commands import database as _database
+from odt.commands import find_project as _find_project
+from odt.commands import print_json as _print_json
 from odt.contracts import ColumnSpec
 from odt.db import repo_columns, repo_datasets, repo_fleet, repo_projects, repo_runs, write
 from odt.engine import (
@@ -38,7 +41,6 @@ from odt.engine import (
     create_run,
     default_data_dir,
     engine_is_running,
-    open_database,
     pause_run,
     preview_run,
     probe_host,
@@ -48,6 +50,7 @@ from odt.engine import (
     run_summary,
     stop_run,
 )
+from odt.engine.bench import DEFAULT_CELLS, MachineBench, as_json, run_bench
 from odt.ingest import (
     FORMATS,
     IngestError,
@@ -74,27 +77,7 @@ _NO_ENGINE = (
 )
 
 
-class CliError(Exception):
-    """A command that cannot be carried out. The message is for a person."""
-
-
-Subparsers: TypeAlias = "argparse._SubParsersAction[argparse.ArgumentParser]"
-
-
 # --- small things -------------------------------------------------------------
-
-
-@contextlib.contextmanager
-def _database() -> Iterator[sqlite3.Connection]:
-    conn = open_database()
-    try:
-        yield conn
-    finally:
-        conn.close()
-
-
-def _print_json(value: Any) -> None:
-    print(json.dumps(value, indent=2, ensure_ascii=False))
 
 
 def _table(headers: Sequence[str], rows: Sequence[Sequence[object]], out: TextIO) -> None:
@@ -136,19 +119,6 @@ def _find_machine(conn: sqlite3.Connection, label: str) -> repo_fleet.Machine:
         listed = ", ".join(sorted(known)) or "none yet"
         raise CliError(f"there is no machine {label!r} (HOST/MACHINE); the machines are: {listed}")
     return known[label]
-
-
-def _find_project(conn: sqlite3.Connection, ref: str) -> repo_projects.Project:
-    found = repo_projects.get(conn, ref)
-    if found is not None:
-        return found
-    named = [p for p in repo_projects.list_projects(conn) if p.name == ref]
-    if len(named) == 1:
-        return named[0]
-    if named:
-        ids = ", ".join(p.id for p in named)
-        raise CliError(f"{len(named)} projects are called {ref!r}; use an id: {ids}")
-    raise CliError(f"there is no project {ref!r}; see odt project list")
 
 
 def _all_runs(conn: sqlite3.Connection) -> list[repo_runs.Run]:
@@ -626,6 +596,68 @@ def _export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _bench_row(found: MachineBench) -> list[object]:
+    replies = found.ok + found.invalid
+    return [
+        found.machine,
+        found.slots,
+        f"{found.ok}/{found.cells}",
+        f"{found.invalid_rate:.0%}",
+        found.failed,
+        found.cells_per_min,
+        "-" if found.median_ms is None else found.median_ms,
+        round(found.prompt_tokens / replies) if replies else "-",
+        round(found.completion_tokens / replies) if replies else "-",
+        "-" if found.warmup_ms is None else f"{found.warmup_ms / 1000:.1f}",
+    ]
+
+
+def _bench(args: argparse.Namespace) -> int:
+    if engine_is_running():
+        print(
+            "odt: warning: an engine is running; if it is working, these numbers are low",
+            file=sys.stderr,
+        )
+    with _database() as conn:
+        report = asyncio.run(
+            run_bench(
+                conn,
+                args.model,
+                args.cells,
+                on_start=lambda label: print(f"measuring {label} ...", file=sys.stderr, flush=True),
+            )
+        )
+    if args.json:
+        _print_json({"odt": version("odt")} | as_json(report))
+    else:
+        print(f"model {report.model}, {report.cells} synthetic cells on each machine")
+        if report.machines:
+            _table(
+                ["MACHINE", "SLOTS", "OK", "INVALID", "FAILED", "CELLS/MIN", "MEDIAN MS"]
+                + ["TOKENS IN", "TOKENS OUT", "WARM-UP S"],
+                [_bench_row(found) for found in report.machines],
+                sys.stdout,
+            )
+        for skipped in report.skipped:
+            print(f"not measured: {skipped.machine}: {skipped.reason}")
+    for found in report.machines:
+        if found.error is not None:
+            why = f"given up ({found.stopped})" if found.stopped else "a call failed"
+            print(f"odt: {found.machine}: {why}: {found.error}", file=sys.stderr)
+        if found.busy:
+            print(f"odt: {found.machine}: was busy {found.busy} times", file=sys.stderr)
+        if found.reasoning:
+            print(
+                f"odt: warning: {found.machine}: {found.reasoning} replies carried reasoning"
+                " although thinking was off",
+                file=sys.stderr,
+            )
+    if not report.machines:
+        print("odt: no machine was measured; see odt host list", file=sys.stderr)
+        return 1
+    return 0 if all(found.ok and not found.stopped for found in report.machines) else 1
+
+
 def _engine(args: argparse.Namespace) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr
@@ -734,10 +766,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--provenance", action="store_true", help="add the machine and model of every value"
     )
 
+    bench = _command(commands, "bench", _bench, "cells per minute for each machine")
+    bench.add_argument("--model", required=True, help="a model tag")
+    bench.add_argument(
+        "--cells", type=_positive, default=DEFAULT_CELLS, help="synthetic cells per machine"
+    )
+
     importer = _command(commands, "import-v1", _import_v1, "bring over the projects of v1")
     importer.add_argument("folder", metavar="PATH/TO/AthensMT")
 
     add_agent_parsers(commands)
+    register_all(commands)
     _add_serve(commands)
     return parser
 

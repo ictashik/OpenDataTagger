@@ -372,3 +372,35 @@ async def test_prompts_too_large_for_a_big_run_are_not_all_read_every_tick(
         first = built
         await asyncio.sleep(0.5)  # about 25 ticks
     assert 0 < first < 4000 and built == first
+
+
+async def test_a_machine_that_fails_at_once_does_not_use_up_the_tries_of_the_cells(
+    conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
+) -> None:
+    good = await fleet.add("good")
+    bad = await fleet.add("bad")
+    good.completion_delay_s = 0.1
+    bad.fail_nth, bad.fail_completions_only = 1, True
+    project = make_project(conn, [spec("a")], rows=16)
+    created = create_run(conn, project, models=[MODEL])
+
+    await finish(data_dir, created.run_id)
+
+    assert counts(conn, created.run_id) == {"done": 16}
+    assert {v.machine for v in cell_views(conn, created.run_id)} == {"good"}
+    # Two in a row and it is left alone, however many cells are waiting.
+    assert len(completions(bad)) <= 3
+
+
+async def test_the_only_machine_is_not_rested_when_it_fails(
+    conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
+) -> None:
+    only = await fleet.add("only")
+    only.fail_nth, only.fail_completions_only = 1, True
+    project = make_project(conn, [spec("a")], rows=6)
+    created = create_run(conn, project, models=[MODEL])
+
+    await finish(data_dir, created.run_id, timeout=5)
+
+    assert counts(conn, created.run_id) == {"failed": 6}
+    assert status(conn, created.run_id) == "finished_with_errors"

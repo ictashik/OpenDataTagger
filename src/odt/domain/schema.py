@@ -17,6 +17,7 @@ A column's ``json_schema`` is written as a whole document but sent as the
 references to keep them pointing inside it.
 """
 
+from collections.abc import Mapping
 from typing import Any
 
 from odt.contracts import AnswerType, ColumnSpec
@@ -69,8 +70,12 @@ def answer_schema(spec: ColumnSpec) -> dict[str, Any]:
             return {"type": "string"}
 
 
-def build_schema(spec: ColumnSpec) -> dict[str, Any]:
-    """The full response schema sent to the model for one cell (DESIGN §7)."""
+def build_schema(spec: ColumnSpec, extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The full response schema sent to the model for one cell (DESIGN §7).
+
+    ``extra`` names further required properties and their schemas, after
+    ``answer`` and ``explanation`` (§20's ``sure``).
+    """
     answer = answer_schema(spec)
     if spec.type is AnswerType.JSON:
         answer = _rebase_refs(answer)
@@ -79,6 +84,9 @@ def build_schema(spec: ColumnSpec) -> dict[str, Any]:
     if spec.explain:
         properties["explanation"] = {"type": "string"}
         required.append("explanation")
+    for name, schema in (extra or {}).items():
+        properties[name] = schema
+        required.append(name)
     return {
         "type": "object",
         "properties": properties,

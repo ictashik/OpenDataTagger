@@ -88,7 +88,7 @@ def delete_project(project_id: str, state: State) -> None:
     """Refused while a run is working: stop it first."""
     with state.db() as conn, write(conn):
         project_or_404(conn, project_id)
-        for run in repo_runs.list_runs(conn, project_id):
+        for run in repo_runs.list_runs(conn, project_id, arenas=True):
             if run.status in ("running", "waiting") or repo_cells.status_counts(conn, run.id).get(
                 "leased"
             ):
