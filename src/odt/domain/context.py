@@ -77,13 +77,16 @@ def column_dependencies(
     input_columns: Sequence[str],
     earlier_outputs: Sequence[str],
     condition_field: str = "",
+    image_inputs: Sequence[str] = (),
 ) -> tuple[str, ...]:
     """The earlier output columns this cell must wait for (DESIGN §6).
 
     Earlier output columns in the resolved context, plus ``condition_field``
-    when it names an earlier output. A condition field naming an input column
-    or a later output column is not a dependency here: input columns are
-    always present, and depending on a later column would be a cycle.
+    when it names an earlier output, and the earlier outputs among
+    ``image_inputs``, whose images go with the call (§22). A condition field or
+    image input naming an input column or a later output column is not a
+    dependency here: input columns are always present, and depending on a later
+    column would be a cycle.
     """
     resolved = set(resolve_context(spec_context, project_context, input_columns, earlier_outputs))
     earlier = set(earlier_outputs)
@@ -93,7 +96,8 @@ def column_dependencies(
         if name in resolved and name not in seen:
             seen.add(name)
             deps.append(name)
-    field = condition_field.strip()
-    if field and field in earlier and field not in seen:
-        deps.append(field)
+    for name in (condition_field.strip(), *image_inputs):
+        if name in earlier and name not in seen:
+            seen.add(name)
+            deps.append(name)
     return tuple(deps)
