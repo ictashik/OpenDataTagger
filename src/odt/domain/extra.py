@@ -37,6 +37,8 @@ _IMAGE_KEYS = (
     "format",
     "check",
 )
+#: v1 kept a model hub token beside the image settings. None is stored (§22).
+_TOKEN = "hf_token"
 
 
 class ExtraError(ValueError):
@@ -86,6 +88,25 @@ def is_image(spec: ColumnSpec) -> bool:
     return spec.extra.get("image") is not None or bool(
         str(spec.extra.get("ImageParams") or "").strip()
     )
+
+
+def holds_token(spec: ColumnSpec) -> bool:
+    """Whether the column's image settings carry a model hub token."""
+    image = spec.extra.get("image")
+    if isinstance(image, Mapping) and _TOKEN in image:
+        return True
+    params = spec.extra.get("ImageParams")
+    return _TOKEN in str(params or "") or _TOKEN in _json_object(params)
+
+
+def without_token(params: str) -> str:
+    """v1's ``ImageParams`` without its token; unchanged when it names none.
+    Text that cannot be read is dropped whole."""
+    found = dict(_json_object(params))
+    if _TOKEN not in params and _TOKEN not in found:
+        return params
+    found.pop(_TOKEN, None)
+    return json.dumps(found)
 
 
 def image_of(spec: ColumnSpec) -> ImageSettings | None:

@@ -406,6 +406,8 @@ async def test_an_image_column_brought_over_from_v1_runs(
     )
     [imported] = import_v1(conn, old).projects
     assert imported.status == "imported" and imported.warnings == ()
+    [stored] = conn.execute("SELECT spec FROM column_versions").fetchall()
+    assert "synthetic-not-a-token" not in stored[0] and "hf_token" not in stored[0]  # §22
 
     run = create_run(conn, imported.project_id, models=[])
     await finish(data_dir, run.run_id)

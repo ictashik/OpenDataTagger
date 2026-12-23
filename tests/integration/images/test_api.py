@@ -319,3 +319,29 @@ def test_the_zip_command(
     missing = tmp_path / "none.zip"
     assert cli.main(["images", "zip", "nope-nope", "--out", str(missing)]) != 0
     assert not missing.exists()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"image": {"model": MODEL, "hf_token": "synthetic-not-a-token"}},
+        {"ImageParams": '{"model": "m", "hf_token": "synthetic-not-a-token"}'},
+        {"ImageParams": {"model": "m", "hf_token": "synthetic-not-a-token"}},
+    ],
+)
+def test_a_model_hub_token_is_never_saved_in_a_column(
+    client: TestClient, conn: sqlite3.Connection, extra: dict[str, Any]
+) -> None:
+    project = make_project(conn, [picture()], rows=1)
+    [column] = ok(client, "GET", f"/api/projects/{project}/columns")
+
+    created = client.post(
+        f"/api/projects/{project}/columns",
+        json={"name": "other", "prompt": "p", "explain": False, "extra": extra},
+    )
+    changed = client.patch(f"/api/columns/{column['id']}", json={"extra": extra})
+
+    assert (created.status_code, changed.status_code) == (422, 422)
+    assert "token" in created.json()["detail"]
+    stored = conn.execute("SELECT spec FROM column_versions").fetchall()
+    assert not any("synthetic-not-a-token" in row[0] for row in stored)
