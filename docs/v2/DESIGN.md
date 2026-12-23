@@ -528,6 +528,8 @@ GET    /api/runs/{id}                       RunSummary
 POST   /api/runs/{id}/pause|resume|stop|retry-failed
 GET    /api/runs/{id}/rows?filter=all|failed|blocked|flagged&offset&limit    → {total, row_idx[]}
 GET    /api/runs/{id}/cells?row_from&row_to → CellView[] for those rows
+GET    /api/runs/{id}/columns               → {inputs[], outputs: [{id, version_id, spec}]} as the run froze them
+GET    /api/runs/{id}/data?offset&limit     → the rows of the run's own dataset (not the project's newest)
 GET    /api/cells/{id}                      CellView + attempts + prompt
 POST   /api/cells/{id}/rerun
 POST   /api/cells/{id}/review               {action, value?}
@@ -541,7 +543,7 @@ GET    /api/status                          small payload for the phone: active 
 ```
 RunSummary = {id, project_id, project_name, number, status, wait_reason,
   counts: {total, pending, leased, done, skipped, failed, blocked, cancelled},
-  needs_review, rate_per_min, eta_seconds, started_at, finished_at,
+  needs_review, rate_per_min, eta_seconds, started_at, finished_at, last_seq,
   machines: [{id, name, state: "working"|"idle"|"drained"|"down"|"not_allowed", in_flight, slots, rate_per_min}]}
 CellView = {id, row_idx, column_id, status, blocked, value, effective_value, explanation,
   machine, model, prompt_tokens, completion_tokens, elapsed_ms, tries, error, seq,
@@ -550,6 +552,8 @@ CellView = {id, row_idx, column_id, status, blocked, value, effective_value, exp
 
 SSE: event `summary` (a RunSummary) once a second; event `cells` `{seq, cells:[CellView]}` (at most 500 per
 message) when cells changed since `since`; the SSE `id` is that `seq`, and the client reconnects with it.
+`last_seq` is the highest `seq` of the run's cells (0 for none): a client reads the summary, then opens the
+stream with `since=last_seq`, then loads rows, and misses nothing.
 `needs_review` counts cells with a `flag` and no review. It stays 0, and hidden, until M3.
 TypeScript types are generated from the server's OpenAPI document. Do not write them by hand.
 
