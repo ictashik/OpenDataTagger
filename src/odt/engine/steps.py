@@ -23,7 +23,14 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Protocol
 
-from odt.contracts import ColumnSpec, CompletionResult, RunSnapshot, Think
+from odt.contracts import (
+    ColumnSpec,
+    CompletionResult,
+    Outcome,
+    ProviderError,
+    RunSnapshot,
+    Think,
+)
 from odt.db.repo_cells import RowCell
 from odt.db.repo_votes import Ballot, Provenance, Vote
 from odt.domain import ParsedAnswer, parse_completion
@@ -49,6 +56,8 @@ class CellState:
     """Attempts that cost the cell a try so far."""
     seed: int | None = None
     """``cells.seed``: the wanted seed of an image cell (§22)."""
+    before_task: tuple[str, ...] = ()
+    """Blocks every message about this cell shows before ``Task:`` (§23)."""
 
     @property
     def spec(self) -> ColumnSpec:
@@ -57,6 +66,8 @@ class CellState:
     def prompt(self, **additions: Any) -> CellPrompt:
         """The §7 messages and schema of this cell, with ``additions`` as
         :func:`~odt.engine.runs.build_prompt` takes them."""
+        if self.before_task:
+            additions["before_task"] = (*self.before_task, *additions.get("before_task", ()))
         return self.build(
             self.snapshot,
             self.position,
@@ -101,6 +112,9 @@ class Call:
     prepare: Callable[[], Awaitable[Call]] | None = None
     """Awaited just before sending, for a call that needs a request of its own
     first (retrieval). A ``ProviderError`` from it is a failed attempt."""
+    reserve_chars: int = 0
+    """Characters ``prepare`` may add to the messages: the size a machine's
+    context must hold before they are known."""
     timeout_s: float | None = None
     """The least this call is waited for, when longer than the run's timeout."""
     sources: tuple[str, ...] | None = None
@@ -109,6 +123,27 @@ class Call:
     """``keep(result, data_dir, project_id)``, for a valid answer that is more
     than text: write it down and say what the cell's value is (§22). Runs in a
     thread of its own; an exception fails the attempt (I1)."""
+
+
+class PrepareError(ProviderError):
+    """``Call.prepare`` failed: a request the call needs first, not the call
+    itself. The machine that was to take the call did nothing, so it is not
+    blamed."""
+
+    def __init__(
+        self,
+        outcome: Outcome,
+        message: str,
+        *,
+        lost_machine: str | None = None,
+        systemic: bool = True,
+    ) -> None:
+        super().__init__(outcome, message)
+        self.lost_machine = lost_machine
+        """The id of a machine that could not be reached for it."""
+        self.systemic = systemic
+        """False when only this cell can fail this way, so that three such
+        cells do not pause the run."""
 
 
 @dataclass(frozen=True)

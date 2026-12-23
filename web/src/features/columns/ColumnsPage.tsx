@@ -13,6 +13,7 @@ import { StartRunDialog } from "@/features/projects/StartRunDialog";
 import { ColumnPanels } from "@/shell/ColumnPanels";
 import { ColumnEditor } from "./ColumnEditor";
 import { ColumnList } from "./ColumnList";
+import { optionsSource } from "@/features/references/lookup";
 import { draftFrom, EMPTY_DRAFT, toSpec, type Column, type Draft } from "./form";
 import { ImportConfig } from "./ImportConfig";
 import { PreviewPane } from "./PreviewPane";
@@ -43,9 +44,16 @@ function Editing({
   const saved = column ? draftFrom(column.spec) : EMPTY_DRAFT;
   const [draft, setDraft] = useState<Draft>(saved);
   const [tried, setTried] = useState(false);
+  // A panel may change the saved options (§23): the editor's copy follows.
+  const [seenOptions, setSeenOptions] = useState(saved.options);
+  if (saved.options !== seenOptions) {
+    setSeenOptions(saved.options);
+    setDraft({ ...draft, options: saved.options });
+  }
   const queryClient = useQueryClient();
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
-  const { errors } = toSpec(draft);
+  const optionsFrom = column ? optionsSource(column.spec.extra) : "";
+  const { errors } = toSpec(draft, optionsFrom !== "");
 
   const save = useMutation({
     mutationFn: (spec: NonNullable<ReturnType<typeof toSpec>["spec"]>) =>
@@ -81,7 +89,7 @@ function Editing({
   };
   const submit = () => {
     setTried(true);
-    const { spec } = toSpec(draft);
+    const { spec } = toSpec(draft, optionsFrom !== "");
     if (spec && !save.isPending && (dirty || !column)) save.mutate(spec);
   };
 
@@ -108,6 +116,7 @@ function Editing({
           saving={save.isPending}
           saveError={save.error}
           isNew={!column}
+          optionsFrom={optionsFrom}
           onSave={submit}
           onRevert={() => {
             change(saved);
