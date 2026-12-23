@@ -11,7 +11,7 @@ import types
 from pathlib import Path
 
 import pytest
-from conftest import Result, Run
+from cli_helpers import Result, Run
 
 from odt.cli import main
 from odt.testing import FakeServer
