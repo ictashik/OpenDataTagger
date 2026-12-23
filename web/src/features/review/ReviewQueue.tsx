@@ -153,7 +153,8 @@ export function ReviewQueue({
                 onClick={() => setPosition(index)}
                 className={cn(
                   "flex w-full items-center gap-2 border-b border-line px-3 py-1 text-left",
-                  index === position && "bg-panel shadow-[inset_2px_0_var(--accent)]",
+                  // The same full border as the rail's selected item (#86).
+                  index === position && "bg-panel shadow-[inset_0_0_0_1px_var(--accent)]",
                 )}
               >
                 <span className="w-12 shrink-0 text-right text-muted">{entry.rowIdx + 1}</span>
