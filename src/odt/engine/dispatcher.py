@@ -311,7 +311,7 @@ class Engine:
         self._posts: set[asyncio.Task[None]] = set()
         self._told_waiting: dict[str, float] = {}
         self._wake = asyncio.Event()
-        self._lookups = Lookups(self.data_dir, self._provider)
+        self._lookups = Lookups(self.data_dir, self._provider, self._clock)
         self._lookups_failing: dict[str, _Backoff] = {}  # by run
         self._index_due = False
 
