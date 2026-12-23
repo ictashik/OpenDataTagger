@@ -46,7 +46,7 @@ export function AddHost() {
       className="grid gap-2 rounded-lg border border-line bg-panel p-3"
     >
       <h2 className="font-sans font-semibold">Add a host</h2>
-      <div className="grid items-start gap-2 sm:grid-cols-[1fr_8rem_2fr_6rem]">
+      <div className="grid items-start gap-2 sm:grid-cols-[1fr_10rem_2fr_6rem]">
         <Field label="Host name">
           {(control) => (
             <Input {...control} value={name} onChange={(e) => setName(e.target.value)} />
