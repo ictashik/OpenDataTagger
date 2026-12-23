@@ -6,14 +6,21 @@ which section of the design fixes it.
 """
 
 from odt.domain.conditions import evaluate_condition
-from odt.domain.context import column_dependencies, resolve_context
+from odt.domain.context import column_dependencies, columns_needed, resolve_context
 from odt.domain.messages import SYSTEM_TEXT, ConditionContext, build_messages
-from odt.domain.parsing import ParsedAnswer, parse_completion, parse_reply
+from odt.domain.parsing import (
+    CUT_OFF,
+    ParsedAnswer,
+    cut_off_error,
+    parse_completion,
+    parse_reply,
+)
 from odt.domain.schema import answer_schema, build_schema
 from odt.domain.templates import render_prompt
 from odt.domain.values import effective_value
 
 __all__ = [
+    "CUT_OFF",
     "SYSTEM_TEXT",
     "ConditionContext",
     "ParsedAnswer",
@@ -21,6 +28,8 @@ __all__ = [
     "build_messages",
     "build_schema",
     "column_dependencies",
+    "columns_needed",
+    "cut_off_error",
     "effective_value",
     "evaluate_condition",
     "parse_completion",

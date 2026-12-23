@@ -110,6 +110,8 @@ class Applied:
     skipped_files: tuple[SkippedFile, ...]
     machines: tuple[MachineChoice, ...]  # empty when the plan has no run
     warnings: tuple[str, ...]
+    archived: tuple[str, ...] = ()
+    """The columns the plan does not list, which this archived."""
     gold: tuple[AppliedGold, ...] = ()
     references: tuple[AppliedReference, ...] = ()
     image_files: int = 0
@@ -165,16 +167,36 @@ def _set_up_project(
     return updated
 
 
+def _unlisted_columns(
+    conn: sqlite3.Connection, project_id: str, compiled: Compiled
+) -> list[repo_columns.Column]:
+    """The project's active columns the plan does not list, in their order:
+    those :func:`apply` archives."""
+    wanted = {spec.name for spec in compiled.columns}
+    return [c for c in repo_columns.list_columns(conn, project_id) if c.name not in wanted]
+
+
+def would_archive(conn: sqlite3.Connection, compiled: Compiled) -> tuple[str, ...]:
+    """The names of the columns :func:`apply` would archive; nothing is written."""
+    try:
+        project = find_project(conn, compiled)
+    except PlanError:  # the preview reports it with the machines
+        return ()
+    if project is None:
+        return ()
+    return tuple(column.name for column in _unlisted_columns(conn, project.id, compiled))
+
+
 def _set_up_columns(
     conn: sqlite3.Connection, project_id: str, compiled: Compiled
-) -> list[tuple[str, str]]:
-    """Make the active columns match the plan; ``(column id, stored spec)`` in
-    order. A changed spec is a new version, a missing column is archived."""
+) -> tuple[list[tuple[str, str]], tuple[str, ...]]:
+    """Make the active columns match the plan: ``(column id, stored spec)`` in
+    order, and the names of those archived. A changed spec is a new version, a
+    missing column is archived."""
+    unlisted = _unlisted_columns(conn, project_id, compiled)
+    for column in unlisted:
+        repo_columns.set_archived(conn, column.id, True)
     active = {c.name: c for c in repo_columns.list_columns(conn, project_id)}
-    wanted = {spec.name for spec in compiled.columns}
-    for name, column in active.items():
-        if name not in wanted:
-            repo_columns.set_archived(conn, column.id, True)
     result = []
     for position, spec in enumerate(compiled.columns):
         encoded = repo_columns.encode_spec(spec)
@@ -191,7 +213,7 @@ def _set_up_columns(
             if found.position != position:
                 repo_columns.set_position(conn, column_id, position)
         result.append((column_id, encoded))
-    return result
+    return result, tuple(column.name for column in unlisted)
 
 
 def _set_up_dataset(
@@ -242,13 +264,16 @@ def _find_run(
     sample: int | None,
 ) -> repo_runs.Run | None:
     """The newest run with the same specs, data, models, sample, start time and
-    reference files that is not stopped. The engine applies the project's
-    machines as they are now (I4), so narrowing them does not make a run another
-    run; but an unfinished run with none of its machines still allowed could
-    never go on, and is passed over."""
+    reference files that is not stopped. A plan's sample is the first rows, so a
+    random one is never it. The engine applies the project's machines as they
+    are now (I4), so narrowing them does not make a run another run; but an
+    unfinished run with none of its machines still allowed could never go on,
+    and is passed over."""
     for run in reversed(repo_runs.list_runs(conn, project.id)):
         snapshot = run.snapshot
         if run.status == "stopped" or run.dataset_id != dataset_id or run.sample_rows != sample:
+            continue
+        if run.sample_seed is not None:
             continue
         specs = [(cid, repo_columns.encode_spec(spec)) for cid, _v, spec in snapshot.columns]
         if specs != columns or snapshot.context_columns != project.context_columns:
@@ -435,7 +460,7 @@ def apply(
             if problems:
                 raise PlanError(problems)
             project = _set_up_project(conn, compiled, requested, project_id)
-            columns = _set_up_columns(conn, project.id, compiled)
+            columns, archived = _set_up_columns(conn, project.id, compiled)
             if compiled.references is not None:  # before the run: it freezes the files (I2)
                 assets.attach(
                     conn, folder, project.id, compiled.references, checked.references, attached
@@ -493,6 +518,7 @@ def apply(
         skipped_files=loaded.skipped,
         machines=tuple(machines),
         warnings=tuple(warnings),
+        archived=archived,
         gold=tuple(labelled),
         references=tuple(
             AppliedReference(

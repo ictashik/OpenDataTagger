@@ -6,7 +6,7 @@
  *
  *   {"cascade":   {"to": ["<tag>"], "values": ["unsure"], "not_sure": true}}
  *   {"consensus": {"voters": ["<tag>", "same"], "min_agree": 3}}
- *   {"verify":    {"by": ["<tag>"]}}
+ *   {"verify":    {"by": ["<tag>"], "think": "low", "max_tokens": 2048, "items": true}}
  *
  * The server is the authority (src/odt/domain/quality.py checks when a column
  * is saved and again when a run starts). The warnings here mirror its rules but
@@ -32,7 +32,16 @@ export interface QualityDraft {
   minAgree: string;
   /** verify: the tags that check the answer, as typed. */
   by: string;
+  /** verify: how much the checking model thinks, whatever the column says. */
+  checkThink: string;
+  /** verify: the token limit of the verdict, as typed; "" is automatic. */
+  checkTokens: string;
+  /** verify: each item of a list answer is checked with its own call. */
+  items: boolean;
 }
+
+/** The level the verdict call thinks at when the setting does not say (§20). */
+export const CHECK_THINK = "low";
 
 export const EMPTY_DRAFT: QualityDraft = {
   mode: "none",
@@ -42,6 +51,9 @@ export const EMPTY_DRAFT: QualityDraft = {
   voters: "",
   minAgree: "",
   by: "",
+  checkThink: CHECK_THINK,
+  checkTokens: "",
+  items: false,
 };
 
 /** Comma-separated tags: trimmed, without repeats, in order. */
@@ -81,7 +93,16 @@ export function draftOf(extra: Record<string, unknown>): QualityDraft {
   }
   if ("verify" in body) {
     const verify = (body["verify"] ?? {}) as Record<string, unknown>;
-    return { ...EMPTY_DRAFT, mode: "verify", by: list(verify["by"]).join(", ") };
+    const think = verify["think"];
+    const tokens = verify["max_tokens"];
+    return {
+      ...EMPTY_DRAFT,
+      mode: "verify",
+      by: list(verify["by"]).join(", "),
+      checkThink: typeof think === "string" ? think : CHECK_THINK,
+      checkTokens: typeof tokens === "number" ? String(tokens) : "",
+      items: verify["items"] === true,
+    };
   }
   return EMPTY_DRAFT;
 }
@@ -113,8 +134,21 @@ export function buildQuality(draft: QualityDraft): Record<string, unknown> | nul
       const minAgree = typed === "" ? calls : Number.isFinite(Number(typed)) ? Number(typed) : typed;
       return { consensus: { voters: tagsOf(draft.voters), min_agree: minAgree } };
     }
-    case "verify":
-      return { verify: { by: tagsOf(draft.by) } };
+    case "verify": {
+      // The defaults are left unsaid. A limit that is no number goes as it was
+      // typed, and the server refuses it.
+      const typed = draft.checkTokens.trim();
+      const tokens = Number.isFinite(Number(typed)) ? Number(typed) : typed;
+      return {
+        verify: {
+          by: tagsOf(draft.by),
+          ...(draft.checkThink !== CHECK_THINK && { think: draft.checkThink }),
+          ...(typed !== "" && { max_tokens: tokens }),
+          // Left out when off: a column saved before the key stays as it was.
+          ...(draft.items && { items: true }),
+        },
+      };
+    }
     case "none":
       return null;
   }
@@ -126,6 +160,11 @@ export function maxCallsOf(draft: QualityDraft): number {
   if (draft.mode === "consensus") return 1 + tagsOf(draft.voters).length;
   if (draft.mode === "none") return 1;
   return 2;
+}
+
+/** Whether the column's answer is a list, so its items can be checked (§20). */
+export function isList(spec: Spec): boolean {
+  return spec.type === "json" && spec.json_schema?.["type"] === "array";
 }
 
 /** Whether answers of this column can be counted (the consensus types, §20). */
@@ -174,11 +213,20 @@ export function warningsOf(draft: QualityDraft, spec: Spec): string[] {
       }
       break;
     }
-    case "verify":
+    case "verify": {
       if (tagsOf(draft.by).length === 0) {
         warnings.push("Verify needs at least one model to check the answer.");
       }
+      const typed = draft.checkTokens.trim();
+      const limit = Number(typed);
+      if (typed !== "" && (!Number.isInteger(limit) || limit < 1 || limit > 200_000)) {
+        warnings.push("The checker's token limit is a whole number from 1 to 200000.");
+      }
+      if (draft.items && !isList(spec)) {
+        warnings.push("Only a list answer (a json schema of type array) has items to check.");
+      }
       break;
+    }
     case "none":
       break;
   }
@@ -199,5 +247,8 @@ function fingerprint(draft: QualityDraft) {
     voters: tagsOf(draft.voters),
     minAgree: draft.minAgree.trim(),
     by: tagsOf(draft.by),
+    checkThink: draft.checkThink,
+    checkTokens: draft.checkTokens.trim(),
+    items: draft.items,
   };
 }

@@ -10,7 +10,7 @@ import { api, unwrap } from "@/api/client";
 import { InlineError } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
-import { Checkbox, Input } from "@/components/ui/input";
+import { Checkbox, Input, Select } from "@/components/ui/input";
 import type { Column } from "@/features/columns/form";
 import { isImageSpec } from "@/features/images/spec";
 import { keys, projectQuery } from "@/features/projects/data";
@@ -19,6 +19,7 @@ import type { ColumnPanelProps } from "@/shell/features";
 import {
   buildQuality,
   draftOf,
+  isList,
   maxCallsOf,
   same,
   tagsOf,
@@ -203,11 +204,52 @@ export default function QualityColumnPanel({ projectId, column }: ColumnPanelPro
               <Input {...control} value={draft.by} onChange={(e) => change({ ...draft, by: e.target.value })} />
             )}
           </Field>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Field
+              label="Checker's thinking"
+              hint="Separate from the column's. Some models cannot turn it off."
+            >
+              {(control) => (
+                <Select
+                  {...control}
+                  value={draft.checkThink}
+                  onChange={(e) => change({ ...draft, checkThink: e.target.value })}
+                >
+                  {["off", "low", "medium", "high"].map((level) => (
+                    <option key={level}>{level}</option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+            <Field label="Checker's max tokens" hint="Never fewer than 512.">
+              {(control) => (
+                <Input
+                  {...control}
+                  inputMode="numeric"
+                  placeholder="automatic"
+                  value={draft.checkTokens}
+                  onChange={(e) => change({ ...draft, checkTokens: e.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+          {/* Also while ticked, so it can be unticked when the column is no list. */}
+          {(isList(column.spec) || draft.items) && (
+            <label className="flex items-center gap-2">
+              <Checkbox
+                checked={draft.items}
+                onChange={(e) => change({ ...draft, items: e.target.checked })}
+              />
+              Check each item of the list with its own call
+            </label>
+          )}
         </div>
       )}
 
       <p className="text-muted tabular-nums">
-        Up to {calls} {calls === 1 ? "call" : "calls"} for one cell
+        {draft.mode === "verify" && draft.items
+          ? "For one cell: a call for the answer, then one for each item of the list"
+          : `Up to ${calls} ${calls === 1 ? "call" : "calls"} for one cell`}
       </p>
       {warnings.map((warning) => (
         <p key={warning} className="text-attention">

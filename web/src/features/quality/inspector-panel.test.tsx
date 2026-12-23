@@ -63,6 +63,38 @@ describe("the quality inspector panel", () => {
     expect(panel).toHaveTextContent("Row 1 · is_fruit");
   });
 
+  it("names each item of a list beside its verdict, with why it was rejected", async () => {
+    fakeRunVotes([
+      vote(1, "answer", '["apple","brick","cherry"]'),
+      vote(2, "verdict", "yes", { explanation: "fine", machine: "box-c" }),
+      vote(3, "verdict", "no", { explanation: "not a fruit", machine: "box-c" }),
+    ]);
+    // The run froze the column as one verified item by item.
+    const inner = globalThis.fetch as unknown as typeof fetch;
+    vi.stubGlobal("fetch", async (request: Request) => {
+      const response = await inner(request);
+      if (!new URL(request.url).pathname.endsWith("/runs/r1/columns")) return response;
+      const data = (await response.json()) as components["schemas"]["RunColumnsOut"];
+      for (const output of data.outputs) {
+        output.spec.extra = { quality: { verify: { by: ["checker"], items: true } } };
+      }
+      return Response.json(data);
+    });
+    const user = userEvent.setup();
+    renderApp("/runs/r1");
+    const grid = await screen.findByRole("grid", { name: "Run rows" }, slow);
+    await within(grid).findByRole("columnheader", { name: /is_fruit/ }, slow);
+    await user.keyboard("j");
+
+    const section = await screen.findByRole("region", { name: "Votes" }, slow);
+    await within(section).findByText("on item 2, brick", { exact: false }, slow);
+    const [, first, second] = within(section).getAllByRole("listitem");
+    expect(first).toHaveTextContent("a checker's verdict on item 1, apple · yes · box-c");
+    expect(first).not.toHaveTextContent("fine");
+    expect(second).toHaveTextContent("a checker's verdict on item 2, brick · no · box-c");
+    expect(second).toHaveTextContent("not a fruit");
+  });
+
   it("translates each flag shape the engine writes", async () => {
     const shapes: [string, string][] = [
       [

@@ -240,11 +240,18 @@ class RunIn(_Input):
     models: list[str] = Field(default_factory=list, max_length=50)
     """The chat models. Empty only when every column makes images (§12)."""
     sample_rows: int | None = Field(default=None, ge=1)
+    sample_mode: Literal["first", "random"] | None = None
+    """Which rows the sample takes: ``first`` (the default) is rows 0…N-1,
+    ``random`` is N of them drawn at random."""
+    sample_seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    """For a random sample: an earlier run's seed, to take the same rows."""
     priority: int = Field(default=0, ge=-1000, le=1000)
     seeds_from: str | None = None
     """A run of this project whose image seeds are used again (§22)."""
     start_after: str | None = Field(default=None, max_length=50)
     """ISO-8601 with an offset (§24): nothing is leased for the run before it."""
+    column_ids: list[str] | None = Field(default=None, max_length=1000)
+    """The columns to run, None for all. Those they depend on come too (§6)."""
 
 
 class MachineChoiceOut(BaseModel):
@@ -273,6 +280,15 @@ class ModelNeedOut(BaseModel):
     """``HOST/MACHINE`` of those that would take the call."""
 
 
+class AddedColumnOut(BaseModel):
+    """A column that runs although it was not chosen: chosen ones depend on it."""
+
+    column_id: str
+    column: str
+    needed_by: list[str]
+    """The columns of the run that depend on it directly."""
+
+
 class RunPreviewOut(BaseModel):
     """What a run would do, before and without starting it."""
 
@@ -291,6 +307,8 @@ class RunPreviewOut(BaseModel):
     """Set when no machine would take work now."""
     needs: list[ModelNeedOut]
     """Every model each column needs, in column order."""
+    added: list[AddedColumnOut]
+    """What was added to the columns chosen (§6); none when all were."""
 
 
 class RunCounts(BaseModel):
@@ -313,6 +331,14 @@ class MachineSummary(BaseModel):
     rate_per_min: float
 
 
+class CutOffColumn(BaseModel):
+    """A column's cells left without an answer, or flagged, because a reply was
+    cut off at the token limit: raise max_tokens or lower thinking."""
+
+    column: str
+    cells: int
+
+
 class RunSummary(BaseModel):
     id: str
     project_id: str
@@ -322,6 +348,7 @@ class RunSummary(BaseModel):
     wait_reason: str | None
     counts: RunCounts
     needs_review: int
+    cut_off: list[CutOffColumn]
     rate_per_min: float
     eta_seconds: int | None
     started_at: str | None
@@ -334,6 +361,8 @@ class RunSummary(BaseModel):
 class RunListItem(RunSummary):
     models: list[str]
     sample_rows: int | None
+    sample_seed: int | None
+    """The seed of a random sample; null for a full run or the first rows."""
     priority: int
     created_at: str
 
@@ -394,6 +423,10 @@ class Attempt(BaseModel):
     error: str | None
     prompt_tokens: int | None
     completion_tokens: int | None
+    thinking: str | None
+    """The model's reasoning, at most 16384 characters of it (§27)."""
+    thinking_chars: int | None
+    """The characters the server sent, which may be more than ``thinking``."""
 
 
 class Vote(BaseModel):

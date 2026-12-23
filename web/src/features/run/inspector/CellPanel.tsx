@@ -18,6 +18,7 @@ import { describeCell, shownValue } from "../grid/cellDisplay";
 import type { CellView } from "../grid/cellStore";
 import type { ColumnSpec } from "../grid/queries";
 import { editorFor } from "./editor";
+import { Thinking } from "./Thinking";
 import { cellKey, type CellController } from "./useCellActions";
 import { ValueEditor } from "./ValueEditor";
 
@@ -217,6 +218,13 @@ export function CellPanel({
                       </span>
                     </p>
                     {attempt.error && <p className="break-words text-muted">{attempt.error}</p>}
+                    {attempt.thinking && (
+                      <Thinking
+                        text={attempt.thinking}
+                        chars={attempt.thinking_chars}
+                        outputTokens={attempt.completion_tokens}
+                      />
+                    )}
                   </li>
                 ))}
               </ol>

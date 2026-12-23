@@ -15,6 +15,7 @@ import { useCellKeys } from "@/features/run/inspector/useCellKeys";
 import { useKeydown } from "@/features/run/inspector/useKeydown";
 import { cn } from "@/lib/cn";
 import { formatCount } from "@/lib/format";
+import { ResizeSeparator, usePanelWidth } from "@/shell/ResizeSeparator";
 import type { ReviewMode } from "./queue";
 import { useQueue } from "./useQueue";
 
@@ -39,6 +40,7 @@ export function ReviewQueue({
     { keys: "X", label: "reject" },
     { keys: "R", label: "re-run" },
   ]);
+  const queueWidth = usePanelWidth("review-queue", { min: 180, max: 480, initial: 260 });
   const [position, setPosition] = useState(0);
   const [reviewed, setReviewed] = useState(0);
   const queue = useQueue(run.id, mode, position);
@@ -136,7 +138,10 @@ export function ReviewQueue({
 
   const first = Math.max(0, position - BEFORE);
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-[minmax(180px,260px)_minmax(0,1fr)] border-t border-line">
+    <div
+      className="relative grid min-h-0 flex-1 grid-cols-[var(--odt-panel-review-queue)_minmax(0,1fr)] border-t border-line"
+      style={queueWidth.style}
+    >
       <ol aria-label="Queue" className="min-h-0 overflow-auto border-r border-line">
         {items.slice(first, position + AFTER).map((entry, offset) => {
           const index = first + offset;
@@ -153,7 +158,8 @@ export function ReviewQueue({
                 onClick={() => setPosition(index)}
                 className={cn(
                   "flex w-full items-center gap-2 border-b border-line px-3 py-1 text-left",
-                  index === position && "bg-panel shadow-[inset_2px_0_var(--accent)]",
+                  // The same full border as the rail's selected item (#86).
+                  index === position && "bg-panel shadow-[inset_0_0_0_1px_var(--accent)]",
                 )}
               >
                 <span className="w-12 shrink-0 text-right text-muted">{entry.rowIdx + 1}</span>
@@ -174,6 +180,7 @@ export function ReviewQueue({
           </li>
         )}
       </ol>
+      <ResizeSeparator label="Queue list" panel={queueWidth} side="left" />
       <section aria-label="Current answer" className="min-h-0 overflow-auto p-4">
         <div className="grid max-w-[70ch] content-start gap-3">
           <p className="text-muted">

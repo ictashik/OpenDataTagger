@@ -5,10 +5,19 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useSearchParams } from "react-router";
 import { useKeyHints } from "@/components/shell-slots";
 import { EmptyState, ErrorState, LoadingState } from "@/components/states";
+import { useCommands } from "@/features/palette/registry";
 import { useRunView } from "../context";
 import { BLOCK_ROWS, blockOf } from "./cellStore";
 import { gridColumns } from "./columns";
@@ -28,9 +37,12 @@ import {
 import { useRowIndex } from "./live";
 import { rowsKey, runColumnsQuery, runDataQuery, type RowFilter } from "./queries";
 import { RunNotices } from "./RunNotices";
+import { useFollow } from "./useFollow";
 import { useThrottled } from "./useThrottled";
 
 const NO_ROWS: readonly number[] = [];
+/** The keys that scroll a focused grid by themselves. */
+const SCROLL_KEYS = ["PageUp", "PageDown", "Home", "End"];
 /** Dragging the scroll bar passes many blocks; only those rested on are fetched. */
 const SETTLE_MS = 60;
 
@@ -54,7 +66,7 @@ export function RunGrid() {
   ]);
 
   const { runId, selected, select, live } = useRunView();
-  const { store, summary, ready, act } = live;
+  const { store, activity, summary, ready, act } = live;
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
   const filter = parseFilter(params.get("filter"));
@@ -180,6 +192,57 @@ export function RunGrid() {
         : null;
   };
 
+  // --- tracking the work ------------------------------------------------------------
+  const running = summary?.status === "running" || summary?.status === "waiting";
+  const [tracking, setTracking] = useState(false);
+  // Choosing other rows lets go; the work is only among all of them.
+  const [chosen, setChosen] = useState(filter);
+  if (chosen !== filter) {
+    setChosen(filter);
+    if (filter !== "all") setTracking(false);
+  }
+  const following = tracking && running && filter === "all";
+  const letGo = useCallback(() => setTracking(false), []);
+  const toggleTracking = () => {
+    if (!tracking && filter !== "all") setParams({}, { replace: true });
+    setTracking(!tracking);
+  };
+  useSyncExternalStore(activity.subscribe, activity.getVersion);
+  // Rows are answered in order, so the count says roughly where the work is.
+  const answered = counts
+    ? counts.done + counts.skipped + counts.failed + counts.cancelled
+    : 0;
+  const perRow = Math.max(1, outputColumns.length);
+  const guessed = rows[Math.min(rows.length - 1, Math.floor(answered / perRow))];
+  const checkScroll = useFollow(
+    following,
+    scroller,
+    activity,
+    {
+      rows,
+      rowHeight,
+      columns,
+      widths,
+      guess:
+        guessed === undefined || !outputColumns.length
+          ? null
+          : { rowIdx: guessed, columnId: outputColumns[0].id },
+    },
+    letGo,
+  );
+  useCommands(
+    running
+      ? [
+          {
+            id: "track",
+            group: "Grid",
+            label: tracking ? "Stop tracking the work" : "Track the work",
+            run: toggleTracking,
+          },
+        ]
+      : [],
+  );
+
   // --- selection and keys ----------------------------------------------------------
   const scrollTo = useCallback(
     (row: number, column?: number) => {
@@ -208,6 +271,7 @@ export function RunGrid() {
   };
 
   const move = (down: number, right: number) => {
+    letGo();
     const clamp = (value: number, length: number) => Math.min(length - 1, Math.max(0, value));
     if (!selected) {
       selectAt(clamp(Math.ceil((scroller.current?.scrollTop ?? 0) / rowHeight), rows.length), 0);
@@ -223,6 +287,7 @@ export function RunGrid() {
     if (!isShortcut(event)) return;
     const focused = scroller.current?.contains(document.activeElement) ?? false;
     const key = event.key.toLowerCase();
+    if (focused && SCROLL_KEYS.includes(event.key)) letGo();
     if (key === "j" || (focused && event.key === "ArrowDown")) move(1, 0);
     else if (key === "k" || (focused && event.key === "ArrowUp")) move(-1, 0);
     else if (key === "l" || (focused && event.key === "ArrowRight")) move(0, 1);
@@ -255,6 +320,7 @@ export function RunGrid() {
   const goToRow = (row: number) => {
     const found = Math.min(rows.length - 1, lowerBound(rows, row - 1));
     if (found < 0) return;
+    letGo();
     const output = selected ? outputColumns.findIndex((c) => c.id === selected.columnId) : 0;
     selectAt(found, Math.max(0, output));
     if (scroller.current) scroller.current.scrollTop = found * rowHeight;
@@ -286,9 +352,16 @@ export function RunGrid() {
         onGoToRow={goToRow}
         rows={index.data?.length}
         activeRef={filterButton}
+        tracking={
+          running
+            ? { on: tracking, toggle: toggleTracking, lastCallMs: activity.lastCallMs() }
+            : null
+        }
       />
       <RunNotices
         waiting={summary.status === "waiting" ? (summary.wait_reason ?? "no machine is free") : null}
+        cutOff={summary.cut_off}
+        projectId={summary.project_id}
         stream={ready ? live.stream : null}
         actionError={live.actionError}
         loadError={store.error() ?? index.error ?? frozen.error}
@@ -311,8 +384,16 @@ export function RunGrid() {
           aria-colcount={columns.length + 1}
           aria-activedescendant={active?.id}
           tabIndex={0}
-          onScroll={rememberTop}
-          className="relative min-h-0 flex-1 overflow-auto focus-visible:-outline-offset-2"
+          onScroll={() => {
+            checkScroll();
+            rememberTop();
+          }}
+          // A hand on the grid takes over from tracking.
+          onWheel={letGo}
+          onPointerDown={letGo}
+          onTouchStart={letGo}
+          // The grid holds its own place; the browser's anchoring would read as a hand.
+          className="relative min-h-0 flex-1 overflow-auto [overflow-anchor:none] focus-visible:-outline-offset-2"
         >
           <div
             role="row"
@@ -365,6 +446,7 @@ export function RunGrid() {
                   selectedColumn={selected?.rowIdx === rowIdx ? selected.columnId : null}
                   onSelect={onSelect}
                   height={rowHeight}
+                  activity={activity}
                 />
               );
             })}

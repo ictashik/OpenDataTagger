@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from odt.contracts import AnswerType, ColumnSpec
+from odt.contracts import AnswerType, ColumnSpec, Think
 from odt.domain import build_messages
 from odt.domain.quality import (
     NOT_SURE_TEXT,
@@ -52,6 +52,14 @@ def test_the_three_modes_are_read() -> None:
         ("b",), 1
     )
     assert quality_of(column({"verify": {"by": ["b", "c"]}})) == Verify(("b", "c"))
+
+
+def test_the_verdict_call_has_its_own_settings_and_thinks_low_unsaid() -> None:
+    unsaid = quality_of(column({"verify": {"by": ["b"]}}, think=Think.OFF, max_tokens=50))
+    assert unsaid == Verify(("b",), Think.LOW, None)
+
+    said = {"verify": {"by": ["b"], "think": "off", "max_tokens": 2048}}
+    assert quality_of(column(said, think=Think.HIGH)) == Verify(("b",), Think.OFF, 2048)
 
 
 STRINGS = {"type": "array", "items": {"type": "string"}}
@@ -118,6 +126,12 @@ def test_what_each_type_allows(spec: ColumnSpec) -> None:
         ({"consensus": {"voters": ["b"], "min_agree": True}}, {}, "quality.consensus.min_agree"),
         ({"verify": {"by": []}}, {}, "quality.verify.by"),
         ({"verify": {"by": ["b"], "strict": True}}, {}, "quality.verify.strict"),
+        ({"verify": {"by": ["b"], "think": "none"}}, {}, "quality.verify.think"),
+        ({"verify": {"by": ["b"], "think": True}}, {}, "quality.verify.think"),
+        ({"verify": {"by": ["b"], "max_tokens": 0}}, {}, "quality.verify.max_tokens"),
+        ({"verify": {"by": ["b"], "max_tokens": 200_001}}, {}, "quality.verify.max_tokens"),
+        ({"verify": {"by": ["b"], "max_tokens": "900"}}, {}, "quality.verify.max_tokens"),
+        ({"verify": {"by": ["b"], "max_tokens": True}}, {}, "quality.verify.max_tokens"),
         ({"verify": {"by": ["b"]}}, {"extra": {"image": {}}}, "quality"),
     ],
 )

@@ -62,6 +62,28 @@ describe("the quality column panel", () => {
     expect(screen.getByRole("textbox", { name: "Escalate to" })).toHaveValue("big, small");
   });
 
+  it("offers to check each item of a list answer, and says what that costs", async () => {
+    const { calls, user } = await openColumn({ type: "json", json_schema: { type: "array" } });
+    await user.click(screen.getByRole("radio", { name: /verify/i }));
+    await user.type(screen.getByRole("textbox", { name: "Checked by" }), "big");
+    await user.click(screen.getByRole("checkbox", { name: /each item of the list/i }));
+    expect(screen.getByText(/then one for each item of the list/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save quality" }));
+    await waitFor(
+      () =>
+        expect(patched(calls)).toEqual({
+          extra: { quality: { verify: { by: ["big"], items: true } } },
+        }),
+      slow,
+    );
+  });
+
+  it("offers no item checks for an answer that is no list", async () => {
+    const { user } = await openColumn();
+    await user.click(screen.getByRole("radio", { name: /verify/i }));
+    expect(screen.queryByRole("checkbox", { name: /each item of the list/i })).toBeNull();
+  });
+
   it("sends the first answers of a bool column, and only there", async () => {
     const { calls, user } = await openColumn({ type: "bool" });
     await user.click(screen.getByRole("radio", { name: /cascade/i }));
@@ -101,6 +123,28 @@ describe("the quality column panel", () => {
       () => expect(patched(calls)).toEqual({ extra: { quality: { verify: { by: ["checker"] } } } }),
       slow,
     );
+  });
+
+  it("sends the checker's own thinking and token limit, whatever the column thinks", async () => {
+    const { calls, user } = await openColumn({ think: "off" });
+    await user.click(screen.getByRole("radio", { name: /verify/i }));
+    await user.type(screen.getByRole("textbox", { name: "Checked by" }), "checker");
+    const thinking = within(screen.getByRole("region", { name: "Quality" })).getByRole("combobox", {
+      name: "Checker's thinking",
+    });
+    expect(thinking).toHaveValue("low");
+    await user.selectOptions(thinking, "medium");
+    await user.type(screen.getByRole("textbox", { name: "Checker's max tokens" }), "2048");
+    await user.click(screen.getByRole("button", { name: "Save quality" }));
+    await waitFor(
+      () =>
+        expect(patched(calls)).toEqual({
+          extra: { quality: { verify: { by: ["checker"], think: "medium", max_tokens: 2048 } } },
+        }),
+      slow,
+    );
+    expect(await screen.findByText("Quality saved", undefined, slow)).toBeInTheDocument();
+    expect(thinking).toHaveValue("medium");
   });
 
   it("shows the server's refusal and keeps the user's edits", async () => {

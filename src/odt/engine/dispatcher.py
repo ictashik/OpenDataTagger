@@ -51,6 +51,7 @@ from odt.contracts import (
     ProviderError,
     ReadyCell,
     Target,
+    Think,
 )
 from odt.db import repo_attempts as attempts
 from odt.db import repo_cells as cells
@@ -62,7 +63,7 @@ from odt.db import repo_runs as runs
 from odt.db import repo_votes as votes
 from odt.db import write
 from odt.db._common import now
-from odt.domain import ParsedAnswer, evaluate_condition
+from odt.domain import ParsedAnswer, cut_off_error, evaluate_condition
 from odt.domain.extra import image_of
 from odt.domain.schedule import not_started
 from odt.engine import notify
@@ -257,6 +258,8 @@ class _Reply:
     disallowed: str | None = None  # the machine that answered and was not allowed
     elsewhere: PrepareError | None = None
     """A request the call needed first failed: the call itself was not made."""
+    cut_off: bool = False
+    """The invalid reply stopped at the token limit (§7): not asked for again."""
 
 
 # --- the engine ---------------------------------------------------------------
@@ -930,6 +933,7 @@ class Engine:
         kept: Kept | None = None
         error = disallowed = None
         elsewhere: PrepareError | None = None
+        cut: str | None = None
         try:
             provider = self._provider(launch.host)
             # The provider's timeouts are per socket read. This one bounds the
@@ -944,6 +948,9 @@ class Engine:
                 result = await provider.complete(request)
             parsed = call.parse(result)
             outcome, error = parsed.outcome, parsed.error or None
+            if outcome is Outcome.INVALID and call.kind == CHAT:
+                cut = cut_off_error(result, request.max_tokens, request.think)
+                error = cut or error
         except DisallowedBackendError as failure:  # before ProviderError: it is one
             outcome, error, disallowed = failure.outcome, str(failure), failure.backend
         except PrepareError as failure:  # likewise
@@ -983,6 +990,7 @@ class Engine:
             error=error,
             disallowed=disallowed,
             elsewhere=elsewhere,
+            cut_off=cut is not None,
         )
         streak, occurrences = self._remember(launch, reply)
         try:
@@ -1039,7 +1047,7 @@ class Engine:
 
         if outcome is Outcome.OK:
             self._failing.pop(host_id, None)
-        elif outcome in _FAILED_CALLS:
+        elif outcome in _FAILED_CALLS and not reply.cut_off:  # not the machine's fault
             failing = self._failing.setdefault(host_id, _Backoff())
             if moment >= failing.until:  # requests sent together count once
                 failing.occurrences += 1
@@ -1402,6 +1410,11 @@ def _record(
             outcome = Outcome.SERVER_ERROR
             error = "answered by a machine that is not recorded for this host"
 
+        # §27: only a call that asked for thinking keeps it. A model told not to
+        # think may send reasoning all the same.
+        asked = launch.request.think is not Think.OFF
+        thought = result if result is not None and asked and result.thinking else None
+
         def attempt(outcome: Outcome, error: str | None) -> None:
             attempts.record_attempt(
                 conn,
@@ -1416,6 +1429,8 @@ def _record(
                 error=error,
                 prompt_tokens=result.prompt_tokens if result else None,
                 completion_tokens=result.completion_tokens if result else None,
+                thinking=thought.thinking if thought else None,
+                thinking_chars=thought.thinking_chars if thought else None,
             )
 
         if reply.disallowed is not None:  # I4 (§9): discard, pause, say so
@@ -1471,6 +1486,7 @@ def _record(
             machine_id=machine.id if machine else None,
             bad_request_streak=streak,
             backoff_occurrences=occurrences,
+            cut_off=reply.cut_off,
         )
         attempt(outcome, error)
         message = error or str(outcome)

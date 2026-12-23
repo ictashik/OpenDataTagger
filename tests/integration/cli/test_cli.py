@@ -299,3 +299,44 @@ def test_a_run_of_image_columns_names_no_model(
     assert "Created run 1" in ran.out
     refused = odt("run", "notes")
     assert refused.code == 1 and "at least one model" in refused.err
+
+
+def test_status_names_the_columns_cut_off_at_the_token_limit(
+    odt: Run, url: str, fake: FakeServer, files: tuple[Path, Path]
+) -> None:
+    data, config = files
+    fake.finish_reason = "length"
+    _ok(odt("host", "add", "local", url, "--kind", "ollama"))
+    _ok(odt("project", "create", "notes", "--data", data, "--config", config))
+    odt("run", "notes", "--model", "fake-model", "--wait")
+
+    [summary] = _ok(odt("status", "--json")).json()
+    assert summary["cut_off"] == [{"column": "mood", "cells": 3}]
+    said = _ok(odt("status", summary["id"])).out
+    assert "cut off at the token limit: 3 cells of mood; raise max_tokens" in said
+
+
+def test_a_random_sample_is_printed_with_the_seed_that_takes_it_again(
+    odt: Run, url: str, files: tuple[Path, Path]
+) -> None:
+    _project(odt, url, files)
+    wanted = ("run", "notes", "--model", "fake-model", "--sample", 2, "--wait")
+    ran = _ok(odt(*wanted, "--sample-mode", "random", "--sample-seed", 5))
+    assert "a random sample of 2" in ran.out
+    assert "--sample 2 --sample-mode random --sample-seed 5" in ran.out
+
+    [summary] = _ok(odt("status", "--json")).json()
+    shown = _ok(odt("status", summary["id"]))
+    assert "rows: a random sample of 2, seed 5" in shown.out
+    out = files[0].parent / "sample.csv"
+    _ok(odt("export", summary["id"], "--out", out))
+    # seed 5 takes the second and third of the three rows
+    assert [row["id"] for row in csv.DictReader(out.open(encoding="utf-8"))] == ["2", "3"]
+
+    first = _ok(odt(*wanted, "--json")).json()
+    assert "rows: the first 2" in _ok(odt("status", first["id"])).out
+
+    alone = odt(*wanted, "--sample-seed", 5)
+    assert alone.code == 1 and "--sample-seed needs --sample-mode random" in alone.err
+    every = odt("run", "notes", "--model", "fake-model", "--sample-mode", "random")
+    assert every.code == 1 and "--sample-mode random needs --sample N" in every.err

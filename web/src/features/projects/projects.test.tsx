@@ -123,6 +123,69 @@ describe("projects", () => {
     expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/projects/p1")).toBe(true);
   });
 
+  it("says which runs took random rows, and by which seed", async () => {
+    const counts = { total: 4, done: 4, skipped: 0, failed: 0, pending: 0 };
+    const run = (number: number, sample_rows: number | null, sample_seed: number | null) => ({
+      id: `r${number}`,
+      number,
+      status: "finished",
+      wait_reason: null,
+      counts,
+      models: ["tiny:1b"],
+      sample_rows,
+      sample_seed,
+      started_at: null,
+    });
+    fakeApi({
+      "GET /api/projects/p1": project,
+      "GET /api/projects/p1/runs": [run(1, 2, null), run(2, 2, 0), run(3, null, null)],
+    });
+    renderApp("/projects/p1/runs");
+    expect(await screen.findByText("random sample of 2, seed 0")).toBeInTheDocument();
+    expect(screen.getByText("sample of 2")).toBeInTheDocument();
+    expect(screen.getByText("all")).toBeInTheDocument();
+  });
+
+  it("asks for random rows, by a seed when one is given", async () => {
+    const user = userEvent.setup();
+    const calls = fakeApi({
+      "GET /api/projects/p1": { ...project, column_count: 1 },
+      "GET /api/projects/p1/runs": [],
+      "GET /api/hosts": [host("a", [machine("a")])],
+      "POST /api/projects/p1/runs/preview": {
+        machines: [],
+        unprobed_hosts: [],
+        wait_reason: null,
+        needs: [],
+        cells: 2,
+      },
+      "POST /api/projects/p1/runs": { id: "r9" },
+    });
+    const { router } = renderApp("/projects/p1/runs");
+    await user.click(await screen.findByRole("button", { name: "Run a sample…" }));
+    expect(await screen.findByRole("radio", { name: "The first rows" })).toBeChecked();
+    expect(screen.queryByRole("textbox", { name: "Seed" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "Rows picked at random" }));
+    const seed = screen.getByRole("textbox", { name: "Seed" });
+    await user.type(seed, "-4");
+    expect(screen.getByRole("button", { name: "Run the sample" })).toBeDisabled();
+    expect(screen.getByText(/A seed is a whole number/)).toBeInTheDocument();
+    await user.clear(seed);
+    await user.type(seed, "41");
+    await user.click(screen.getByRole("button", { name: "Run the sample" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/runs/r9"));
+    const sent = calls.filter((c) => c.method === "POST" && c.path === "/api/projects/p1/runs");
+    expect(sent.map((c) => c.body)).toEqual([
+      {
+        models: expect.any(Array),
+        sample_rows: 10,
+        sample_mode: "random",
+        sample_seed: 41,
+        priority: 0,
+      },
+    ]);
+  });
+
   it("says there is no machine yet, and starts nothing", async () => {
     const user = userEvent.setup();
     fakeApi({

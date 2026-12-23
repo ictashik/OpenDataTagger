@@ -33,7 +33,7 @@ from odt.testing import FakeServer
 
 SUMMARY_KEYS = (
     "id project_id project_name number status wait_reason counts needs_review rate_per_min"
-    " eta_seconds started_at finished_at machines last_seq"
+    " eta_seconds started_at finished_at machines last_seq cut_off"
 ).split()
 
 

@@ -13,6 +13,8 @@ outcome                     tries      cell                        side effects
 ok                          +1         done                        —
 invalid, timeout,            +1         pending, or failed at        avoid that machine
 server_error                              max_tries
+invalid, cut off (§7)       +1         failed: the same request     —
+                                       would be cut off again
 bad_request                 +1         failed                        3 different cells in a row
                                                                        → pause the run
 unreachable                 unchanged  pending                         machine unhealthy until a
@@ -103,6 +105,7 @@ def apply_outcome(
     machine_id: str | None = None,
     bad_request_streak: int = 0,
     backoff_occurrences: int = 1,
+    cut_off: bool = False,
 ) -> RetryDecision:
     """Map one attempt outcome to a :class:`RetryDecision`, per DESIGN §10.
 
@@ -110,7 +113,8 @@ def apply_outcome(
     is the machine the attempt went to, when the caller knows it; pass ``None``
     when it does not (the side effects that name a machine are then omitted).
     ``bad_request_streak`` and ``backoff_occurrences`` are the caller-owned
-    counters explained in the module docstring.
+    counters explained in the module docstring. ``cut_off``: the invalid reply
+    stopped at the token limit (§7).
     """
     if outcome is Outcome.OK:
         return RetryDecision(tries=tries + 1, cell_status=CellStatus.DONE)
@@ -153,6 +157,11 @@ def apply_outcome(
                 "models and allowed machines"
             ),
         )
+
+    # A cut-off reply: the run's settings are frozen, so asking again sends the
+    # same request. Given up at once; the machine did nothing wrong.
+    if outcome is Outcome.INVALID and cut_off:
+        return RetryDecision(tries=tries + 1, cell_status=CellStatus.FAILED)
 
     # Outcome.INVALID, Outcome.TIMEOUT, Outcome.SERVER_ERROR: the work was
     # taken and failed. Tries grow; the cell retries while tries remain.

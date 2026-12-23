@@ -25,6 +25,7 @@ Every ProviderError message built here is truncated to 500 characters.
 from __future__ import annotations
 
 import json
+import re
 import ssl
 from collections.abc import Callable
 from functools import cache
@@ -37,6 +38,11 @@ from odt.contracts import CompletionRequest, CompletionResult, Outcome, Provider
 
 #: DESIGN §8: "The message is kept, truncated to 500 characters."
 MESSAGE_LIMIT = 500
+
+#: DESIGN §27: the most of a reply's reasoning that is carried and stored.
+MAX_THINKING_CHARS = 16_384
+
+_UNPAIRED = re.compile(r"[\ud800-\udfff]")
 
 #: DESIGN §8 discovery default. The design is silent on a probe timeout; 10 s is
 #: short enough that a health probe (every 10 s, DESIGN §10) never piles up.
@@ -252,7 +258,8 @@ def parse_reply(
     """Build the CompletionResult from a 2xx chat-completions body.
 
     Thinking text arrives in ``choices[0].message.reasoning`` (or
-    ``reasoning_content``) and is only counted, never stored as the answer.
+    ``reasoning_content``). It is counted and, cut to ``MAX_THINKING_CHARS``,
+    carried beside the answer (§27), never as the answer.
     """
     choices = data.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -267,15 +274,18 @@ def parse_reply(
     usage = data.get("usage")
     usage_dict: dict[str, Any] = usage if isinstance(usage, dict) else {}
     finish_reason = choice.get("finish_reason")
+    reasoning = thinking if isinstance(thinking, str) else ""
     return CompletionResult(
         text=content if isinstance(content, str) else "",
         prompt_tokens=_as_int(usage_dict.get("prompt_tokens")),
         completion_tokens=_as_int(usage_dict.get("completion_tokens")),
-        thinking_chars=len(thinking) if isinstance(thinking, str) else 0,
+        thinking_chars=len(reasoning),
         elapsed_ms=elapsed_ms,
         served_by=served_by,
         model=model,
         finish_reason=finish_reason if isinstance(finish_reason, str) else "",
+        # JSON can name half a surrogate pair, which SQLite cannot store.
+        thinking=_UNPAIRED.sub("\ufffd", reasoning[:MAX_THINKING_CHARS]),
     )
 
 

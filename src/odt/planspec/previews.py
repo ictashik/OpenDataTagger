@@ -21,7 +21,14 @@ from odt.domain import (
 )
 from odt.domain.chunking import lookup_of, pending_block
 from odt.domain.extra import ImageSettings, image_inputs_of, image_of, is_image
-from odt.domain.quality import calls_of, first_call_additions, max_calls, quality_of
+from odt.domain.quality import (
+    Verify,
+    calls_of,
+    first_call_additions,
+    item_limit,
+    max_calls,
+    quality_of,
+)
 from odt.engine.runs import CHAT, IMAGE
 from odt.planspec.assets import (
     ReferenceData,
@@ -44,7 +51,7 @@ from odt.planspec.machines import (
 )
 from odt.planspec.problems import PlanError, Problem
 from odt.planspec.schema import SCHEMA
-from odt.planspec.submit import NOTHING_ALLOWED, find_project
+from odt.planspec.submit import NOTHING_ALLOWED, find_project, would_archive
 
 #: Stands for the name an imported image file gets, which is its project's.
 _IMPORTED = "<a copy of the image file>"
@@ -82,8 +89,12 @@ class Preview:
     rows: int = 0  # rows the run would cover
     calls: int = 0
     """At most: rows × the calls of every column, tries again not counted, nor
-    the request for vectors before a lookup."""
+    the request for vectors before a lookup. A list verified item by item with no
+    ``maxItems`` counts one item; its column's note says so."""
     machines: tuple[MachineChoice, ...] = ()  # empty without a database
+    will_archive: tuple[str, ...] = ()
+    """The project's columns the plan does not list, which ``apply`` would
+    archive. Empty without a database."""
     skipped_files: tuple[SkippedFile, ...] = ()
     needs: tuple[Need, ...] = ()
     """Empty without a database or a run, and when every column takes one call
@@ -141,6 +152,11 @@ def _columns(
                 found = f"<{lookup.options_from} of a passage found>"
                 shown = replace(spec, options=(found,))
             schema = build_schema(shown, additions.get("extra"))
+            mode = quality_of(spec)
+            if isinstance(mode, Verify) and mode.items and item_limit(spec) is None:
+                notes.append(
+                    "one check for each item of the answer: the calls can be more than counted"
+                )
             sent = image_inputs_of(spec)
             if sent:
                 pictures = ", ".join(map(repr, sent))
@@ -175,7 +191,7 @@ def _most_calls(spec: ColumnSpec) -> int:
     """The most calls one cell takes, tries again not counted."""
     image = image_of(spec) if is_image(spec) else None
     if image is None:
-        return max_calls(quality_of(spec))
+        return max_calls(quality_of(spec), spec)
     if image.check is None:
         return 1
     # every attempt is a generation, and each of its pictures may be checked
@@ -295,6 +311,7 @@ def preview(
     return Preview(
         problems=tuple(problems),
         input_columns=table.columns,
+        will_archive=() if conn is None else would_archive(conn, compiled),
         columns=_columns(compiled, table.columns, table.rows[0]),
         rows=rows,
         calls=rows * sum(_most_calls(spec) for spec in compiled.columns),
