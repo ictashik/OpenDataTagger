@@ -62,6 +62,9 @@ def build_messages(
     record: Sequence[tuple[str, str]],
     context: Mapping[str, str],
     condition: ConditionContext | None = None,
+    *,
+    before_task: Sequence[str] = (),
+    after_task: Sequence[str] = (),
 ) -> tuple[dict[str, str], ...]:
     """The system and user messages for one cell, exactly as DESIGN §7 fixes
     them.
@@ -72,6 +75,9 @@ def build_messages(
     placeholders in the task prompt, and only its columns appear in the
     ``Record:`` block (the v1 behaviour); the block is left out when the
     resolved context is empty. Every other brace stays as written.
+
+    ``before_task`` and ``after_task`` are whole blocks a kind of column adds
+    around ``Task:`` (§20, §23); with none the messages are those of §7.
     """
     rendered_prompt = render_prompt(spec.prompt, context)
     record_lines = [f"  {name}: {value}" for name, value in record if name in context]
@@ -91,7 +97,9 @@ def build_messages(
                 ]
             )
         )
+    blocks.extend(before_task)
     blocks.append(f"Task: {rendered_prompt}")
+    blocks.extend(after_task)
     return (
         {"role": "system", "content": SYSTEM_TEXT},
         {"role": "user", "content": "\n\n".join(blocks)},
