@@ -34,16 +34,18 @@ export const goldQuery = (projectId: string, columnId: string) => ({
     ),
 });
 
-/** `value: null` removes a row's label. */
+/** `value: null` removes a row's label. The labels are of `datasetId`, the
+ * data they were given for: the server refuses one that is not the project's. */
 export const saveLabels = (
   projectId: string,
   columnId: string,
   labels: { row: number; value: string | null }[],
+  datasetId: string,
 ) =>
   unwrap(
     api.POST("/api/projects/{project_id}/gold", {
       params: { path: { project_id: projectId } },
-      body: { column_id: columnId, labels },
+      body: { column_id: columnId, labels, dataset_id: datasetId },
     }),
   );
 

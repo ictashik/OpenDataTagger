@@ -242,6 +242,52 @@ class RunIn(_Input):
     priority: int = Field(default=0, ge=-1000, le=1000)
 
 
+class MachineChoiceOut(BaseModel):
+    """What one machine means for the run being previewed."""
+
+    machine_id: str
+    host_name: str
+    name: str
+    allowed: bool
+    """The run may send it row data: trusted, and allowed by the project (I4)."""
+    reason: str | None
+    """Why it would take no work right now; None when it would."""
+    label: str
+    """``HOST/MACHINE``, as the CLI names machines."""
+
+
+class ModelNeedOut(BaseModel):
+    """One model a column needs, and who could answer with it now (§20)."""
+
+    column: str
+    role: str
+    """What its answer is: ``answer``, ``escalation``, ``voter`` or ``verdict``."""
+    models: list[str]
+    """Tags treated as the same model."""
+    machines: list[str]
+    """``HOST/MACHINE`` of those that would take the call."""
+
+
+class RunPreviewOut(BaseModel):
+    """What a run would do, before and without starting it."""
+
+    project_id: str
+    dataset_id: str
+    columns: list[str]
+    rows: int
+    cells: int
+    models: list[str]
+    sample_rows: int | None
+    priority: int
+    machines: list[MachineChoiceOut]
+    unprobed_hosts: list[str]
+    """Hosts that have never answered a probe, so their machines are unknown."""
+    wait_reason: str | None
+    """Set when no machine would take work now."""
+    needs: list[ModelNeedOut]
+    """Every model each column needs, in column order."""
+
+
 class RunCounts(BaseModel):
     total: int
     pending: int

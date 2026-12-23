@@ -96,6 +96,15 @@ def current_dataset(conn: sqlite3.Connection, project_id: str) -> repo_datasets.
     return dataset
 
 
+def own_dataset(conn: sqlite3.Connection, project_id: str, dataset_id: str) -> repo_datasets.Dataset:
+    """The project's dataset ``dataset_id``; labels pinned to another project's
+    data are refused, as unknown ones are."""
+    dataset = repo_datasets.get_dataset(conn, dataset_id)
+    if dataset is None or dataset.project_id != project_id:
+        raise NotFoundError(f"the project has no dataset with id {dataset_id}")
+    return dataset
+
+
 def sampled_order(column_id: str, dataset_id: str, rows: int) -> list[int]:
     """Every row index in an order that looks random and never changes, so that
     a labeller sees a sample of the data and can stop at any point."""
@@ -176,6 +185,8 @@ def set_labels(
         found = target(conn, project_id, column_id)
         if dataset_id is None:
             dataset_id = current_dataset(conn, project_id).id
+        else:
+            dataset_id = own_dataset(conn, project_id, dataset_id).id
         total = repo_datasets.count_rows(conn, dataset_id)
         stored = removed = kept = 0
         rejected: list[Rejected] = []
@@ -249,12 +260,17 @@ def labels_from_column(
     data_column: str,
     *,
     source: str = "human",
+    dataset_id: str | None = None,
 ) -> Changes:
     """A column of the data holds the right answers. Refused when the model
-    would be shown it: it would be scored on copying."""
+    would be shown it: it would be scored on copying. ``dataset_id`` reads that
+    dataset's rows instead of the project's current data."""
     with write(conn):
         found = target(conn, project_id, column_id)
-        dataset = current_dataset(conn, project_id)
+        if dataset_id is None:
+            dataset = current_dataset(conn, project_id)
+        else:
+            dataset = own_dataset(conn, project_id, dataset_id)
         if data_column not in dataset.columns:
             raise InvalidRequestError(
                 f"the data has no column {data_column!r}; it has {', '.join(dataset.columns)}"
