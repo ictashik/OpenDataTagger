@@ -28,7 +28,7 @@ from odt.contracts import (
     RunSnapshot,
     Think,
 )
-from odt.db import open_db, repo_images, write
+from odt.db import open_db, repo_images, repo_reference, write
 from odt.db import repo_cells as cells
 from odt.db import repo_columns as columns
 from odt.db import repo_datasets as datasets
@@ -46,6 +46,14 @@ from odt.domain import (
     parse_completion,
     render_prompt,
     resolve_context,
+)
+from odt.domain.chunking import (
+    lookup_of,
+    options_in,
+    options_source,
+    pending_block,
+    reference_block,
+    value_in,
 )
 from odt.domain.extra import (
     MAX_SEED,
@@ -340,7 +348,7 @@ def preview_run(
     modes: list[Quality | None] = []
     images: list[ImageSettings | None] = []
     for spec in specs:
-        if spec.type is AnswerType.CATEGORY and not spec.options:
+        if spec.type is AnswerType.CATEGORY and not spec.options and not options_source(spec):
             raise InvalidRequestError(f"column {spec.name!r} is a category with no options")
         try:
             modes.append(quality_of(spec))
@@ -352,6 +360,7 @@ def preview_run(
             raise InvalidRequestError(f"column {spec.name!r}: choose an image model")
     _refuse_unmakeable(specs, images)
     _refuse_missing_images(specs, images, dataset.columns)
+    embedding_model = _lookup_model(conn, project_id, specs)
     tags = tuple(dict.fromkeys(tag.strip() for tag in models if tag.strip()))
     if not tags and any(image is None for image in images):
         raise InvalidRequestError("name at least one model")
@@ -398,6 +407,26 @@ def preview_run(
                     "none of the selected machines is trusted and allowed by the project" + what
                 )
     choices = tuple(choice for found in by_kind.values() for choice in found)
+    no_vectors = None
+    if embedding_model is not None:
+        makers = [
+            assess_machine(
+                machine,
+                host,
+                models=(embedding_model,),
+                run_machines=None if machine_ids is None else set(machine_ids),
+                project_machines=project.allowed_machines,
+            )
+            for machine, host in known
+            if host.kind == "ollama"
+        ]
+        if machine_ids is not None and not any(choice.allowed for choice in makers):
+            raise InvalidRequestError(
+                "none of the selected machines can make vectors: columns that look things up"
+                " need an ollama machine that is trusted and allowed by the project"
+            )
+        if not any(choice.usable for choice in makers):
+            no_vectors = f"no allowed ollama machine can make vectors with {embedding_model}"
     with_machines = {machine.host_id for machine, _ in known}
     return RunPreview(
         project_id=project.id,
@@ -419,7 +448,7 @@ def preview_run(
                 for kind, found in by_kind.items()
                 if not any(choice.usable for choice in found)
             ),
-            None,
+            no_vectors,
         ),
         needs=tuple(
             ModelNeed(
@@ -457,6 +486,61 @@ def _calls(
     if image.check is not None:
         found.append(("verdict", image.check.models, CHAT))
     return found
+
+
+def csv_files_with(
+    conn: sqlite3.Connection,
+    files: Sequence[repo_reference.ReferenceFile],
+    column: str,
+) -> tuple[str, ...]:
+    """The ids of the CSV files among ``files`` that have this column."""
+    tables = [f.id for f in files if f.filename.lower().endswith(".csv")]
+    if not tables:
+        return ()
+    first = repo_reference.first_texts(conn, tables)
+    return tuple(i for i in tables if value_in(first.get(i, ""), column) is not None)
+
+
+def with_options(snapshot: RunSnapshot, position: int, options: tuple[str, ...]) -> RunSnapshot:
+    """The snapshot with these options for the column at ``position``: what one
+    cell's ``options_from`` found."""
+    columns = list(snapshot.columns)
+    column_id, version_id, spec = columns[position]
+    columns[position] = (column_id, version_id, replace(spec, options=options))
+    return replace(snapshot, columns=tuple(columns))
+
+
+def _lookup_model(
+    conn: sqlite3.Connection, project_id: str, specs: Sequence[ColumnSpec]
+) -> str | None:
+    """The embedding model a run of these columns looks things up with, None
+    when none of them does (§23). A run that could never start is refused."""
+    try:
+        found_lookups = ((spec.name, lookup_of(spec)) for spec in specs)
+        wanting = {name: wanted for name, wanted in found_lookups if wanted is not None}
+    except ExtraError as error:
+        raise InvalidRequestError(str(error)) from error
+    if not wanting:
+        return None
+    files = repo_reference.list_files(conn, project_id)
+    if not files:
+        raise InvalidRequestError(
+            f"column {next(iter(wanting))!r} looks things up; add a reference file first"
+        )
+    for name, wanted in wanting.items():
+        source = wanted.options_from
+        if source is not None and not csv_files_with(conn, files, source):
+            raise InvalidRequestError(
+                f"column {name!r} takes its options from {source!r}, and no reference CSV of"
+                " the project has such a column"
+            )
+    failed = next((found for found in files if found.status == "failed"), None)
+    if failed is not None:
+        raise InvalidRequestError(
+            f"reference file {failed.filename!r} could not be indexed: {failed.error}."
+            " Add the file again to retry it, or remove it"
+        )
+    return files[0].embedding_model
 
 
 def _refuse_unmakeable(specs: Sequence[ColumnSpec], images: Sequence[ImageSettings | None]) -> None:
@@ -521,6 +605,9 @@ def _frozen_machines(
     ]
     served = {host.kind for _, host in allowed}
     if not all(served.intersection(HOST_KINDS[kind]) for spec in specs for kind in kinds_of(spec)):
+        return ()
+    # The vectors of a lookup are a kind of call too, and only ollama makes them.
+    if "ollama" not in served and any(lookup_of(spec) is not None for spec in specs):
         return ()
     return tuple(machine.id for machine, _ in allowed)
 
@@ -893,6 +980,11 @@ def reopen_if_ready(conn: sqlite3.Connection, run_id: str) -> bool:
 def canonical_value(spec: ColumnSpec, value: str) -> str:
     """A person's answer, checked and written the way a model's would be (§7)."""
     answer: Any = value
+    if spec.type is AnswerType.CATEGORY and not spec.options and options_source(spec):
+        # Which values the row's passages offered is not known here (§23).
+        if not value.strip():
+            raise InvalidRequestError("the answer is empty")
+        return value.strip()
     if spec.type in (AnswerType.BOOL, AnswerType.CATEGORY):
         options = ("yes", "no") if spec.type is AnswerType.BOOL else spec.options
         wanted = value.strip().casefold()
@@ -1056,7 +1148,20 @@ def cell_prompt(conn: sqlite3.Connection, cell_id: int) -> CellPrompt:
         i for i, (column_id, _, _) in enumerate(run.snapshot.columns) if column_id == cell.column_id
     )
     outputs = {c.column_id: c for c in cells.row_cells(conn, run.id, cell.row_idx)}
-    additions = first_call_additions(run.snapshot.columns[position][2])
+    spec = run.snapshot.columns[position][2]
+    additions = first_call_additions(spec)
+    wanted = lookup_of(spec)
+    if wanted is not None:  # the block that was sent, or where it will go
+        files = repo_reference.files_of_run(conn, run.project_id, run.created_at)
+        found = repo_reference.passages(
+            conn, [f.id for f in files], repo_reference.cell_sources(conn, cell_id)
+        )
+        block = reference_block(found) if found else pending_block(wanted.top_k)
+        additions["before_task"] = (block,)
+        if wanted.options_from is not None:
+            options = options_in((text for _, text in found), wanted.options_from)
+            snapshot = with_options(run.snapshot, position, options)
+            return build_prompt(snapshot, position, dataset.columns, row, outputs, **additions)
     return build_prompt(run.snapshot, position, dataset.columns, row, outputs, **additions)
 
 

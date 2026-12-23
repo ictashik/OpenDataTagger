@@ -16,7 +16,8 @@ from odt.api import models
 from odt.contracts import RunSnapshot
 from odt.db import repo_cells, repo_columns, repo_datasets, repo_projects, repo_runs
 from odt.domain import column_dependencies, evaluate_condition
-from odt.domain.extra import images_waited_for
+from odt.domain.chunking import lookup_of, pending_block
+from odt.domain.extra import ExtraError, images_waited_for
 from odt.domain.quality import first_call_additions
 from odt.engine.runs import build_prompt
 
@@ -71,13 +72,20 @@ def preview_cell(
         elif other.name in needed:
             missing.append(other.name)
             outputs[found] = repo_cells.RowCell(found, "done", f"‹{other.name}›", None, None)
+    additions = first_call_additions(spec)
+    try:
+        wanted = lookup_of(spec)
+    except ExtraError:  # an unsaved draft being previewed
+        wanted = None
+    if wanted is not None:
+        additions["before_task"] = (pending_block(wanted.top_k),)
     prompt = build_prompt(
         RunSnapshot(tuple(columns), project.context_columns, (), ()),
         position,
         dataset.columns,
         row,
         outputs,
-        **first_call_additions(spec),
+        **additions,
     )
     would_skip = None
     if spec.condition is None:

@@ -178,7 +178,9 @@ class VerifySteps(_QualitySteps):
         return Call(
             role="verdict",
             models=self.mode.by,
-            messages=verify_messages(record, context, spec.prompt, held[0].value),
+            messages=verify_messages(
+                record, context, spec.prompt, held[0].value, before_task=state.before_task
+            ),
             schema=dict(VERIFY_SCHEMA),
             think=spec.think,
             max_tokens=max(max_tokens_for(spec), VERDICT_TOKENS),
