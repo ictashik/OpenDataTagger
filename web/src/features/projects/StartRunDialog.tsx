@@ -170,11 +170,17 @@ function Choices({
             </ul>
             {preview.data.wait_reason && (
               <p className="text-attention">
-                The run will wait: {preview.data.wait_reason}.{" "}
-                <Link to="/fleet" className="underline">
-                  Open Fleet
-                </Link>
-                .
+                The run will wait: {preview.data.wait_reason}.
+                {/* A start time alone asks for nothing on Fleet. */}
+                {(at === null || preview.data.wait_reason.includes("; and then ")) && (
+                  <>
+                    {" "}
+                    <Link to="/fleet" className="underline">
+                      Open Fleet
+                    </Link>
+                    .
+                  </>
+                )}
               </p>
             )}
             {preview.data.needs.some((need) => need.role !== "answer") && (

@@ -129,7 +129,8 @@ describe("starting a run later", () => {
     await user.clear(field);
     await user.type(field, later);
     const start_after = new Date(later).toISOString();
-    expect(await screen.findByText(new RegExp(`scheduled to start at`))).toBeInTheDocument();
+    const note = await screen.findByText(/scheduled to start at/);
+    expect(within(note).queryByRole("link")).not.toBeInTheDocument(); // nothing to do on Fleet
     await user.click(screen.getByRole("button", { name: "Schedule it" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/runs/r9"));
     const sent = calls.find((c) => c.path === "/api/projects/p1/runs" && c.method === "POST");
