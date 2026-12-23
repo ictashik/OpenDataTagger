@@ -16,6 +16,7 @@ const run = {
   wait_reason: null,
   counts,
   needs_review: 0,
+  cut_off: [],
   rate_per_min: 6,
   eta_seconds: 90,
   machines: [{ id: "m", name: "alpha", state: "working", in_flight: 1, slots: 1, rate_per_min: 6 }],
@@ -99,6 +100,14 @@ describe("phone run status", () => {
     expect(calls.some((c) => c.path.endsWith("/stop"))).toBe(false);
     await user.click(screen.getByRole("button", { name: "Yes, stop it" }));
     await waitFor(() => expect(calls.some((c) => c.path.endsWith("/stop"))).toBe(true));
+  });
+
+  it("says which columns were cut off at the token limit", async () => {
+    fakeApi({ "GET /api/runs/r1": { ...run, cut_off: [{ column: "tone", cells: 1200 }] } });
+    renderApp("/runs/r1");
+    expect(await screen.findByText(/Cut off at the token limit/)).toHaveTextContent(
+      /1,200 cells of tone\. Raise max_tokens or lower thinking/,
+    );
   });
 
   it("says why a run waits and what to do", async () => {

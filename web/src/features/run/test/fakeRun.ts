@@ -97,6 +97,8 @@ export interface FakeRunOptions {
   projectChanged?: boolean;
   /** The summary's newest change; by default the highest `seq` of the cells. */
   lastSeq?: number;
+  /** Columns with replies cut off at the token limit. */
+  cutOff?: Run["cut_off"];
 }
 
 export function fakeRun({
@@ -106,6 +108,7 @@ export function fakeRun({
   wait_reason = null,
   projectChanged = false,
   lastSeq,
+  cutOff = [],
 }: FakeRunOptions = {}) {
   const all =
     cells ??
@@ -129,6 +132,7 @@ export function fakeRun({
       cancelled: count("cancelled"),
     },
     needs_review: all.filter((c) => c.flag && !c.review).length,
+    cut_off: cutOff,
     rate_per_min: 41,
     eta_seconds: 600,
     started_at: "2026-01-02T00:00:00+00:00",

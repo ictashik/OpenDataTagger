@@ -484,6 +484,12 @@ def _summary_text(summary: RunSummary, out: TextIO) -> None:
     print(f"needs review: {summary.needs_review}; {summary.rate_per_min} cells/min{eta}", file=out)
     if summary.wait_reason:
         print(f"waiting: {summary.wait_reason}", file=out)
+    for found in summary.cut_off:
+        print(
+            f"cut off at the token limit: {found.cells} cells of {found.column};"
+            " raise max_tokens or lower thinking, then start a new run",
+            file=out,
+        )
     if summary.machines:
         _table(
             ["MACHINE", "STATE", "IN FLIGHT", "SLOTS", "PER MIN"],

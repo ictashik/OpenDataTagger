@@ -299,3 +299,18 @@ def test_a_run_of_image_columns_names_no_model(
     assert "Created run 1" in ran.out
     refused = odt("run", "notes")
     assert refused.code == 1 and "at least one model" in refused.err
+
+
+def test_status_names_the_columns_cut_off_at_the_token_limit(
+    odt: Run, url: str, fake: FakeServer, files: tuple[Path, Path]
+) -> None:
+    data, config = files
+    fake.finish_reason = "length"
+    _ok(odt("host", "add", "local", url, "--kind", "ollama"))
+    _ok(odt("project", "create", "notes", "--data", data, "--config", config))
+    odt("run", "notes", "--model", "fake-model", "--wait")
+
+    [summary] = _ok(odt("status", "--json")).json()
+    assert summary["cut_off"] == [{"column": "mood", "cells": 3}]
+    said = _ok(odt("status", summary["id"])).out
+    assert "cut off at the token limit: 3 cells of mood; raise max_tokens" in said

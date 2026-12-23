@@ -94,6 +94,26 @@ describe("run grid", () => {
     expect(within(header()).getByRole("button", { name: "Retry now" })).toBeInTheDocument();
   });
 
+  it("says which columns were cut off at the token limit and what to change", async () => {
+    const error =
+      "cut off at the token limit (8000 tokens, max_tokens 8000): raise max_tokens or lower thinking, then start a new run";
+    const failed = cell(0, 0, { status: "failed", value: null, effective_value: null, error });
+    const { user, grid } = await open({
+      rows: 1,
+      cells: [failed, cell(0, 1)],
+      cutOff: [{ column: "is_fruit", cells: 1 }],
+    });
+    const notice = screen.getByText(/Cut off at the token limit/);
+    expect(notice).toHaveTextContent("1 cell of is_fruit. Raise max_tokens or lower thinking");
+    expect(within(notice).getByRole("link", { name: "Open columns" })).toHaveAttribute(
+      "href",
+      "/projects/p1/columns",
+    );
+    await user.click(within(grid).getByRole("gridcell", { name: /failed/ }));
+    const inspector = screen.getByRole("complementary", { name: "Inspector" });
+    expect(await within(inspector).findByText(`✕ ${error}`)).toBeVisible();
+  });
+
   it("moves the selection with J K H L, and Space pauses only from the grid", async () => {
     const { server, user, grid } = await open();
     await within(grid).findByRole("columnheader", { name: /is_fruit/ });
