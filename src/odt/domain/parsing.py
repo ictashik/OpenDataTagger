@@ -16,7 +16,8 @@ column's ``json_schema`` is not retrieved, it makes the answer invalid.
 
 import json
 import math
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 import jsonschema
@@ -46,6 +47,8 @@ class ParsedAnswer:
     value: str | None
     explanation: str | None
     error: str
+    extra: dict[str, Any] = field(default_factory=dict)
+    """The extra properties the schema asked for; empty on any failure."""
 
 
 def _invalid(error: str) -> ParsedAnswer:
@@ -93,7 +96,31 @@ def _strip_fences(text: str) -> str:
     return stripped
 
 
-def parse_completion(result: CompletionResult, spec: ColumnSpec) -> ParsedAnswer:
+def parse_reply(result: CompletionResult, schema: Mapping[str, Any]) -> tuple[Any, str]:
+    """The reply as JSON that matches ``schema``: ``(data, "")``, or ``(None,
+    why not)``. The first half of :func:`parse_completion`, for a call whose
+    reply is not a column's answer."""
+    if result.finish_reason == "length":
+        return None, "finish_reason is length"
+    try:
+        data: Any = json.loads(_strip_fences(result.text), parse_constant=_reject_constant)
+    except (ValueError, RecursionError) as exc:
+        return None, f"invalid JSON: {exc}"
+    try:
+        jsonschema.validate(instance=data, schema=dict(schema), registry=_NO_RETRIEVAL)
+    except jsonschema.ValidationError as exc:
+        return None, f"schema mismatch: {exc.message}"
+    except Exception as exc:
+        # An invalid user json_schema raises SchemaError, or a reference
+        # error when a $ref points nowhere; DESIGN §7 makes any failure
+        # outcome invalid, so an outcome is returned, never an exception.
+        return None, f"invalid schema: {type(exc).__name__}: {exc}"
+    return data, ""
+
+
+def parse_completion(
+    result: CompletionResult, spec: ColumnSpec, extra: Mapping[str, Any] | None = None
+) -> ParsedAnswer:
     """Parse one completion against the column's schema (DESIGN §7).
 
     Accepts whitespace-padded and fenced JSON. The answer is canonicalised
@@ -102,22 +129,13 @@ def parse_completion(result: CompletionResult, spec: ColumnSpec) -> ParsedAnswer
     their shortest decimal form after the ``min``/``max`` check; ``json``
     stores compact JSON. Every failure — including an invalid user
     ``json_schema`` — is outcome INVALID, never an escaping exception.
+
+    ``extra`` are the further properties :func:`build_schema` was given; their
+    values come back in :attr:`ParsedAnswer.extra`.
     """
-    if result.finish_reason == "length":
-        return _invalid("finish_reason is length")
-    try:
-        data: Any = json.loads(_strip_fences(result.text), parse_constant=_reject_constant)
-    except (ValueError, RecursionError) as exc:
-        return _invalid(f"invalid JSON: {exc}")
-    try:
-        jsonschema.validate(instance=data, schema=build_schema(spec), registry=_NO_RETRIEVAL)
-    except jsonschema.ValidationError as exc:
-        return _invalid(f"schema mismatch: {exc.message}")
-    except Exception as exc:
-        # An invalid user json_schema raises SchemaError, or a reference
-        # error when a $ref points nowhere; DESIGN §7 makes any failure
-        # outcome invalid, so an outcome is returned, never an exception.
-        return _invalid(f"invalid schema: {type(exc).__name__}: {exc}")
+    data, problem = parse_reply(result, build_schema(spec, extra))
+    if problem:
+        return _invalid(problem)
 
     answer: Any = data["answer"]
     explanation: str | None = data["explanation"] if spec.explain else None
@@ -151,4 +169,10 @@ def parse_completion(result: CompletionResult, spec: ColumnSpec) -> ParsedAnswer
         value = str(answer)
     if not (_is_storable(value) and _is_storable(explanation or "")):
         return _invalid("answer contains an unpaired surrogate")
-    return ParsedAnswer(outcome=Outcome.OK, value=value, explanation=explanation, error="")
+    return ParsedAnswer(
+        outcome=Outcome.OK,
+        value=value,
+        explanation=explanation,
+        error="",
+        extra={name: data[name] for name in extra or ()},
+    )

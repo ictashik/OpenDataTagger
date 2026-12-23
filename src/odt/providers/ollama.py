@@ -26,6 +26,7 @@ from odt.providers._http import (
     completion_body,
     parse_reply,
     send,
+    ssl_context,
 )
 
 
@@ -64,6 +65,7 @@ class OllamaProvider:
             timeout=client_timeout(self._probe_timeout_s, self._connect_timeout_s),
             transport=self._transport,
             trust_env=False,
+            verify=ssl_context(),
         ) as client:
             version_doc = check_response(await send(client, "GET", f"{self._base_url}/api/version"))
             tags_doc = check_response(await send(client, "GET", f"{self._base_url}/api/tags"))
@@ -102,6 +104,7 @@ class OllamaProvider:
             timeout=client_timeout(request.timeout_s, self._connect_timeout_s),
             transport=self._transport,
             trust_env=False,
+            verify=ssl_context(),
         ) as client:
             started = time.perf_counter()
             response = await send(client, "POST", self.completions_url, json_body=body)

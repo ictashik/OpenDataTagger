@@ -1,5 +1,6 @@
 """A run as a file (DESIGN §12): the input columns in their order, then per
-output column its effective value, explanation and, when asked, provenance.
+output column its effective value, explanation and, when asked, provenance
+(with ``name_flag`` when a cell of the column is flagged).
 
 The rows are those the run has cells for: every row of the dataset for a full
 run, the sampled rows for a sample. A value that could run as a spreadsheet
@@ -63,6 +64,7 @@ class _Output:
     explanation: str = ""
     machine: str = ""
     model: str = ""
+    flag: str = ""
     status: str = ""  # "failed" or "blocked" when no edit gives the cell a value
 
 
@@ -94,6 +96,7 @@ def _output(cell: repo_cells.CellView) -> tuple[_Output, bool]:
             explanation=(cell.explanation or "") if done else "",
             machine=(cell.machine or "") if done else "",
             model=(cell.model or "") if done else "",
+            flag=(cell.flag or "") if done else "",
             status=status,
         ),
         unfinished,
@@ -154,6 +157,8 @@ def _collect(
         if provenance:
             wanted.append((f"{spec.name}_machine", "machine"))
             wanted.append((f"{spec.name}_model", "model"))
+            if any(cells.get(column_id, empty).flag for _inputs, cells in found):
+                wanted.append((f"{spec.name}_flag", "flag"))
         if any(cells.get(column_id, empty).status for _inputs, cells in found):
             wanted.append((f"{spec.name}_status", "status"))
         for name, attribute in wanted:

@@ -38,6 +38,9 @@ class Run:
     created_at: str
     started_at: str | None
     finished_at: str | None
+    arena_id: str | None = None
+    """Set on a contender of an arena (§21): left out of run lists."""
+    arena_label: str | None = None
 
 
 def encode_snapshot(snapshot: RunSnapshot) -> str:
@@ -103,12 +106,14 @@ def _row_to_run(row: sqlite3.Row) -> Run:
         created_at=str(row["created_at"]),
         started_at=str(row["started_at"]) if row["started_at"] is not None else None,
         finished_at=str(row["finished_at"]) if row["finished_at"] is not None else None,
+        arena_id=str(row["arena_id"]) if row["arena_id"] is not None else None,
+        arena_label=str(row["arena_label"]) if row["arena_label"] is not None else None,
     )
 
 
 _SELECT = (
     "SELECT id, project_id, dataset_id, number, status, wait_reason, snapshot,"
-    " priority, sample_rows, created_at, started_at, finished_at FROM runs"
+    " priority, sample_rows, created_at, started_at, finished_at, arena_id, arena_label FROM runs"
 )
 
 
@@ -122,6 +127,8 @@ def create_run(
     status: str = "draft",
     priority: int = 0,
     sample_rows: int | None = None,
+    arena_id: str | None = None,
+    arena_label: str | None = None,
 ) -> Run:
     """Create a run in ``draft`` (cells are materialised afterwards).
 
@@ -142,12 +149,15 @@ def create_run(
         created_at=now(),
         started_at=None,
         finished_at=None,
+        arena_id=arena_id,
+        arena_label=arena_label,
     )
     with write(conn):
         conn.execute(
             "INSERT INTO runs (id, project_id, dataset_id, number, status, wait_reason,"
-            " snapshot, priority, sample_rows, created_at, started_at, finished_at)"
-            " VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL)",
+            " snapshot, priority, sample_rows, created_at, started_at, finished_at,"
+            " arena_id, arena_label)"
+            " VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?)",
             (
                 run.id,
                 run.project_id,
@@ -158,6 +168,8 @@ def create_run(
                 run.priority,
                 run.sample_rows,
                 run.created_at,
+                run.arena_id,
+                run.arena_label,
             ),
         )
     return run
@@ -168,19 +180,33 @@ def get_run(conn: sqlite3.Connection, run_id: str) -> Run | None:
     return _row_to_run(row) if row is not None else None
 
 
-def list_runs(conn: sqlite3.Connection, project_id: str) -> list[Run]:
-    rows = conn.execute(f"{_SELECT} WHERE project_id = ? ORDER BY number", (project_id,)).fetchall()
+def list_runs(conn: sqlite3.Connection, project_id: str, *, arenas: bool = False) -> list[Run]:
+    """The project's runs by number; an arena's contenders only with ``arenas``."""
+    hidden = "" if arenas else " AND arena_id IS NULL"
+    rows = conn.execute(
+        f"{_SELECT} WHERE project_id = ?{hidden} ORDER BY number", (project_id,)
+    ).fetchall()
     return [_row_to_run(row) for row in rows]
 
 
-def list_runs_by_status(conn: sqlite3.Connection, statuses: Collection[str]) -> list[Run]:
-    """Runs of every project in one of ``statuses`` (the engine's tick, and
-    ``GET /api/status``), highest priority first, then oldest."""
+def list_arena_runs(conn: sqlite3.Connection, arena_id: str) -> list[Run]:
+    """The contenders of one arena, in the order they were made."""
+    rows = conn.execute(f"{_SELECT} WHERE arena_id = ? ORDER BY number", (arena_id,)).fetchall()
+    return [_row_to_run(row) for row in rows]
+
+
+def list_runs_by_status(
+    conn: sqlite3.Connection, statuses: Collection[str], *, arenas: bool = False
+) -> list[Run]:
+    """Runs of every project in one of ``statuses``, highest priority first,
+    then oldest. The engine's tick asks for ``arenas`` too; lists such as
+    ``GET /api/status`` leave their contenders out."""
     if not statuses:
         return []
     marks = ",".join("?" * len(statuses))
+    hidden = "" if arenas else " AND arena_id IS NULL"
     rows = conn.execute(
-        f"{_SELECT} WHERE status IN ({marks}) ORDER BY priority DESC, created_at, id",
+        f"{_SELECT} WHERE status IN ({marks}){hidden} ORDER BY priority DESC, created_at, id",
         tuple(statuses),
     ).fetchall()
     return [_row_to_run(row) for row in rows]

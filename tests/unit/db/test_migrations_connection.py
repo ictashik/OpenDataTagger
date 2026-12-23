@@ -10,12 +10,17 @@ import pytest
 from odt.db import BUSY_TIMEOUT_MS, applied_versions, connect, migrate, open_db, write
 from odt.db.migrate import migration_files
 
-_VERSIONS = ["0001_init", "0002_reviews_cell_id", "0003_query_indexes"]
+_VERSIONS = ["0001_init", "0002_reviews_cell_id", "0003_query_indexes", "0004_trust"]
 
 
 def test_migration_files_finds_0001_init():
     names = [path.name for path in migration_files()]
-    assert names == ["0001_init.sql", "0002_reviews_cell_id.sql", "0003_query_indexes.sql"]
+    assert names == [
+        "0001_init.sql",
+        "0002_reviews_cell_id.sql",
+        "0003_query_indexes.sql",
+        "0004_trust.sql",
+    ]
 
 
 def test_migrate_applies_and_records_once(conn: sqlite3.Connection):
@@ -39,6 +44,9 @@ def test_migrate_applies_and_records_once(conn: sqlite3.Connection):
         "cells",
         "attempts",
         "reviews",
+        "votes",
+        "gold",
+        "arenas",
     } <= tables
 
 
