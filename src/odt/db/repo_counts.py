@@ -92,3 +92,48 @@ def reviewed_failures(conn: sqlite3.Connection, run_id: str) -> int:
         (run_id,),
     ).fetchone()
     return int(row[0])
+
+
+def column_totals(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
+    """``{column_id: cells}`` of a run."""
+    rows = conn.execute(
+        "SELECT column_id, COUNT(*) FROM cells WHERE run_id = ? GROUP BY column_id", (run_id,)
+    )
+    return {str(row[0]): int(row[1]) for row in rows}
+
+
+@dataclass(frozen=True)
+class MachineUsage:
+    """What one machine has done for the projects still here."""
+
+    machine_id: str
+    cells: int
+    prompt_tokens: int
+    completion_tokens: int
+
+
+def machine_usage(conn: sqlite3.Connection) -> list[MachineUsage]:
+    """Per machine, over every run: the cells whose answer it gave, and the
+    tokens of every reply it sent, those thrown away included (the ``attempts``
+    ledger, which knows a machine by host and name). A machine that has done
+    nothing is left out."""
+    cells = {
+        str(row[0]): int(row[1])
+        for row in conn.execute(
+            "SELECT m.id, COUNT(*) FROM cells c JOIN machines m ON m.id = c.machine_id"
+            " WHERE c.status = 'done' GROUP BY m.id"
+        )
+    }
+    tokens = {
+        str(row[0]): (int(row[1]), int(row[2]))
+        for row in conn.execute(
+            "SELECT m.id, COALESCE(SUM(a.prompt_tokens), 0),"
+            " COALESCE(SUM(a.completion_tokens), 0)"
+            " FROM attempts a JOIN machines m ON m.host_id = a.host_id AND m.name = a.served_by"
+            " GROUP BY m.id"
+        )
+    }
+    return [
+        MachineUsage(machine_id, cells.get(machine_id, 0), *tokens.get(machine_id, (0, 0)))
+        for machine_id in sorted(cells.keys() | tokens.keys())
+    ]
