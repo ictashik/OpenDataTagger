@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
-from images_helpers import STORED, Servers, make_project, picture
+from images_helpers import EYES, STORED, Servers, make_project, picture
 
 from odt.contracts import ColumnSpec
 from odt.db import repo_columns, repo_runs
@@ -139,6 +139,32 @@ def test_a_column_the_v1_import_made_is_compared_too(
 
     [body] = server.generations
     assert (body["model_id"], body["steps"], body["width"]) == (OTHER, 3, 64)
+
+
+def test_a_checked_column_is_compared_on_each_models_first_picture(
+    client: TestClient, conn: sqlite3.Connection, data_dir: Path, servers: Servers
+) -> None:
+    server = two_models(servers)
+    check = {"models": [EYES], "prompt": "Is there a shape in it?"}
+    project = make_project(conn, [picture(check=check)], rows=2)
+
+    # No chat model is asked about the pictures, so none has to be there.
+    made = ok(
+        client,
+        "POST",
+        f"/api/projects/{project}/arenas",
+        json={
+            "column_id": column_of(conn, project),
+            "contenders": contenders(MODEL, OTHER),
+            "rows": 2,
+        },
+    )
+    work(data_dir)
+
+    assert ok(client, "GET", f"/api/arenas/{made['id']}")["finished"]
+    assert len(server.generations) == 4
+    for run in repo_runs.list_arena_runs(conn, made["id"]):
+        assert "check" not in run.snapshot.columns[0][2].extra["image"]
 
 
 def test_what_a_comparison_of_pictures_refuses(

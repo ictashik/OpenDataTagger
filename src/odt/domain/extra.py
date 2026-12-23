@@ -147,13 +147,15 @@ def image_of(spec: ColumnSpec) -> ImageSettings | None:
 
 def with_image_model(spec: ColumnSpec, model: str) -> ColumnSpec:
     """The image column making one picture per cell with ``model``: what an
-    arena's contender runs (§21). Every other setting stays as it is."""
+    arena's contender runs (§21). ``check`` is left out, so that a model's first
+    picture is the one compared; every other setting stays as it is."""
     raw = spec.extra.get("image")
     if raw is None:  # a column the v1 import made
         found = image_of(spec)
         assert found is not None  # asked of image columns only
         raw = asdict(found)
     settings = {**raw, "model": model, "num_images": 1}
+    settings.pop("check", None)
     return replace(spec, extra={**spec.extra, "image": settings})
 
 
