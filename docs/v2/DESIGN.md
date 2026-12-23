@@ -1143,7 +1143,8 @@ M4  GET      /api/images?project_id&filter&offset&limit     GET /api/images/{id}
     DELETE   /api/hosts/{id}/models?name=
     GET      /api/hosts/{id}/activity             an sd host: what it is doing, its log, its machine's load
     PATCH    /api/machines/{id}               also {hours?}
-    POST     /api/projects/{id}/runs          also {seeds_from?, start_after?}
+    POST     /api/projects/{id}/runs          also {seeds_from?, start_after?}; preview takes start_after too
+    GET      /api/schedule                    the server's time; each machine's hours and why they close it now
 ```
 
 The gold POST's ``dataset_id?`` pins the labels to the data they are of; ``from_run`` takes none — a run's labels are of the run's own data.
@@ -1156,7 +1157,7 @@ odt gold show PROJECT --column NAME
 odt arena PROJECT --column NAME --model A --model B … [--rows N] [--wait] ; odt arena report ID
 odt ref add PROJECT FILE --embedding-model TAG ; odt ref list|remove
 odt images zip RUN --out images.zip
-odt machine hours HOST/MACHINE 22:00-07:00|always ; odt run … --at TIME
+odt machine hours HOST/MACHINE [22:00-07:00 …|always] ; odt run … --at TIME
 ```
 
 Rows a person or an agent writes or reads by hand count from 1: a plan's gold, `results`, the labels file

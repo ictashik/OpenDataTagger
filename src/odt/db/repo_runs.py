@@ -136,6 +136,7 @@ def create_run(
     sample_rows: int | None = None,
     arena_id: str | None = None,
     arena_label: str | None = None,
+    start_after: str | None = None,
 ) -> Run:
     """Create a run in ``draft`` (cells are materialised afterwards).
 
@@ -158,13 +159,14 @@ def create_run(
         finished_at=None,
         arena_id=arena_id,
         arena_label=arena_label,
+        start_after=start_after,
     )
     with write(conn):
         conn.execute(
             "INSERT INTO runs (id, project_id, dataset_id, number, status, wait_reason,"
             " snapshot, priority, sample_rows, created_at, started_at, finished_at,"
-            " arena_id, arena_label)"
-            " VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+            " arena_id, arena_label, start_after)"
+            " VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)",
             (
                 run.id,
                 run.project_id,
@@ -177,6 +179,7 @@ def create_run(
                 run.created_at,
                 run.arena_id,
                 run.arena_label,
+                run.start_after,
             ),
         )
     return run
