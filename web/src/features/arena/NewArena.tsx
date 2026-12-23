@@ -44,7 +44,7 @@ export function NewArena({
   const agent = gold.arena?.agent ?? 0;
   const goldRows = human + agent;
   const [limited, setLimited] = useState(false);
-  const [limit, setLimit] = useState("10");
+  const [limit, setLimit] = useState(() => String(Math.min(10, goldRows)));
   const [compared, setCompared] = useState(COMPARED);
 
   const typed = goldRows > 0 ? limit : compared;
