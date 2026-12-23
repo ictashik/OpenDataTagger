@@ -138,11 +138,13 @@ export function Contenders({
         ]
       : []),
   ];
+  // Pictures are compared, not adopted from here: the column names its model.
+  const pictures = report.contenders.some((c) => c.image_model);
   return (
     <Table aria-label="Contenders">
       <THead>
         <Tr>
-          <Th>Model</Th>
+          <Th>{pictures ? "Image model" : "Model"}</Th>
           <Th>State</Th>
           {sources.map((source) => (
             <Th key={source.key} numeric>
@@ -151,9 +153,11 @@ export function Contenders({
           ))}
           <Th numeric>Per row</Th>
           <Th numeric>All {formatCount(report.dataset_rows)} rows</Th>
-          <Th>
-            <span className="sr-only">Actions</span>
-          </Th>
+          {!pictures && (
+            <Th>
+              <span className="sr-only">Actions</span>
+            </Th>
+          )}
         </Tr>
       </THead>
       <TBody className="tabular-nums">
@@ -170,8 +174,10 @@ export function Contenders({
                 >
                   cells
                 </Link>
-                {contender.label !== contender.models.join("+") && (
-                  <span className="block text-muted">{contender.models.join(", ")}</span>
+                {contender.label !== (contender.image_model ?? contender.models.join("+")) && (
+                  <span className="block text-muted">
+                    {contender.image_model ?? contender.models.join(", ")}
+                  </span>
                 )}
                 {best && <span className="block text-accent">✓ best score</span>}
                 {currentVersion !== null && contender.column_version_id !== currentVersion && (
@@ -202,15 +208,17 @@ export function Contenders({
                   ? "—"
                   : formatDuration(contender.projected_seconds)}
               </Td>
-              <Td>
-                <Button
-                  size="sm"
-                  variant={best ? "primary" : "default"}
-                  onClick={() => onUse(contender)}
-                >
-                  Use this model
-                </Button>
-              </Td>
+              {!pictures && (
+                <Td>
+                  <Button
+                    size="sm"
+                    variant={best ? "primary" : "default"}
+                    onClick={() => onUse(contender)}
+                  >
+                    Use this model
+                  </Button>
+                </Td>
+              )}
             </Tr>
           );
         })}
