@@ -33,6 +33,7 @@ from odt.contracts import AnswerType, ColumnSpec, Condition
 from odt.db import repo_columns, repo_datasets, repo_fleet, repo_projects, repo_runs
 from odt.db._common import new_id
 from odt.engine import InvalidRequestError, create_run, preview_run, review_cell
+from odt.ingest.reference import add_reference
 from odt.testing.fake_server import FakeBackend, FakeServer
 
 
@@ -212,6 +213,29 @@ async def test_without_images_the_request_is_a_plain_one(
     await finish(data_dir, run.run_id)
 
     assert [isinstance(body["messages"][-1]["content"], str) for body in calls(eyes)] == [True] * 2
+
+
+async def test_a_column_that_looks_things_up_sends_its_picture_too(
+    conn: sqlite3.Connection, data_dir: Path, servers: Servers
+) -> None:
+    """The lookup builds the call anew (§23): the picture has to be on that one."""
+    both = FakeServer("ollama")
+    both.model_tags = [EYES, "embed-model"]
+    both.honour_schema = True
+    await servers.add_chat("eyes", both, trusted=True)
+    spec = describe(images=("photo",), extra={"retrieval": {"top_k": 1}})
+    project = project_of(conn, [spec], [{"note": "replaced", "photo": ""}])
+    file = made_file(data_dir, project)
+    put_rows(conn, project, [file])
+    add_reference(conn, data_dir, project, "codes.csv", b"term,code\narm,S52\n", "embed-model")
+    run = create_run(conn, project, models=[EYES])
+
+    await finish(data_dir, run.run_id)
+
+    assert counts(conn, run.run_id) == {"done": 1}
+    [body] = calls(both)
+    assert "Reference data:" in body["messages"][-1]["content"][0]["text"]
+    assert shown(body) == [data_uri(data_dir, file)]
 
 
 async def test_i4_pictures_go_only_to_allowed_machines(
