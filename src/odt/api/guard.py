@@ -36,7 +36,7 @@ LOGIN_PATH = "/api/auth/login"
 BODY_LIMIT = 2 * 1024 * 1024
 #: Room for the multipart framing around an uploaded file.
 UPLOAD_OVERHEAD = 64 * 1024
-_UPLOAD_PATH = re.compile(r"/api/projects/[^/]+/dataset")
+_UPLOAD_PATH = re.compile(r"/api/projects/[^/]+/(dataset|references)")
 
 _SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
