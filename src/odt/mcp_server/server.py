@@ -127,7 +127,8 @@ def build_server(cwd: Path | None = None) -> MCPServer:
         compiled columns, the exact messages for the first row, the number of
         model calls and which machines would take the work."""
         found, base = jobs.mcp_plan(place, plan, path)
-        return jobs.validate(found, base, place.roots)
+        relative = path is not None or not place.broad
+        return jobs.validate(found, base, place.roots, relative_images=relative)
 
     @tool
     def submit(
@@ -138,7 +139,12 @@ def build_server(cwd: Path | None = None) -> MCPServer:
         labels in the plan are recorded as an agent's."""
         found, base = jobs.mcp_plan(place, plan, path)
         return jobs.submit(
-            found, base, place.roots, force_new_run=force_new_run, gold_source="agent"
+            found,
+            base,
+            place.roots,
+            force_new_run=force_new_run,
+            gold_source="agent",
+            relative_images=path is not None or not place.broad,
         )
 
     @tool
@@ -164,9 +170,9 @@ def build_server(cwd: Path | None = None) -> MCPServer:
 
     @tool
     def summary(run: RunArgument) -> dict[str, Any]:
-        """Per output column: how often each value occurs (top 30), min, mean and
-        max of numbers, and how many cells failed, are blocked, skipped, unsure
-        or pending."""
+        """Per output column: how often each value occurs (top 30; not for image
+        columns), min, mean and max of numbers, and how many cells failed, are
+        blocked, skipped, unsure or pending."""
         with jobs.database() as conn:
             return reads.summary(conn, run)
 
@@ -256,7 +262,9 @@ def build_server(cwd: Path | None = None) -> MCPServer:
         ] = False,
     ) -> dict[str, Any]:
         """Write a run's inputs and results to a new file in the working folder
-        (or a folder in ODT_PLAN_ROOTS). The name must end in the format."""
+        (or a folder in ODT_PLAN_ROOTS). The name must end in the format. Images
+        are named in it, not written beside it: the person gets them with the
+        gallery or `odt images zip`."""
         target = jobs.new_file(place, path, f".{format}")
         with jobs.database() as conn:
             reads.find_run(conn, run)
