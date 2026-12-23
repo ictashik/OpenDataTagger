@@ -1,3 +1,4 @@
+import { isImageSpec } from "@/features/images/spec";
 import type { ColumnSpec, RunColumns } from "./queries";
 
 export interface GridColumn {
@@ -7,9 +8,13 @@ export interface GridColumn {
   name: string;
   /** "yes/no", "4 options", … for outputs. */
   type?: string;
+  /** An output whose values are pictures. */
+  image?: boolean;
 }
 
-export function typeLabel({ type, options }: ColumnSpec): string {
+export function typeLabel(spec: ColumnSpec): string {
+  const { type, options } = spec;
+  if (isImageSpec(spec)) return "image";
   if (type === "bool") return "yes/no";
   if (type === "category") return `${options.length} options`;
   return type;
@@ -26,6 +31,7 @@ export function gridColumns(run: RunColumns | undefined): GridColumn[] {
         id,
         name: spec.name,
         type: typeLabel(spec),
+        ...(isImageSpec(spec) && { image: true }),
       }),
     ),
   ];
