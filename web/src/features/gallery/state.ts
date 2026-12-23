@@ -2,13 +2,14 @@
 import type { Tone } from "@/components/tone";
 import type { GalleryCell, GalleryImage } from "@/features/images/data";
 
-/** The picture on the card: the one the cell holds, else the newest made. */
+/**
+ * The picture on the card: the one the cell holds, else the newest made. A
+ * failed cell shows its error instead, so that nothing unseen can be approved.
+ */
 export function faceOf(item: GalleryCell): GalleryImage | undefined {
-  return (
-    item.images.find((image) => image.id === item.shown) ??
-    item.images.findLast((image) => image.current) ??
-    item.images.at(-1)
-  );
+  const held = item.images.find((image) => image.id === item.shown);
+  if (held || item.status === "failed") return held;
+  return item.images.findLast((image) => image.current) ?? item.images.at(-1);
 }
 
 /** This generation's pictures first, then those from before a re-run. */
