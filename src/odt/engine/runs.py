@@ -381,18 +381,25 @@ def preview_run(
                 )
     choices = tuple(choice for found in by_kind.values() for choice in found)
     no_vectors = None
-    if embedding_model is not None and not any(
-        assess_machine(
-            machine,
-            host,
-            models=(embedding_model,),
-            run_machines=None if machine_ids is None else set(machine_ids),
-            project_machines=project.allowed_machines,
-        ).usable
-        for machine, host in known
-        if host.kind == "ollama"
-    ):
-        no_vectors = f"no allowed ollama machine can make vectors with {embedding_model}"
+    if embedding_model is not None:
+        makers = [
+            assess_machine(
+                machine,
+                host,
+                models=(embedding_model,),
+                run_machines=None if machine_ids is None else set(machine_ids),
+                project_machines=project.allowed_machines,
+            )
+            for machine, host in known
+            if host.kind == "ollama"
+        ]
+        if machine_ids is not None and not any(choice.allowed for choice in makers):
+            raise InvalidRequestError(
+                "none of the selected machines can make vectors: columns that look things up"
+                " need an ollama machine that is trusted and allowed by the project"
+            )
+        if not any(choice.usable for choice in makers):
+            no_vectors = f"no allowed ollama machine can make vectors with {embedding_model}"
     with_machines = {machine.host_id for machine, _ in known}
     return RunPreview(
         project_id=project.id,
@@ -505,6 +512,9 @@ def _frozen_machines(
     ]
     served = {host.kind for _, host in allowed}
     if not all(served.intersection(HOST_KINDS[kind_of(spec)]) for spec in specs):
+        return ()
+    # The vectors of a lookup are a kind of call too, and only ollama makes them.
+    if "ollama" not in served and any(lookup_of(spec) is not None for spec in specs):
         return ()
     return tuple(machine.id for machine, _ in allowed)
 

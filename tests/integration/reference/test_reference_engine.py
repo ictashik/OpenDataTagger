@@ -32,7 +32,7 @@ from reference_helpers import (
     server,
 )
 
-from odt.db import repo_reference, repo_runs
+from odt.db import repo_fleet, repo_reference, repo_runs
 from odt.engine import InvalidRequestError, cell_prompt, create_run
 from odt.ingest import export_run, read_table
 from odt.ingest.reference import remove_reference
@@ -155,10 +155,7 @@ async def test_i4_a_project_with_no_allowed_ollama_machine_waits_and_says_why(
     conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
 ) -> None:
     ollama = await fleet.add("local", server(), trusted=True)
-    router = FakeServer(mode="router")
-    for backend in router.backends:
-        backend.model = MODEL
-    await fleet.add("relay", router, trusted=True)
+    router = await fleet.add("relay", relayed(), trusted=True)
     relay = tuple(
         m.id for m in (fleet.machine("relay", "alpha"), fleet.machine("relay", "beta"))
     )
@@ -300,3 +297,46 @@ async def test_an_index_is_given_up_after_failure_upon_failure(
         await until(lambda: file_of(conn, found.id).status == "failed")
 
     assert len([r for r in fake.requests if r.path == "/api/embed"]) == 5
+
+
+def relayed() -> FakeServer:
+    """A router whose two machines serve the chat model."""
+    router = FakeServer(mode="router")
+    for backend in router.backends:
+        backend.model = MODEL
+    return router
+
+
+async def test_a_machine_trusted_after_the_start_can_make_the_vectors(
+    conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
+) -> None:
+    router = await fleet.add("relay", relayed(), trusted=True)
+    await fleet.add("local", server(EMBED), trusted=False)
+    project = make_rows(conn, [looking()])
+    attach(conn, data_dir, project)
+    run = create_run(conn, project, models=[MODEL])
+
+    async with running_engine(data_dir):
+        await until(lambda: status(conn, run.run_id)[0] == "waiting")
+        repo_fleet.set_trusted(conn, fleet.machine("local").id, True)
+        await until(lambda: status(conn, run.run_id)[0] == "finished")
+
+    assert f"Reference data:\n  {ARM}" in user_text(completions(router)[0])
+
+
+async def test_a_narrowed_run_keeps_a_machine_that_makes_vectors(
+    conn: sqlite3.Connection, data_dir: Path, fleet: Fleet
+) -> None:
+    await fleet.add("relay", relayed(), trusted=True)
+    await fleet.add("local", server(EMBED), trusted=True)
+    project = make_rows(conn, [looking()])
+    attach(conn, data_dir, project)
+    relay = [fleet.machine("relay", "alpha").id]
+
+    with pytest.raises(InvalidRequestError, match="none of the selected machines can make"):
+        create_run(conn, project, models=[MODEL], machine_ids=relay)
+    both = [*relay, fleet.machine("local").id]
+    run = create_run(conn, project, models=[MODEL], machine_ids=both)
+    await finish(data_dir, run.run_id)
+
+    assert counts(conn, run.run_id) == {"done": 1}
