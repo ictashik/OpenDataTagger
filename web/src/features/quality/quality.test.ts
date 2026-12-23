@@ -41,6 +41,7 @@ const cascade: QualityDraft = {
   by: "",
   checkThink: "low",
   checkTokens: "",
+  items: false,
 };
 
 describe("tagsOf", () => {
@@ -101,6 +102,15 @@ describe("draftOf and buildQuality", () => {
     });
   });
 
+  it("round-trips a verify of each item, and leaves the key out when off", () => {
+    const quality = { verify: { by: ["checker"], items: true } };
+    const draft = draftOf({ quality });
+    expect(draft.items).toBe(true);
+    expect(buildQuality(draft)).toEqual(quality);
+    expect(buildQuality({ ...draft, items: false })).toEqual({ verify: { by: ["checker"] } });
+    expect(same(draft, { ...draft, items: false })).toBe(false);
+  });
+
   it("reads an unknown shape as no mode, and knows it is unknown", () => {
     expect(draftOf({ quality: { ensemble: {} } }).mode).toBe("none");
     expect(unrecognized({ quality: { ensemble: {} } })).toBe(true);
@@ -142,6 +152,15 @@ describe("warningsOf", () => {
       warningsOf(voters, spec({ type: "json", json_schema: { type: "array", items: { type: "string" } } })),
     ).toEqual([]);
     expect(warningsOf(voters, spec({ type: "json", json_schema: { type: "object" } }))).toHaveLength(1);
+  });
+
+  it("warns that only a list has items to check", () => {
+    const items = { ...cascade, mode: "verify" as const, by: "a", items: true };
+    const list = spec({ type: "json", json_schema: { type: "array" } });
+    expect(warningsOf(items, list)).toEqual([]);
+    expect(warningsOf(items, spec({ type: "text" }))).toEqual([
+      "Only a list answer (a json schema of type array) has items to check.",
+    ]);
   });
 
   it("warns for an empty mode, and for values on other types", () => {

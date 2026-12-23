@@ -16,6 +16,16 @@ const ONLY_ANSWERED = /^only (\d+) of (\d+) answered$/;
 const DISAGREEMENT = /^disagreement:\s*([\s\S]*)$/;
 const VERIFY = /^verify:\s*([\s\S]*)$/;
 const UNVERIFIED = /^unverified:\s*([\s\S]*)$/;
+// A list verified item by item: the rejected items, then those nobody checked.
+const LEFT = String.raw`unverified: (item \d+|items \d+ to \d+)(?::\s*([\s\S]*))?`;
+const ITEMS_LEFT = new RegExp(`^${LEFT}$`);
+const ITEMS_REJECTED = new RegExp(String.raw`^verify: (item \d+(?::[\s\S]*?)?)(?:; ${LEFT})?$`);
+
+/** What became of the items whose checker was given up. */
+function unchecked(items: string, why = ""): string {
+  const they = items.startsWith("items") ? "they" : "it";
+  return `The checker was given up on ${items}${because(why)}, so ${they} went unchecked.`;
+}
 
 /**
  * What the flag says, for a person reviewing a cell. The shapes are the ones
@@ -33,6 +43,16 @@ export function flagInWords(flag: string): string {
   match = DISAGREEMENT.exec(flag);
   if (match) {
     return `The answers disagreed: ${match[1]}. Fewer agreed than the column asks for; check it.`;
+  }
+  match = ITEMS_REJECTED.exec(flag);
+  if (match) {
+    const [, rejected, left, why] = match;
+    const rest = left === undefined ? "" : ` ${unchecked(left, why)}`;
+    return `A checker rejected items of the list — ${rejected}.${rest} Check them.`;
+  }
+  match = ITEMS_LEFT.exec(flag);
+  if (match) {
+    return `${unchecked(match[1], match[2])} Check the list.`;
   }
   match = VERIFY.exec(flag);
   if (match) {

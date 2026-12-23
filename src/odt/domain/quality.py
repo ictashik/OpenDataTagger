@@ -7,9 +7,10 @@ all three:
     A doubtful or invalid first answer is replaced by the answer of ``to``.
 ``{"consensus": {"voters": ["<tag>", "same"], "min_agree": 3}}``
     Each voter is one more call; the most frequent answer wins.
-``{"verify":    {"by": ["<tag>"], "think": "low", "max_tokens": 2048}}``
+``{"verify":    {"by": ["<tag>"], "think": "low", "max_tokens": 2048, "items": true}}``
     A second call says whether the first answer is right. It only flags. Its
-    ``think`` and ``max_tokens`` are the verdict call's own, not the column's.
+    ``think`` and ``max_tokens`` are the verdict call's own, not the column's. With
+    ``items``, a list answer gets one such call for each item instead.
 
 The spec is checked here when a column is saved and again when a run starts.
 """
@@ -98,6 +99,8 @@ class Verify:
     """The level the verdict call thinks at; the column's ``think`` never is."""
     max_tokens: int | None = None
     """None: 1024 if the verdict does not think, else 8000 (§20)."""
+    items: bool = False
+    """Each item of a list answer is verified with its own call."""
 
 
 Quality = Cascade | Consensus | Verify
@@ -126,12 +129,7 @@ def quality_of(spec: ColumnSpec) -> Quality | None:
         return _cascade(spec, body, field)
     if mode == "consensus":
         return _consensus(spec, body, field)
-    _only(body, ("by", "think", "max_tokens"), field)
-    return Verify(
-        _tags(body, "by", field),
-        _think_level(body, "think", field),
-        _token_limit(body, "max_tokens", field),
-    )
+    return _verify(spec, body, field)
 
 
 def _only(body: Mapping[str, Any], known: Sequence[str], field: str) -> None:
@@ -164,7 +162,11 @@ def _token_limit(body: Mapping[str, Any], key: str, field: str) -> int | None:
     limit = body.get(key)
     if limit is None:
         return None
-    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= VERIFY_TOKENS_LIMIT:
+    if (
+        not isinstance(limit, int)
+        or isinstance(limit, bool)
+        or not 1 <= limit <= VERIFY_TOKENS_LIMIT
+    ):
         problem = f"must be a whole number from 1 to {VERIFY_TOKENS_LIMIT}"
         raise QualityError(f"{field}.{key}", problem)
     return limit
@@ -209,13 +211,37 @@ def _consensus(spec: ColumnSpec, body: Mapping[str, Any], field: str) -> Consens
     return Consensus(voters, min_agree)
 
 
+def _verify(spec: ColumnSpec, body: Mapping[str, Any], field: str) -> Verify:
+    _only(body, ("by", "think", "max_tokens", "items"), field)
+    by = _tags(body, "by", field)
+    think = _think_level(body, "think", field)
+    max_tokens = _token_limit(body, "max_tokens", field)
+    items = body.get("items", False)
+    if not isinstance(items, bool):
+        raise QualityError(f"{field}.items", "must be true or false")
+    if items and not _list_answers(spec):
+        raise QualityError(f"{field}.items", "needs a json column whose schema is an array")
+    return Verify(by, think, max_tokens, items)
+
+
+def _list_answers(spec: ColumnSpec) -> bool:
+    schema = spec.json_schema
+    return spec.type is AnswerType.JSON and schema is not None and schema.get("type") == "array"
+
+
+def item_limit(spec: ColumnSpec) -> int | None:
+    """The most items a list answer can have, when its schema says."""
+    limit = (spec.json_schema or {}).get("maxItems")
+    return limit if isinstance(limit, int) and not isinstance(limit, bool) else None
+
+
 def _comparable_answers(spec: ColumnSpec) -> bool:
     if spec.type in (AnswerType.BOOL, AnswerType.CATEGORY, AnswerType.NUMBER):
         return True
-    if spec.type is not AnswerType.JSON or spec.json_schema is None:
+    if not _list_answers(spec) or spec.json_schema is None:
         return False
     items = spec.json_schema.get("items")
-    if spec.json_schema.get("type") != "array" or not isinstance(items, Mapping):
+    if not isinstance(items, Mapping):
         return False
     choices = items.get("enum")
     if choices is not None:
@@ -237,9 +263,13 @@ def calls_of(mode: Quality | None, tags: tuple[str, ...]) -> list[tuple[str, tup
     return list(dict.fromkeys(wanted))
 
 
-def max_calls(mode: Quality | None) -> int:
-    """The most calls one cell takes, not counting tries again."""
+def max_calls(mode: Quality | None, spec: ColumnSpec) -> int:
+    """The most calls one cell takes, not counting tries again. A list verified
+    item by item whose schema sets no ``maxItems`` is counted as one item (§20)."""
     match mode:
+        case Verify(items=True):
+            limit = item_limit(spec)
+            return 1 + (1 if limit is None else limit)
         case Cascade() | Verify():
             return 2
         case Consensus():
@@ -304,6 +334,41 @@ def disagreement(groups: Sequence[Tally]) -> str:
 
 
 # --- verify -------------------------------------------------------------------
+
+
+def items_flag(
+    rejected: Sequence[tuple[int, str]], unverified: tuple[int, int, str] | None = None
+) -> str | None:
+    """The flag of a list verified item by item (§20), or None: ``verify: item 2:
+    <reason>; unverified: items 3 to 4: <error>``.
+
+    ``rejected`` is ``(item, reason)`` and ``unverified`` ``(first, last,
+    error)``, items counted from 1. The texts are shortened so that every item
+    is still named.
+    """
+    parts = [(f"item {item}", reason) for item, reason in rejected]
+    if unverified is not None:
+        first, last, error = unverified
+        named = f"item {first}" if first == last else f"items {first} to {last}"
+        parts.append((f"unverified: {named}", error))
+    if not parts:
+        return None
+    start = "verify: " if rejected else ""
+    # What is left for the texts beside the names, each with its ": " and "; ".
+    room = FLAG_LIMIT - len(start) - sum(len(name) + 4 for name, _ in parts) + 2
+    keep = _longest([len(text) for _, text in parts], max(room, 0))
+    named_parts = (f"{name}: {text[:keep]}" if text[:keep] else name for name, text in parts)
+    return (start + "; ".join(named_parts))[:FLAG_LIMIT]
+
+
+def _longest(lengths: Sequence[int], room: int) -> int:
+    """The most characters each of the texts may keep for all to fit ``room``."""
+    for done, length in enumerate(sorted(lengths)):
+        share = room // (len(lengths) - done)
+        if length > share:
+            return share
+        room -= length
+    return max(lengths)
 
 
 def verify_messages(
