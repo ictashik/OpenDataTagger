@@ -1,15 +1,23 @@
 /** Status, progress, rate, ETA and pause/stop/retry, shown in the top bar. */
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { ProgressBar } from "@/components/progress-bar";
 import { TopBarContent, useShellProject } from "@/components/shell-slots";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
+import { useCommands, type Command } from "@/features/palette/registry";
 import { formatCount, formatDuration } from "@/lib/format";
 import { useRunView } from "../context";
 import { ExportDialog } from "./ExportDialog";
+import { FILTERS } from "./GridToolbar";
 import { availableActions, type RunAction } from "./live";
 import type { RunSummary } from "./queries";
 import { StopDialog } from "./StopDialog";
+
+const PALETTE_LABEL: Partial<Record<RunAction, string>> = {
+  pause: "Pause run",
+  stop: "Stop run…",
+  "retry-failed": "Retry failed cells",
+};
 
 export function actionLabel(action: RunAction, run: RunSummary): string {
   if (action === "resume" && run.status === "waiting") return "Retry now";
@@ -31,6 +39,31 @@ export function RunHeader() {
       ? { id: run.project_id, name: run.project_name, reviewCount: run.needs_review }
       : null,
   );
+  const [, setParams] = useSearchParams();
+  const runControls: Command[] = run
+    ? [
+        ...availableActions(run).map((action) => ({
+          id: action,
+          group: `Run ${run.number}`,
+          label: PALETTE_LABEL[action] ?? actionLabel(action, run),
+          keys: action === "pause" ? "Space" : undefined,
+          run: () => (action === "stop" ? live.setConfirmingStop(true) : act(action)),
+        })),
+        {
+          id: "export",
+          group: `Run ${run.number}`,
+          label: "Export run",
+          run: () => live.setExporting(true),
+        },
+        ...FILTERS.map(({ id, label }) => ({
+          id: `filter-${id}`,
+          group: "Filter",
+          label: `Show ${label.toLowerCase()} rows`,
+          run: () => setParams(id === "all" ? {} : { filter: id }, { replace: true }),
+        })),
+      ]
+    : [];
+  useCommands(runControls);
   if (!run) return null;
 
   const { total, done, skipped, failed, cancelled, blocked } = run.counts;
