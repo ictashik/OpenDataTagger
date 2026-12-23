@@ -78,6 +78,9 @@ def test_every_route_of_the_design_exists() -> None:
     GET /api/machines/usage
     GET /api/planspec/schema
     POST /api/projects/1/config
+    GET /api/projects/1/references
+    POST /api/projects/1/references
+    DELETE /api/references/1
     GET /api/images
     GET /api/images/1/file
     GET /api/images/options
