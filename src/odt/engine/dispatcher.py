@@ -37,6 +37,7 @@ from functools import partial
 from pathlib import Path
 from typing import TypeVar
 
+from odt.config import permitted_models
 from odt.contracts import (
     Assignment,
     ColumnSpec,
@@ -707,6 +708,8 @@ class Engine:
                 if not usable:
                     unserved = call.models
                     continue
+                # I4: what may not be sent is not offered to the scheduler, nor to a router.
+                call = replace(call, models=permitted_models(call.models))
                 characters = sum(len(message["content"]) for message in call.messages)
                 tokens = math.ceil(characters / 3.5) + call.max_tokens
                 fits = tuple(

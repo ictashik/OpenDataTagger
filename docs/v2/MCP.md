@@ -64,8 +64,15 @@ Adding hosts, trusting or draining a machine, widening where a project's data ma
 tools: a person does them.
 
 Gold labels in a submitted plan are recorded as an agent's, whatever the plan says, and never replace a
-person's; agreement with them is reported apart and is not accuracy. `arena` refuses a `:cloud` model for a
-project whose machines are all on this computer.
+person's; agreement with them is reported apart and is not accuracy.
+
+## Cloud models are off
+
+Ollama runs some tags in its cloud (names ending `-cloud` or `:cloud`) even through the Ollama on your own
+computer. ODT refuses them: a plan that names one does not validate, and no run sends it a row. No tool or
+plan key changes that. A person who wants them sets `ODT_ALLOW_CLOUD_MODELS=1` for the ODT processes, the
+engine included; a plan with `machines: this_computer`, and `arena` on a project whose machines are all on
+this computer, refuse them even then.
 
 ## Files
 

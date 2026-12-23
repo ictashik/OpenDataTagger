@@ -12,11 +12,11 @@ from collections.abc import Sequence
 from dataclasses import asdict
 from typing import Any
 
+from odt.config import is_cloud_model
 from odt.db import repo_columns, repo_projects, write
 from odt.domain.quality import calls_of, quality_of
 from odt.engine.arena import Contender, create_arena, report
 from odt.mcp_server import jobs, reads
-from odt.planspec.checks import is_cloud_model
 from odt.planspec.compiler import THIS_COMPUTER
 from odt.planspec.machines import requested_ids
 

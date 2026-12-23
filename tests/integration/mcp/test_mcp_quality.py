@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
 from mcp_helpers import Agent, plan
 
 from odt.cli import main
@@ -176,8 +177,13 @@ async def test_answers_that_do_not_fit_are_counted_without_their_values(
 
 
 async def test_i4_an_arena_keeps_a_local_project_away_from_cloud_models(
-    agent: Agent, host: str, conn: sqlite3.Connection, fake: FakeServer
+    agent: Agent,
+    host: str,
+    conn: sqlite3.Connection,
+    fake: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("ODT_ALLOW_CLOUD_MODELS", "1")  # even then
     fake.model_tags = [SMALL, "big:cloud"]
     await reprobe(conn)
     value = plan(run={"models": [SMALL], "machines": "this_computer"})

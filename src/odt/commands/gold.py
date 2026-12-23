@@ -50,6 +50,13 @@ def _set(args: argparse.Namespace) -> int:
         else:
             run_id = _find_run(conn, project, args.from_run)
             changes = gold.labels_from_run(conn, project.id, column.id, run_id)
+    changes = dataclasses.replace(  # a person reads these: rows count from 1
+        changes,
+        rejected=tuple(
+            dataclasses.replace(item, row=item.row + 1) if isinstance(item.row, int) else item
+            for item in changes.rejected
+        ),
+    )
     if args.json:
         print_json(dataclasses.asdict(changes))
     else:
@@ -72,7 +79,7 @@ def _show(args: argparse.Namespace) -> int:
         dataset = gold.current_dataset(conn, project.id)
         labels = repo_gold.list_labels(conn, column.id, dataset.id)
     if args.json:
-        print_json([{"row": x.row_idx, "value": x.value, "source": x.source} for x in labels])
+        print_json([{"row": x.row_idx + 1, "value": x.value, "source": x.source} for x in labels])
         return 0
     agents = sum(x.source == "agent" for x in labels)
     print(
@@ -80,7 +87,7 @@ def _show(args: argparse.Namespace) -> int:
         f" ({len(labels) - agents} by a person, {agents} by an agent)."
     )
     for label in labels:
-        print(f"  {label.row_idx}\t{label.source}\t{label.value}")
+        print(f"  {label.row_idx + 1}\t{label.source}\t{label.value}")
     return 0
 
 
@@ -101,7 +108,7 @@ def register(subparsers: Subparsers) -> None:
             source.add_argument(
                 "--file",
                 metavar="LABELS.CSV",
-                help="columns row (from 0, as exports count) and value",
+                help="columns row (from 1, as results and plans count) and value",
             )
             source.add_argument("--from-column", metavar="NAME", help="a data column")
             source.add_argument(
