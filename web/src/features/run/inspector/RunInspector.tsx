@@ -1,6 +1,7 @@
 /** The selected cell, beside the grid (DESIGN §13). */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef } from "react";
+import { imageUrl, isImageSpec } from "@/features/images/spec";
 import { useCommands, type Command } from "@/features/palette/registry";
 import { useKeyHints } from "@/components/shell-slots";
 import { EmptyState, LoadingState } from "@/components/states";
@@ -37,10 +38,15 @@ export function RunInspector() {
   const record = inputs.data?.rows.find((row) => row.idx === selected?.rowIdx)?.data;
 
   const apply = useCallback((changed: CellView) => store.apply([changed]), [store]);
-  const actions = useCellActions(cell, (changed) => {
-    store.apply([changed]);
-    void queryClient.invalidateQueries({ queryKey: runKey(runId) });
-  });
+  const image = spec ? isImageSpec(spec) : imageUrl(cell?.value) !== null;
+  const actions = useCellActions(
+    cell,
+    (changed) => {
+      store.apply([changed]);
+      void queryClient.invalidateQueries({ queryKey: runKey(runId) });
+    },
+    { image },
+  );
   useCellKeys(actions);
 
   const panel = useRef<HTMLDivElement>(null);

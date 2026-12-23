@@ -100,14 +100,17 @@ export function PreviewPane({
                 </pre>
               </figure>
             ))}
-            <details className="rounded border border-line bg-panel">
-              <summary className="cursor-pointer px-2 py-1 text-[11px] text-muted">
-                answer schema
-              </summary>
-              <pre className="overflow-auto border-t border-line p-2 font-mono text-xs">
-                {JSON.stringify(data.schema, null, 2)}
-              </pre>
-            </details>
+            {/* A picture is asked for with the prompt alone. */}
+            {Object.keys(data.schema ?? {}).length > 0 && (
+              <details className="rounded border border-line bg-panel">
+                <summary className="cursor-pointer px-2 py-1 text-[11px] text-muted">
+                  answer schema
+                </summary>
+                <pre className="overflow-auto border-t border-line p-2 font-mono text-xs">
+                  {JSON.stringify(data.schema, null, 2)}
+                </pre>
+              </details>
+            )}
           </div>
         )}
       </QueryState>
