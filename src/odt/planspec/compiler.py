@@ -31,12 +31,26 @@ class RunRequest:
 
 
 @dataclass(frozen=True)
+class GoldRequest:
+    """A column's ``quality.gold``: what goes to the gold set, never into the
+    column's spec. Exactly one of ``labels`` and ``data_column`` is set."""
+
+    column: str
+    source: str
+    """What the file claims; MCP records ``agent`` whatever it says."""
+    labels: tuple[tuple[int, str], ...] | None = None
+    """``(row index from 0, value)``; the plan's ``row`` counts from 1."""
+    data_column: str | None = None
+
+
+@dataclass(frozen=True)
 class Compiled:
     name: str
     description: str
     context_columns: tuple[str, ...] | None
     columns: tuple[ColumnSpec, ...]
     run: RunRequest | None
+    gold: tuple[GoldRequest, ...] = ()
 
 
 def options_of(column: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -54,6 +68,15 @@ def as_text(value: Any) -> str:
     """An example's input value as a row holds it."""
     if value is None:
         return ""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def gold_value(column: Mapping[str, Any], value: Any) -> str:
+    """A label as the gold set takes it: text as written, anything else as the
+    JSON the column answers with."""
+    value = example_answer(column, value)
     if isinstance(value, str):
         return value
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -185,7 +208,27 @@ def compile_column(column: Mapping[str, Any]) -> ColumnSpec:
         think=Think(column.get("think", "off")),
         max_tokens=int(column["max_tokens"]) if "max_tokens" in column else None,
         temperature=float(column.get("temperature", 0.0)),
+        extra=_extra(column),
     )
+
+
+def _extra(column: Mapping[str, Any]) -> dict[str, Any]:
+    """§25: the modes of ``quality`` become ``extra["quality"]``, which DESIGN
+    §20 reads. ``gold`` is not part of the spec."""
+    modes = {key: value for key, value in column.get("quality", {}).items() if key != "gold"}
+    return {"quality": modes} if modes else {}
+
+
+def _gold(column: Mapping[str, Any]) -> GoldRequest | None:
+    raw = column.get("quality", {}).get("gold")
+    if raw is None:
+        return None
+    labels = None
+    if "labels" in raw:
+        labels = tuple(
+            (int(item["row"]) - 1, gold_value(column, item["value"])) for item in raw["labels"]
+        )
+    return GoldRequest(column["name"], raw["source"], labels, raw.get("column"))
 
 
 def build(plan: Mapping[str, Any]) -> Compiled:
@@ -206,6 +249,7 @@ def build(plan: Mapping[str, Any]) -> Compiled:
         context_columns=tuple(plan["context"]) if "context" in plan else None,
         columns=tuple(compile_column(column) for column in plan["columns"]),
         run=run,
+        gold=tuple(found for column in plan["columns"] if (found := _gold(column))),
     )
 
 

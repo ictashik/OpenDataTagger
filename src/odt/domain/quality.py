@@ -186,6 +186,31 @@ def _comparable_answers(spec: ColumnSpec) -> bool:
     return items.get("type") == "string"
 
 
+def calls_of(mode: Quality | None, tags: tuple[str, ...]) -> list[tuple[str, tuple[str, ...]]]:
+    """``(role, models)`` of every different call a column may make when the
+    run's models are ``tags``."""
+    wanted = [("answer", tags)]
+    match mode:
+        case Cascade():
+            wanted.append(("escalation", mode.to))
+        case Consensus():
+            wanted += [("voter", tags if v == SAME else (v,)) for v in mode.voters]
+        case Verify():
+            wanted.append(("verdict", mode.by))
+    return list(dict.fromkeys(wanted))
+
+
+def max_calls(mode: Quality | None) -> int:
+    """The most calls one cell takes, not counting tries again."""
+    match mode:
+        case Cascade() | Verify():
+            return 2
+        case Consensus():
+            return mode.calls
+        case None:
+            return 1
+
+
 # --- cascade ------------------------------------------------------------------
 
 

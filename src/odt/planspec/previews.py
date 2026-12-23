@@ -18,6 +18,7 @@ from odt.domain import (
     render_prompt,
     resolve_context,
 )
+from odt.domain.quality import calls_of, first_call_additions, max_calls, quality_of
 from odt.planspec.checks import check
 from odt.planspec.compiler import Compiled
 from odt.planspec.data import SkippedFile
@@ -40,14 +41,28 @@ class ColumnPreview:
 
 
 @dataclass(frozen=True)
+class Need:
+    """One model a column with quality settings needs, and which machines would
+    answer with it."""
+
+    column: str
+    role: str
+    models: tuple[str, ...]
+    machines: tuple[MachineChoice, ...]
+
+
+@dataclass(frozen=True)
 class Preview:
     problems: tuple[Problem, ...]
     input_columns: tuple[str, ...] = ()
     columns: tuple[ColumnPreview, ...] = ()
     rows: int = 0  # rows the run would cover
-    calls: int = 0  # at most: rows × columns
+    calls: int = 0
+    """At most: rows × the calls of every column, tries again not counted."""
     machines: tuple[MachineChoice, ...] = ()  # empty without a database
     skipped_files: tuple[SkippedFile, ...] = ()
+    needs: tuple[Need, ...] = ()
+    """Empty without a database, a run or any quality setting."""
 
 
 def _columns(
@@ -80,8 +95,12 @@ def _columns(
                     answer=values[condition.field],
                     explanation=f"<explanation of {condition.field}>",
                 )
-            messages = build_messages(spec, record, context, earlier)
-        previews.append(ColumnPreview(spec, build_schema(spec), messages, note))
+            additions = first_call_additions(spec)
+            messages = build_messages(
+                spec, record, context, earlier, after_task=additions.get("after_task", ())
+            )
+        schema = build_schema(spec, first_call_additions(spec).get("extra"))
+        previews.append(ColumnPreview(spec, schema, messages, note))
         outputs.append(spec.name)
         values[spec.name] = f"<answer of {spec.name}>"
     return tuple(previews)
@@ -110,6 +129,32 @@ def _machines(
     return choices, problems
 
 
+def _needs(conn: sqlite3.Connection, compiled: Compiled) -> tuple[Need, ...]:
+    """Who would give each answer of a plan with quality settings."""
+    run = compiled.run
+    modes = [quality_of(spec) for spec in compiled.columns]
+    if run is None or not any(modes):
+        return ()
+    requested, unknown = requested_ids(conn, run.machines)
+    if unknown:
+        return ()
+    try:
+        project = find_project(conn, compiled)
+    except PlanError:
+        return ()
+    allowed = project.allowed_machines if project else None
+    return tuple(
+        Need(
+            spec.name,
+            role,
+            models,
+            tuple(machine_choices(conn, models=models, allowed=allowed, requested=requested)),
+        )
+        for spec, mode in zip(compiled.columns, modes, strict=True)
+        for role, models in calls_of(mode, run.models)
+    )
+
+
 def preview(
     plan: Any,
     base_dir: str | os.PathLike[str],
@@ -129,16 +174,19 @@ def preview(
     if compiled.run is not None:
         rows = min(rows, compiled.run.sample or rows)
     machines: list[MachineChoice] = []
+    needs: tuple[Need, ...] = ()
     if conn is not None:
         machines, problems = _machines(conn, compiled)
+        needs = _needs(conn, compiled)
     return Preview(
         problems=tuple(problems),
         input_columns=table.columns,
         columns=_columns(compiled, table.columns, table.rows[0]),
         rows=rows,
-        calls=rows * len(compiled.columns),
+        calls=rows * sum(max_calls(quality_of(spec)) for spec in compiled.columns),
         machines=tuple(machines),
         skipped_files=loaded.skipped,
+        needs=needs,
     )
 
 
@@ -148,7 +196,7 @@ def capabilities() -> dict[str, Any]:
         "planspec": SCHEMA["properties"]["planspec"]["const"],
         "types": list(SCHEMA["$defs"]["column"]["properties"]["type"]["enum"]),
         "sources": [rule["required"][0] for rule in SCHEMA["$defs"]["data"]["oneOf"]],
-        "quality": False,
+        "quality": True,
         "references": False,
         "images": False,
         "schedule": False,
