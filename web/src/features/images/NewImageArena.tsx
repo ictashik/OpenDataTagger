@@ -169,7 +169,7 @@ function Form({
       </fieldset>
 
       <label className="flex items-center gap-2">
-        Compare on the first picked
+        Compare on
         <Input
           type="number"
           min={1}
