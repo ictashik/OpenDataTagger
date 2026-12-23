@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderApp } from "@/test/renderApp";
-import { fakeApi, fakeFormData, host, machine, project } from "./fakeApi";
+import { fakeApi, fakeFormData, host, machine, project, type Call } from "./fakeApi";
 import { assessMachines, knownModels } from "./machines";
 import type { Host } from "./data";
 
@@ -91,25 +91,65 @@ describe("projects", () => {
         host("b", [machine("b", { trusted: false })]),
         host("c", []),
       ],
+      // The dialog asks the server what a run would do (T36), as it does:
+      // the engine's rule is the server's alone.
+      "POST /api/projects/p1/runs/preview": (call: Call) => {
+        const body = call.body as { models: string[]; sample_rows: number | null };
+        const rows = Math.min(body.sample_rows ?? 3, 3);
+        return {
+          project_id: "p1",
+          dataset_id: "d1",
+          columns: ["title", "notes"],
+          rows,
+          cells: rows * 2,
+          models: body.models,
+          sample_rows: body.sample_rows,
+          priority: 0,
+          machines: [
+            {
+              machine_id: "m-a",
+              host_name: "a",
+              name: "a",
+              allowed: true,
+              reason: null,
+              label: "a/a",
+            },
+            {
+              machine_id: "m-b",
+              host_name: "b",
+              name: "b",
+              allowed: false,
+              reason: "not trusted",
+              label: "b/b",
+            },
+          ],
+          unprobed_hosts: ["c"],
+          wait_reason: null,
+          needs: [],
+        };
+      },
       "POST /api/projects/p1/runs": { id: "r9" },
     });
     const { router } = renderApp("/projects/p1/runs");
     await user.click(await screen.findByRole("button", { name: "Run a sample…" }));
     const machines = await screen.findByRole("region", { name: "Machines" });
+    expect(await within(machines).findByText("a/a")).toBeInTheDocument();
     expect(within(machines).getByText("a/a").parentElement).toHaveTextContent("will be used");
     expect(within(machines).getByText("b/b").parentElement).toHaveTextContent("not trusted");
     expect(machines).toHaveTextContent("c: never answered a probe");
     const rows = screen.getByRole("spinbutton", { name: "Sample rows" });
     await user.clear(rows);
     await user.type(rows, "2");
-    expect(screen.getByText("4 cells")).toBeInTheDocument();
+    expect(await screen.findByText("4 cells")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Run the sample" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/runs/r9"));
-    expect(calls.find((c) => c.method === "POST")?.body).toEqual({
-      models: ["tiny:1b"],
-      sample_rows: 2,
-      priority: 0,
-    });
+    expect(calls.find((c) => c.method === "POST" && c.path === "/api/projects/p1/runs")?.body).toEqual(
+      {
+        models: ["tiny:1b"],
+        sample_rows: 2,
+        priority: 0,
+      },
+    );
   });
 });
 
