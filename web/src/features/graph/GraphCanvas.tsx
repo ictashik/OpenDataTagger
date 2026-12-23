@@ -191,6 +191,9 @@ export default function GraphCanvas({
         );
       }}
       deleteKeyCode={["Delete", "Backspace"]}
+      // No selection box: it picks every wire of the columns in it, and one
+      // Delete would then cut them all. Wires are picked one by one.
+      selectionKeyCode={null}
       selectNodesOnDrag={false}
       nodeDragThreshold={4}
       fitView

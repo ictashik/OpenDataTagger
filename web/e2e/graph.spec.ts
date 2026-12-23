@@ -115,6 +115,21 @@ test("on a computer: wire, unwire, move and open columns from the graph", async 
   await handle(page, "Wire from summary").dragTo(handle(page, "Context of topic"));
   await expect(node(page, "topic")).toContainText("version 1");
 
+  // Delete after a Shift-drag over everything cuts nothing: a box would have
+  // picked every wire of the columns in it.
+  const canvas = (await page.getByTestId("rf__wrapper").boundingBox())!;
+  await page.keyboard.down("Shift");
+  await page.mouse.move(canvas.x + 5, canvas.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(canvas.x + canvas.width - 90, canvas.y + canvas.height - 30, { steps: 10 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await page.keyboard.press("Delete");
+  await expect(wire(page, "notes is context of summary")).toBeAttached();
+  await expect(said).toContainText("summary is now given title.");
+  // The drag panned the canvas instead.
+  await page.getByRole("button", { name: "Fit View" }).click();
+
   // Select a wire with the keyboard and remove it with its button.
   await wire(page, "title is context of summary").focus();
   await page.keyboard.press("Enter");
