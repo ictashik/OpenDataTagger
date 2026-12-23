@@ -37,9 +37,12 @@ class ReferenceFile:
     removed_at: str | None
 
 
+#: A ready file has all its vectors, so only the others are counted: the count
+#: reads every passage, and the engine asks about ready files for every cell.
 _SELECT = """
-SELECT f.*, (SELECT COUNT(*) FROM reference_chunks c
-             WHERE c.file_id = f.id AND c.embedding IS NOT NULL) AS embedded
+SELECT f.*, CASE WHEN f.status = 'ready' THEN f.chunk_count ELSE (
+         SELECT COUNT(*) FROM reference_chunks c
+         WHERE c.file_id = f.id AND c.embedding IS NOT NULL) END AS embedded
 FROM reference_files f
 """
 _ORDER = " ORDER BY f.added_at, f.id"
@@ -125,23 +128,24 @@ def files_of_run(conn: sqlite3.Connection, project_id: str, created_at: str) -> 
     return [_file(row) for row in rows]
 
 
-def pending_files(conn: sqlite3.Connection) -> list[ReferenceFile]:
-    """What is left to index, removed files that a run still waits for included."""
-    rows = conn.execute(f"{_SELECT} WHERE f.status = 'pending'{_ORDER}")
-    return [_file(row) for row in rows]
-
-
-def has_pending(conn: sqlite3.Connection) -> bool:
-    found = conn.execute("SELECT 1 FROM reference_files WHERE status = 'pending' LIMIT 1")
-    return found.fetchone() is not None
-
-
-def unembedded(conn: sqlite3.Connection, file_id: str, limit: int) -> list[tuple[int, str]]:
-    """``(ord, text)`` of the next passages without a vector."""
+def pending_files(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
+    """``(file_id, project_id, embedding_model)`` of what is left to index,
+    removed files that a run still waits for included."""
     rows = conn.execute(
-        "SELECT ord, text FROM reference_chunks WHERE file_id = ? AND embedding IS NULL"
-        " ORDER BY ord LIMIT ?",
-        (file_id, limit),
+        "SELECT f.id, f.project_id, f.embedding_model FROM reference_files f"
+        f" WHERE f.status = 'pending'{_ORDER}"
+    )
+    return [(str(row[0]), str(row[1]), str(row[2])) for row in rows]
+
+
+def unembedded(
+    conn: sqlite3.Connection, file_id: str, limit: int, after: int = -1
+) -> list[tuple[int, str]]:
+    """``(ord, text)`` of the next passages past ``after`` without a vector."""
+    rows = conn.execute(
+        "SELECT ord, text FROM reference_chunks"
+        " WHERE file_id = ? AND ord > ? AND embedding IS NULL ORDER BY ord LIMIT ?",
+        (file_id, after, limit),
     )
     return [(int(row[0]), str(row[1])) for row in rows]
 
@@ -211,16 +215,6 @@ def longest(conn: sqlite3.Connection, file_ids: Sequence[str], limit: int) -> li
         (*file_ids, limit),
     )
     return [int(row[0]) for row in rows]
-
-
-def first_texts(conn: sqlite3.Connection, file_ids: Sequence[str]) -> dict[str, str]:
-    """The text of the first passage of each file."""
-    rows = conn.execute(
-        "SELECT file_id, text FROM reference_chunks"
-        f" WHERE ord = 0 AND file_id IN ({_marks(file_ids)})",
-        tuple(file_ids),
-    )
-    return {str(row[0]): str(row[1]) for row in rows}
 
 
 def cell_sources(conn: sqlite3.Connection, cell_id: int) -> list[str]:

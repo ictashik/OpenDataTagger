@@ -27,7 +27,7 @@ import threading
 import time
 from array import array
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -194,6 +194,7 @@ class Lookups:
         self._failures: dict[str, int] = {}  # file id -> in a row
         self._rests: dict[str, float] = {}  # file or machine id -> until
         self._reserves: dict[tuple[tuple[str, ...], int], int] = {}
+        self._stored: dict[str, int] = {}  # file id -> the last passage given its vector
         self._indexes: OrderedDict[tuple[str, ...], _Index] = OrderedDict()
 
     # -- planning (database thread) ----------------------------------------
@@ -408,7 +409,7 @@ class Lookups:
 
     def due(self, conn: sqlite3.Connection) -> bool:
         """Whether there is indexing that could be done now."""
-        return not self._resting("") and self._next_job(conn) is not None
+        return not self._resting("") and next(self._indexable(conn), None) is not None
 
     def start(self, database: Database) -> None:
         """Index what is waiting, beside the ticks, if nothing is doing so."""
@@ -436,31 +437,34 @@ class Lookups:
             log.error("indexing stopped: %s", type(error).__name__)
             self._rest("", 10.0)
 
-    def _next_job(self, conn: sqlite3.Connection) -> _Job | None:
+    def _indexable(
+        self, conn: sqlite3.Connection
+    ) -> Iterator[tuple[str, str, tuple[Embedder, ...]]]:
+        """``(file_id, model, machines)`` of each pending file that a machine
+        may take now."""
         waiting = reference.pending_files(conn)
         if not waiting:
-            return None
+            return
         hosts = {host.id: host for host in fleet.list_hosts(conn)}
         machines = fleet.list_machines(conn)
-        for found in waiting:
-            if self._resting(found.id):
-                continue
-            project = projects.get(conn, found.project_id)
+        for file_id, project_id, model in waiting:
+            project = None if self._resting(file_id) else projects.get(conn, project_id)
             if project is None:
                 continue
             eligible, _choices = embedders(
-                hosts,
-                machines,
-                found.embedding_model,
-                project_machines=project.allowed_machines,
+                hosts, machines, model, project_machines=project.allowed_machines
             )
-            if not eligible:
-                continue
-            batch = reference.unembedded(conn, found.id, EMBED_BATCH)
-            if not batch:
-                reference.store_embeddings(conn, found.id, ())  # it is ready
-                continue
-            return _Job(found.id, found.embedding_model, tuple(eligible), tuple(batch))
+            if eligible:
+                yield file_id, model, tuple(eligible)
+
+    def _next_job(self, conn: sqlite3.Connection) -> _Job | None:
+        for file_id, model, eligible in self._indexable(conn):
+            after = self._stored.get(file_id, -1)
+            batch = reference.unembedded(conn, file_id, EMBED_BATCH, after)
+            if batch:
+                return _Job(file_id, model, eligible, tuple(batch))
+            self._stored.pop(file_id, None)
+            reference.store_embeddings(conn, file_id, ())  # ready, if none is missing
         return None
 
     async def _index_batch(self, database: Database, job: _Job) -> None:
@@ -482,6 +486,7 @@ class Lookups:
         else:
             self._failures.pop(job.file_id, None)
             await database(partial(reference.store_embeddings, file_id=job.file_id, vectors=blobs))
+            self._stored[job.file_id] = job.batch[-1][0]
             return
         finally:
             self._busy[target.machine_id] -= 1
