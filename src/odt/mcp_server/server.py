@@ -126,21 +126,26 @@ def build_server(cwd: Path | None = None) -> MCPServer:
         """Check a plan without calling any model. Returns its problems, or the
         compiled columns, the exact messages for the first row, the number of
         model calls and which machines would take the work.
-        `preview.will_archive` names the project's columns that `submit` would
-        archive because the plan does not list them; if you did not mean to
-        remove them, ask the person first."""
+        `preview.will_archive` names the project's columns that the plan does
+        not list: `submit` refuses to archive them unless `archive_unlisted` is
+        true."""
         found, base = jobs.mcp_plan(place, plan, path)
         relative = path is not None or not place.broad
         return jobs.validate(found, base, place.roots, relative_images=relative)
 
     @tool
     def submit(
-        plan: PlanArgument = None, path: PathArgument = None, force_new_run: bool = False
+        plan: PlanArgument = None,
+        path: PathArgument = None,
+        force_new_run: bool = False,
+        archive_unlisted: bool = False,
     ) -> dict[str, Any]:
         """Create or update the plan's project and start its run. Submitting the
         same plan again returns the same run unless force_new_run is true. Gold
-        labels in the plan are recorded as an agent's. A column of the project
-        that the plan does not list is archived; `archived` names them."""
+        labels in the plan are recorded as an agent's. A plan that leaves out a
+        column of the project is refused, and nothing changes. Pass
+        archive_unlisted only if those columns should leave the next run, after
+        asking the person when you did not add them; `archived` names them."""
         found, base = jobs.mcp_plan(place, plan, path)
         return jobs.submit(
             found,
@@ -149,6 +154,7 @@ def build_server(cwd: Path | None = None) -> MCPServer:
             force_new_run=force_new_run,
             gold_source="agent",
             relative_images=path is not None or not place.broad,
+            archive_unlisted=archive_unlisted,
         )
 
     @tool
