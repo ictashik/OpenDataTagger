@@ -263,6 +263,7 @@ def submit(
     force_new_run: bool = False,
     gold_source: str | None = None,
     relative_images: bool = True,
+    archive_unlisted: bool = False,
 ) -> dict[str, Any]:
     """Apply a plan (PLANSPEC §4). Raises ``PlanError`` and changes nothing.
     ``gold_source`` and ``relative_images``: see ``planspec.apply``."""
@@ -276,6 +277,7 @@ def submit(
             roots=roots,
             gold_source=gold_source,
             relative_images=relative_images,
+            archive_unlisted=archive_unlisted,
         )
         project = repo_projects.get(conn, applied.project_id)
         run = None if applied.run_id is None else run_summary(conn, applied.run_id)

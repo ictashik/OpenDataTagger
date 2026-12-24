@@ -14,19 +14,26 @@ until the operator retires it; bringing v1's projects over is one command, [UPGR
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/), Node 22.22.2 or newer and `make` to build, and a running
-[Ollama](https://ollama.com) (or a router in front of several) to answer.
+You need [uv](https://docs.astral.sh/uv/) (or pipx) and a running [Ollama](https://ollama.com) (or a router in
+front of several) to answer. Install the wheel of the
+[latest release](https://github.com/ictashik/OpenDataTagger/releases/latest); it has the web app in it:
 
 ```bash
-make dist                                              # dist/odt-0.1.0-py3-none-any.whl, web app included
-uv tool install dist/odt-0.1.0-py3-none-any.whl        # or: pipx install dist/odt-0.1.0-py3-none-any.whl
+uv tool install https://github.com/ictashik/OpenDataTagger/releases/download/v2.0.0/odt-2.0.0-py3-none-any.whl
 odt serve
+```
+
+To build it yourself instead, with Node 22.22.2 or newer and `make`:
+
+```bash
+make dist                                              # dist/odt-2.0.0-py3-none-any.whl, web app included
+uv tool install dist/odt-2.0.0-py3-none-any.whl        # or: pipx install dist/odt-2.0.0-py3-none-any.whl
 ```
 
 If your shell then says `odt: command not found`, run `uv tool update-shell` (with pipx: `pipx ensurepath`)
 and open a new terminal.
 
-Or without installing: `uvx --from dist/odt-0.1.0-py3-none-any.whl odt serve`. The wheel is all another
+Or without installing: `uvx --from dist/odt-2.0.0-py3-none-any.whl odt serve`. The wheel is all another
 computer needs; it runs on macOS and Linux with Python 3.12 or newer.
 
 ## First run
