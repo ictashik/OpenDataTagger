@@ -25,14 +25,16 @@ cell at a time, shares the work between them, and shows you every answer as it l
 
 ## Quick start
 
-You need [uv](https://docs.astral.sh/uv/), Node 22.22.2 or newer, `make`, and [Ollama](https://ollama.com)
-with a model pulled (the demo below needs no Ollama). Clone this repository, then in its folder:
+You need [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com) with a model pulled (the demo below
+needs no Ollama). macOS and Linux.
 
 ```bash
-make dist                        # build, web app included
-uv tool install dist/odt-*.whl   # install the odt command
-odt serve                        # start it, and leave it running
+uv tool install https://github.com/ictashik/OpenDataTagger/releases/download/v2.0.0/odt-2.0.0-py3-none-any.whl
+odt serve   # start it, and leave it running
 ```
+
+To build it yourself instead, you also need Node 22.22.2 or newer and `make`: clone this repository, then run
+`make dist` and `uv tool install dist/odt-*.whl`.
 
 If your shell says `odt: command not found`, run `uv tool update-shell` and open a new terminal.
 
@@ -42,11 +44,11 @@ columns you want, try a sample and run it all.
 
 ### No Ollama to hand? Run the demo
 
-Twelve invented letters to a town council, answered by a stand-in model server. With `odt serve` still running,
-open a second terminal in the same folder:
+Twelve invented letters to a town council, answered by a stand-in model server. Clone this repository for the
+demo's files. With `odt serve` still running, open a second terminal in the clone:
 
 ```bash
-uvx --from dist/odt-*.whl python demo/fake_model.py   # the stand-in; leave it running
+uvx --from https://github.com/ictashik/OpenDataTagger/releases/download/v2.0.0/odt-2.0.0-py3-none-any.whl python demo/fake_model.py   # the stand-in; leave it running
 ```
 
 When it says it is up, in a third terminal, again in that folder:

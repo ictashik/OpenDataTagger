@@ -1,6 +1,6 @@
 [project]
 name = "odt"
-version = "0.1.0"
+version = "2.0.0"
 description = "OpenDataTagger v2: fill columns of a CSV using language models on your own machines"
 requires-python = ">=3.12"
 license = "Apache-2.0"

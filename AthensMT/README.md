@@ -2,6 +2,9 @@
 
 > This page is about **v1**, the Django app in this folder. **v2** replaces it: see the
 > [front page](../readme.md). Run the commands on this page from the repository root.
+>
+> **v1 has no login:** anyone who can reach its port can use it. Keep it on your own computer, or use
+> v2, which asks every visitor to sign in.
 
 OpenDataTagger (Athena ODT) is an **AI-powered CSV tagging tool** built with Django. It lets users upload CSV files, configure tagging prompts, and process data row-by-row using a locally hosted LLM (via [Ollama](https://ollama.com)). Projects can also run in **image mode**, generating a Stable Diffusion image per row instead of a text tag. The application provides real-time progress updates, detailed logs, and downloadable results — all wrapped in a responsive UI powered by Tailwind CSS.
 
