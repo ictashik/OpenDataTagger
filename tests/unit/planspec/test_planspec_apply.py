@@ -69,7 +69,8 @@ def test_changed_and_missing_columns(
     first = _apply(conn, runs, plan(columns=[a, b]))
     ids = {c.name: c.id for c in repo_columns.list_columns(conn, first.project_id)}
 
-    second = _apply(conn, runs, plan(columns=[column(name="a", prompt="Say more.")]))
+    fewer = plan(columns=[column(name="a", prompt="Say more.")])
+    second = _apply(conn, runs, fewer, archive_unlisted=True)
     columns = repo_columns.list_columns(conn, first.project_id, include_archived=True)
     assert {c.name: (c.id, c.archived) for c in columns} == {
         "a": (ids["a"], False),
