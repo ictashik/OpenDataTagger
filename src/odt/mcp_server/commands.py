@@ -67,7 +67,8 @@ def _print_preview(preview: dict[str, Any]) -> None:
             print(f"  {need['column']}, {need['role']}: {models}: {said}")
     _print_skipped(preview["skipped_files"])
     if preview["will_archive"]:
-        print(f"\nNot in the plan, so submit would archive: {_names(preview['will_archive'])}")
+        names = _names(preview["will_archive"])
+        print(f"\nNot in the plan: {names}. submit archives them only with --archive-unlisted.")
 
 
 def _print_submitted(result: dict[str, Any]) -> None:
@@ -113,7 +114,7 @@ def _plan(args: argparse.Namespace) -> int:
         if args.action == "validate":
             result = jobs.validate(plan, file.parent, None)
         else:
-            result = jobs.submit(plan, file.parent, None)
+            result = jobs.submit(plan, file.parent, None, archive_unlisted=args.archive_unlisted)
     except planspec.PlanError as error:
         result = {"ok": False, "problems": [vars(problem) for problem in error.problems]}
     except (jobs.JobError, RunError, IngestError, sqlite3.Error) as error:
@@ -147,4 +148,10 @@ def add_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser])
         action = actions.add_parser(name, help=said, description=said)
         action.add_argument("file", help="a PlanSpec .json file")
         action.add_argument("--json", action="store_true", help="print JSON")
+        if name == "submit":
+            action.add_argument(
+                "--archive-unlisted",
+                action="store_true",
+                help="archive the project's columns that the plan does not list",
+            )
         action.set_defaults(func=_plan)

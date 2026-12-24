@@ -22,7 +22,13 @@ async def test_mcp_names_them_on_validate_and_on_submit(agent: Agent, host: str)
     checked = await agent.call("validate", plan=plan(columns=[DAMAGED]))
     assert checked["ok"] and checked["preview"]["will_archive"] == ["mood"]
 
-    assert (await agent.call("submit", plan=plan(columns=[DAMAGED])))["archived"] == ["mood"]
+    refused = await agent.refused("submit", plan=plan(columns=[DAMAGED]))
+    assert "would archive 'mood'" in refused and "archive_unlisted" in refused
+    still = await agent.call("validate", plan=plan(columns=[DAMAGED]))
+    assert still["preview"]["will_archive"] == ["mood"]  # nothing changed
+
+    done = await agent.call("submit", plan=plan(columns=[DAMAGED]), archive_unlisted=True)
+    assert done["archived"] == ["mood"]
 
 
 @pytest.mark.parametrize("run", [{"models": ["fake-model"]}, None], ids=["run", "no run"])
@@ -40,8 +46,10 @@ def test_odt_plan_names_them(
     assert main(["plan", "submit", str(both)]) == 0
     assert "rchive" not in capsys.readouterr().out
     assert main(["plan", "validate", str(one)]) == 0
-    assert "submit would archive: 'mood'" in capsys.readouterr().out
-    assert main(["plan", "submit", str(one)]) == 0
+    assert "Not in the plan: 'mood'." in capsys.readouterr().out
+    assert main(["plan", "submit", str(one)]) == 1
+    assert "would archive 'mood'" in capsys.readouterr().err
+    assert main(["plan", "submit", str(one), "--archive-unlisted"]) == 0
     assert "Archived, as the plan does not list them: 'mood'." in capsys.readouterr().out
 
     assert main(["plan", "validate", str(one)]) == 0
