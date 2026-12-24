@@ -228,7 +228,7 @@ A plan is applied, not just run, so submitting twice is safe (agents retry).
 | Part | What happens |
 |---|---|
 | `name` | the project of that name, created if missing |
-| columns | a changed spec becomes a new column version; a missing one is archived, and `validate` and `submit` name it; nothing is deleted |
+| columns | a changed spec becomes a new column version; a missing one is archived only when the submission says so (below), and `validate` and `submit` name it; nothing is deleted |
 | data | same content → same dataset; otherwise a new dataset. Earlier runs keep theirs |
 | `data.images` | the files are copied into the project before anything else changes; a refused plan leaves no copy |
 | `references` | the files are attached; one attached already, with the same content, is left as it is |
@@ -237,6 +237,21 @@ A plan is applied, not just run, so submitting twice is safe (agents retry).
 | no `run` | the project is set up and nothing is called |
 
 To tag new rows later, submit the same plan with only the new rows: same project, new dataset, new run.
+
+### Archiving needs a yes
+
+A project can hold columns a plan does not list: a person added one in the web app, or the plan was written to
+add columns. `submit` archives such a column only when this submission says so.
+
+| Surface | Says so with |
+|---|---|
+| `odt plan submit FILE` | `--archive-unlisted` |
+| MCP `submit` | `archive_unlisted: true` (default `false`) |
+
+Without it, a plan that would archive an active column is refused at `/columns`, naming each one, and nothing
+changes. With it, the columns are archived and the result names them. `validate` names them either way, and
+they are not one of its problems. It is not a plan key: it answers for the project as it is at this
+submission, and a saved plan file must not carry leave to remove columns added later.
 
 ## 5. Safety
 

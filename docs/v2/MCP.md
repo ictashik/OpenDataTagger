@@ -50,7 +50,7 @@ Then ask, for example: "Use odt to tag the sentiment of every row of `reviews.cs
 | `capabilities` | the plan's JSON schema, an example, which plan suits which job, how to write a good one |
 | `models` | hosts and machines, their model tags and state |
 | `validate` | every problem of a plan with where it is and how to fix it, or what the plan would do |
-| `submit` | creates or updates the plan's project and starts its run; safe to repeat. Copies in the plan's `references` and `data.images` |
+| `submit` | creates or updates the plan's project and starts its run; safe to repeat. Copies in the plan's `references` and `data.images`. A plan that leaves out a column of the project is refused unless `archive_unlisted` is true |
 | `projects`, `runs` | lists |
 | `status` | counts, why a run waits, and whether an engine is running |
 | `summary` | how often each value occurs per column, and failed, blocked, unsure and pending cells |
@@ -99,4 +99,5 @@ this computer, refuse them even then.
 ## Without an agent
 
 `odt plan validate FILE` and `odt plan submit FILE` (with `--json` for scripts) do what `validate` and
-`submit` do, with the plan file's folder as the starting point.
+`submit` do, with the plan file's folder as the starting point. `submit --archive-unlisted` is
+`archive_unlisted`.

@@ -1,20 +1,32 @@
-"""Columns a plan does not list are archived (PLANSPEC §4), and it is said by name:
-``preview`` before, ``apply`` after (issue #94)."""
+"""Columns a plan does not list are archived only when the submission says so (PLANSPEC §4),
+and it is said by name: ``preview`` before, ``apply`` after (issue #94)."""
 
 from __future__ import annotations
 
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
+import pytest
 from planspec_helpers import Runs, column, plan
 
 from odt.db import repo_columns
-from odt.planspec import apply, preview
+from odt.planspec import PlanError, apply, preview
 
 
 def _active(conn: sqlite3.Connection, project_id: str) -> list[str]:
     return [c.name for c in repo_columns.list_columns(conn, project_id)]
+
+
+def _refusal(conn: sqlite3.Connection, submitted: dict[str, Any], runs: Runs | None = None) -> str:
+    """What ``apply`` says when it may not archive: one problem, at ``/columns``."""
+    with pytest.raises(PlanError) as refused:
+        apply(submitted, conn, Path("."), create_run=runs)
+    [problem] = refused.value.problems
+    assert problem.pointer == "/columns"
+    assert "--archive-unlisted" in problem.fix
+    return problem.message
 
 
 def test_preview_and_apply_name_the_columns_the_plan_leaves_out(
@@ -29,7 +41,10 @@ def test_preview_and_apply_name_the_columns_the_plan_leaves_out(
     only_a = plan(columns=[a])
     assert preview(only_a, ".", conn).will_archive == ("c", "b")  # in the project's order
     assert _active(conn, first.project_id) == ["c", "a", "b"]  # a preview changes nothing
-    assert apply(only_a, conn, Path("."), create_run=runs).archived == ("c", "b")
+    assert "'c', 'b'" in _refusal(conn, only_a, runs)
+    assert _active(conn, first.project_id) == ["c", "a", "b"]  # a refusal changes nothing
+    applied = apply(only_a, conn, Path("."), create_run=runs, archive_unlisted=True)
+    assert applied.archived == ("c", "b")
     assert _active(conn, first.project_id) == ["a"]
 
     assert preview(only_a, ".", conn).will_archive == ()
@@ -46,7 +61,8 @@ def test_a_persons_column_is_named_even_when_an_old_run_is_returned(
     mine = replace(version.spec, name="mine")
     repo_columns.create_column(conn, first.project_id, "mine", 1, mine)
 
-    again = apply(plan(), conn, Path("."), create_run=runs)
+    assert "'mine'" in _refusal(conn, plan(), runs)
+    again = apply(plan(), conn, Path("."), create_run=runs, archive_unlisted=True)
 
     assert (again.run_id, again.existing) == (first.run_id, True)
     assert again.archived == ("mine",)
@@ -57,6 +73,7 @@ def test_a_plan_without_a_run_names_them_too(conn: sqlite3.Connection) -> None:
     renamed = plan(columns=[column(name="a"), column(name="B")], run=None)
 
     assert preview(renamed, ".", conn).will_archive == ("b",)
-    assert apply(renamed, conn, Path(".")).archived == ("b",)
+    assert "'b'" in _refusal(conn, renamed)
+    assert apply(renamed, conn, Path("."), archive_unlisted=True).archived == ("b",)
     # without a database, a preview cannot know
     assert preview(renamed, ".").will_archive == ()

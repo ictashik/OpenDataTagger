@@ -187,6 +187,21 @@ def would_archive(conn: sqlite3.Connection, compiled: Compiled) -> tuple[str, ..
     return tuple(column.name for column in _unlisted_columns(conn, project.id, compiled))
 
 
+def _would_lose(conn: sqlite3.Connection, project_id: str, compiled: Compiled) -> list[Problem]:
+    """The refusal for a plan that leaves columns out, or nothing."""
+    names = ", ".join(repr(c.name) for c in _unlisted_columns(conn, project_id, compiled))
+    if not names:
+        return []
+    return [
+        Problem(
+            pointer("columns"),
+            f"submitting would archive {names}, which the plan does not list",
+            "list them in the plan; or, if they should leave the next run, submit with"
+            " --archive-unlisted (MCP: archive_unlisted true)",
+        )
+    ]
+
+
 def _set_up_columns(
     conn: sqlite3.Connection, project_id: str, compiled: Compiled
 ) -> tuple[list[tuple[str, str]], tuple[str, ...]]:
@@ -405,6 +420,7 @@ def apply(
     gold_source: str | None = None,
     data_dir: Path | None = None,
     relative_images: bool = True,
+    archive_unlisted: bool = False,
 ) -> Applied:
     """Apply a plan in one transaction. Raises :class:`PlanError`, and then
     nothing has changed. ``create_run`` is needed when the plan has a ``run``.
@@ -413,6 +429,9 @@ def apply(
     the plan claims: MCP passes ``agent`` (§21). Reference files and images are
     copied under ``data_dir`` (by default the engine's). ``relative_images`` is
     as :func:`~odt.planspec.checks.check` takes it.
+
+    A plan that would archive a column of the project is refused unless
+    ``archive_unlisted`` says this submission may (PLANSPEC §4).
     """
     checked = check(plan, base_dir, roots=roots, relative_images=relative_images)
     if checked.problems:
@@ -459,6 +478,10 @@ def apply(
             problems += unserved(conn, compiled, requested, allowed_now)
             if problems:
                 raise PlanError(problems)
+            # asked only of a plan that is otherwise good, and never by ``preview`` (§4)
+            if existing is not None and not archive_unlisted:
+                if lost := _would_lose(conn, existing.id, compiled):
+                    raise PlanError(lost)
             project = _set_up_project(conn, compiled, requested, project_id)
             columns, archived = _set_up_columns(conn, project.id, compiled)
             if compiled.references is not None:  # before the run: it freezes the files (I2)
