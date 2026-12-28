@@ -54,8 +54,8 @@ OpenDataTagger (Athena ODT) is an **AI-powered CSV tagging tool** built with Dja
 1. **Clone the repository:**
 
    ```bash
-   git clone https://github.com/yourusername/ictashik-opendatatagger.git
-   cd ictashik-opendatatagger
+   git clone https://github.com/ictashik/OpenDataTagger.git
+   cd OpenDataTagger
    ```
 
 2. **Create a virtual environment & activate it:**
