@@ -13,7 +13,7 @@ async function open(options?: FakeRunOptions) {
   renderApp("/runs/r1");
   const grid = await screen.findByRole("grid", { name: "Run rows" }, slow);
   await within(grid).findByRole("columnheader", { name: /is_fruit/ }, slow);
-  const panel = screen.getByRole("group", { name: "Selected cell" });
+  const panel = screen.queryByRole("group", { name: "Selected cell" })!;
   return { server, user, grid, panel };
 }
 
@@ -26,6 +26,46 @@ describe("inspector", () => {
     expect(panel).toHaveTextContent("No cell selected");
     await user.keyboard("aexr");
     expect(server.posts()).toEqual([]);
+  });
+
+  it("collapses, and a click on a tagged cell opens it again", async () => {
+    const cells = [
+      cell(0, 0),
+      cell(0, 1, { status: "pending", value: null, effective_value: null }),
+    ];
+    const { panel, user, grid, server } = await open({ rows: 1, cells });
+    const answer = (column: number) =>
+      within(grid).getAllByRole("gridcell").filter((c) => c.hasAttribute("aria-selected"))[column];
+    await within(grid).findByText("yes", undefined, slow);
+    await user.click(screen.getByRole("button", { name: "Hide inspector" }));
+    expect(panel).not.toBeVisible();
+    expect(screen.queryByRole("separator", { name: "Run inspector" })).not.toBeInTheDocument();
+    expect(window.localStorage.getItem("odt.inspector-open")).toBe("0");
+    const hints = screen.getByRole("contentinfo", { name: "Keyboard shortcuts" });
+    expect(hints).toHaveTextContent("inspect");
+    await waitFor(() => expect(hints).not.toHaveTextContent("accept"));
+
+    // A queued cell has nothing to show, and moving by key does not ask to.
+    await user.click(answer(1));
+    expect(panel).not.toBeVisible();
+    await user.keyboard("h");
+    expect(answer(0)).toHaveAttribute("aria-selected", "true");
+    expect(panel).not.toBeVisible();
+    // Nor do the hidden controls act.
+    await user.keyboard("axr");
+    expect(server.posts()).toEqual([]);
+
+    await user.click(answer(0));
+    expect(panel).toBeVisible();
+    expect(await within(panel).findByText("Because.")).toBeVisible();
+  });
+
+  it("opens a collapsed inspector with Enter, and remembers it was collapsed", async () => {
+    window.localStorage.setItem("odt.inspector-open", "0");
+    const { user } = await open();
+    expect(screen.queryByRole("group", { name: "Selected cell" })).not.toBeInTheDocument();
+    await user.keyboard("j{Enter}");
+    expect(screen.getByRole("group", { name: "Selected cell" })).toHaveFocus();
   });
 
   it("test_i3_the_inspector_shows_machine_model_tokens_and_time", async () => {

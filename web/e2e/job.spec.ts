@@ -133,9 +133,28 @@ test("on a computer: from an empty server to an exported file", async ({ page })
     await expect(separator).toHaveAttribute("aria-valuenow", String(width));
   }
 
+  // The machines' pane takes the pointer by its top edge.
+  const lanes = page.getByRole("separator", { name: "Machines" });
+  const height = Number(await lanes.getAttribute("aria-valuenow"));
+  const edge = (await lanes.boundingBox())!;
+  await page.mouse.move(edge.x + 300, edge.y + edge.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(edge.x + 300, edge.y + edge.height / 2 - 60, { steps: 4 });
+  await page.mouse.up();
+  await expect(lanes).toHaveAttribute("aria-valuenow", String(height + 60));
+  await lanes.dblclick({ position: { x: 300, y: 3 } });
+  await expect(lanes).toHaveAttribute("aria-valuenow", String(height));
+
+  // The inspector folds away, and a click on an answer brings it back.
+  const panel = page.getByRole("group", { name: "Selected cell" });
+  await page.getByRole("button", { name: "Hide inspector" }).click();
+  await expect(panel).toBeHidden();
+  const hints = page.getByRole("contentinfo", { name: "Keyboard shortcuts" });
+  await expect(hints).not.toContainText("accept");
+  await shot(page, "09b-inspector-hidden");
+
   // How an answer was made, from the grid: only answers can be selected.
   await page.locator('[role="gridcell"][aria-selected]').first().click();
-  const panel = page.getByRole("group", { name: "Selected cell" });
   await expect(panel).toContainText("Row 1 · topic");
   await expect(panel).toContainText("tiny:1b");
   await panel.getByText("Exact prompt").click();
@@ -175,9 +194,9 @@ test("on a computer: from an empty server to an exported file", async ({ page })
   expect(lines[2]).toContain("edited by a person");
 
   await rail(page, "Projects").click();
-  await expect(page.getByRole("table", { name: "Projects" })).toContainText(
-    `${ROWS * 2} of ${ROWS * 2}`,
-  );
+  // A finished run says so, without its progress.
+  await expect(page.getByRole("table", { name: "Projects" })).toContainText("finished");
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
   await shot(page, "14-projects");
 });
 
