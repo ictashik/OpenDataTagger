@@ -90,7 +90,7 @@ describe("fleet", () => {
 });
 
 describe("machine lanes", () => {
-  it("shows each machine's slots, rate and state under the run", async () => {
+  it("shows the slots, rate and state of each machine working on the run", async () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     fakeApi({
       // A whole summary: the grid and header above the lanes read it too.
@@ -119,15 +119,27 @@ describe("machine lanes", () => {
         machines: [
           { id: "1", name: "alpha", state: "working", in_flight: 1, slots: 2, rate_per_min: 14 },
           { id: "2", name: "beta", state: "not_allowed", in_flight: 0, slots: 1, rate_per_min: 0 },
+          // Between two cells: it answered for this run in the last minute.
+          { id: "3", name: "gamma", state: "idle", in_flight: 0, slots: 1, rate_per_min: 9 },
+          { id: "4", name: "delta", state: "idle", in_flight: 0, slots: 1, rate_per_min: 0 },
+          { id: "5", name: "epsilon", state: "drained", in_flight: 1, slots: 1, rate_per_min: 3 },
+          { id: "6", name: "zeta", state: "down", in_flight: 0, slots: 1, rate_per_min: 2 },
         ],
       },
     });
     renderApp("/runs/r1");
     const lanes = await screen.findByRole("list", { name: "Machine lanes" });
-    const [alpha, beta] = within(lanes).getAllByRole("listitem");
+    const [alpha, gamma, epsilon, ...rest] = within(lanes).getAllByRole("listitem");
+    expect(rest).toEqual([]);
     expect(alpha).toHaveTextContent("alpha14 /minworking");
     expect(within(alpha).getByRole("img", { name: "1 of 2 slots busy" })).toBeInTheDocument();
-    expect(beta).toHaveTextContent("not allowed");
+    expect(gamma).toHaveTextContent("gamma9 /minworking");
+    expect(within(gamma).getByRole("img", { name: "0 of 1 slots busy" })).toBeInTheDocument();
+    expect(epsilon).toHaveTextContent("epsilon3 /mindrained");
+    expect(screen.getByRole("separator", { name: "Machines" })).toHaveAttribute(
+      "aria-orientation",
+      "horizontal",
+    );
 
     // The stream's summary moves the lanes with the header: no lane says
     // "working" under a header that says finished.
@@ -142,7 +154,7 @@ describe("machine lanes", () => {
         ],
       }),
     );
-    await waitFor(() => expect(within(lanes).getAllByRole("listitem")).toHaveLength(1));
-    expect(within(lanes).getByRole("listitem")).toHaveTextContent("alpha—idle");
+    expect(await screen.findByText(/No machine is working on this run/)).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Machine lanes" })).not.toBeInTheDocument();
   });
 });

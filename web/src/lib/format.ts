@@ -4,6 +4,16 @@ export function formatCount(value: number): string {
   return value.toLocaleString("en-US");
 }
 
+const COMPACT = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+/** "950", "48.4K", "178.8M": for counts too long to compare at a glance. */
+export function formatCompact(value: number): string {
+  return COMPACT.format(value);
+}
+
 /** Whole percent, rounded down: 100 only when everything is done. */
 export function percent(done: number, total: number): number {
   if (total <= 0) return 0;

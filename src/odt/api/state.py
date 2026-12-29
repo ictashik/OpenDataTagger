@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from odt.api.auth import LoginLimiter, PairingCodes, Sessions, load_token
+from odt.api.usage import TokenTotals
 from odt.db import connect, open_db
 from odt.engine import database_path, default_data_dir
 from odt.engine.notify import webhook_url_from_env
@@ -64,6 +65,7 @@ class ServerState:
         self.sessions = Sessions(self.token)
         self.pairing = PairingCodes()
         self.limiter = LoginLimiter()
+        self.token_totals = TokenTotals()
         #: Set when the server is shutting down: event streams end themselves.
         self.stopping = asyncio.Event()
 

@@ -45,6 +45,8 @@ const NO_ROWS: readonly number[] = [];
 const SCROLL_KEYS = ["PageUp", "PageDown", "Home", "End"];
 /** Dragging the scroll bar passes many blocks; only those rested on are fetched. */
 const SETTLE_MS = 60;
+/** A cell in one of these has not been tagged: there is nothing to inspect yet. */
+const UNTAGGED: ReadonlySet<string> = new Set(["pending", "leased", "cancelled"]);
 
 const EMPTY_TEXT: Record<RowFilter, string> = {
   all: "This run has no rows yet.",
@@ -65,7 +67,7 @@ export function RunGrid() {
     { keys: "Space", label: "pause" },
   ]);
 
-  const { runId, selected, select, live } = useRunView();
+  const { runId, selected, select, live, showInspector } = useRunView();
   const { store, activity, summary, ready, act } = live;
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -309,12 +311,16 @@ export function RunGrid() {
     return () => window.removeEventListener("keydown", listen);
   }, []);
 
+  // A click on a tagged cell brings the inspector back; one with nothing to say
+  // yet only selects, and so do the keys that move.
   const onSelect = useCallback(
     (rowIdx: number, columnId: string) => {
       select({ rowIdx, columnId });
+      const status = store.cell(rowIdx, columnId)?.status;
+      if (status && !UNTAGGED.has(status)) showInspector(true);
       scroller.current?.focus({ preventScroll: true });
     },
-    [select],
+    [select, store, showInspector],
   );
 
   const goToRow = (row: number) => {

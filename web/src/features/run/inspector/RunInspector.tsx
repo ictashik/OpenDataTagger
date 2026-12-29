@@ -1,6 +1,7 @@
 /** The selected cell, beside the grid (DESIGN §13). */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef } from "react";
+import { flushSync } from "react-dom";
 import { imageUrl, isImageSpec } from "@/features/images/spec";
 import { useCommands, type Command } from "@/features/palette/registry";
 import { useKeyHints } from "@/components/shell-slots";
@@ -16,14 +17,19 @@ import { useCellKeys } from "./useCellKeys";
 import { useKeydown } from "./useKeydown";
 
 export function RunInspector() {
+  const { runId, selected, live, inspectorOpen, showInspector } = useRunView();
+  // Hidden, its controls are not there to be pressed: only Enter, which opens it.
   useKeyHints([
     { keys: "↵", label: "inspect" },
-    { keys: "A", label: "accept" },
-    { keys: "E", label: "edit" },
-    { keys: "X", label: "reject" },
-    { keys: "R", label: "re-run" },
+    ...(inspectorOpen
+      ? [
+          { keys: "A", label: "accept" },
+          { keys: "E", label: "edit" },
+          { keys: "X", label: "reject" },
+          { keys: "R", label: "re-run" },
+        ]
+      : []),
   ]);
-  const { runId, selected, live } = useRunView();
   const { store, summary } = live;
   const queryClient = useQueryClient();
   const cell = selected ? store.cell(selected.rowIdx, selected.columnId) : undefined;
@@ -47,7 +53,7 @@ export function RunInspector() {
     },
     { image },
   );
-  useCellKeys(actions);
+  useCellKeys(actions, inspectorOpen);
 
   const panel = useRef<HTMLDivElement>(null);
   useKeydown((event) => {
@@ -56,13 +62,24 @@ export function RunInspector() {
       document.querySelector<HTMLElement>("[role='grid']")?.focus();
       event.preventDefault();
     } else if (event.key === "Enter" && selected && isShortcut(event) && !isOnControl(event)) {
+      // It cannot take the focus before it is shown.
+      flushSync(() => showInspector(true));
       panel.current?.focus();
       event.preventDefault();
     }
   });
 
-  const commands: Command[] = [];
-  if (cell) {
+  const commands: Command[] = summary
+    ? [
+        {
+          id: "inspector",
+          group: `Run ${summary.number}`,
+          label: inspectorOpen ? "Hide inspector" : "Show inspector",
+          run: () => showInspector(!inspectorOpen),
+        },
+      ]
+    : [];
+  if (cell && inspectorOpen) {
     const group = `Row ${cell.row_idx + 1} · ${columnName}`;
     if (actions.can.accept)
       commands.push({ id: "accept", group, label: "Accept answer", keys: "A", run: actions.accept });

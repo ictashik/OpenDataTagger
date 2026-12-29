@@ -6,7 +6,7 @@ import { fakeTrust } from "@/features/gold/fakeTrust";
 import { fakeRun } from "@/features/run/test/fakeRun";
 import { renderApp } from "@/test/renderApp";
 import { setViewport } from "@/test/viewport";
-import { ResizeSeparator, usePanelWidth } from "./ResizeSeparator";
+import { ResizeSeparator, usePanelHeight, usePanelWidth } from "./ResizeSeparator";
 
 const slow = { timeout: 5000 };
 const KEY = "odt.panel.demo";
@@ -85,6 +85,42 @@ describe("dragging a separator", () => {
     fireEvent.pointerMove(window, { pointerId: 2, clientX: 300 });
     expect(width()).toBe(200);
     release();
+  });
+});
+
+function Below() {
+  const panel = usePanelHeight("demo", { min: 40, max: 400, initial: 100 });
+  return (
+    <div className="relative" style={panel.style} data-testid="grid">
+      <ResizeSeparator label="Demo" panel={panel} side="bottom" />
+    </div>
+  );
+}
+
+describe("a panel along the bottom", () => {
+  it("grows when its separator is dragged up, and remembers the height", () => {
+    render(<Below />);
+    fireEvent.pointerDown(separator(), { button: 0, pointerId: 1, clientX: 0, clientY: 500 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 90, clientY: 450 });
+    expect(width()).toBe(150);
+    expect(variable()).toBe("150px");
+    release();
+    expect(window.localStorage.getItem(KEY)).toBe("150");
+  });
+
+  it("moves with the up and down arrows", async () => {
+    const user = userEvent.setup();
+    render(<Below />);
+    await user.tab();
+    expect(separator()).toHaveAttribute("aria-orientation", "horizontal");
+    await user.keyboard("{ArrowUp}");
+    expect(width()).toBe(108);
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(width()).toBe(92);
+    await user.keyboard("{ArrowRight}");
+    expect(width()).toBe(92);
+    await user.keyboard("{Enter}");
+    expect(width()).toBe(100);
   });
 });
 

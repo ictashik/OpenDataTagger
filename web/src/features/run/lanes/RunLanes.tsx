@@ -1,6 +1,7 @@
 /**
- * Who is doing what: a lane per machine under the grid, from the same live
- * summary as the header, so the two never disagree about the run.
+ * Who is doing what: a lane per machine working on this run, under the grid,
+ * from the same live summary as the header, so the two never disagree about the
+ * run. Every machine, working or not, is in Fleet.
  */
 import { Link } from "react-router";
 import type { components } from "@/api/client";
@@ -11,12 +12,28 @@ import { cn } from "@/lib/cn";
 import { useRunView } from "../context";
 
 type Machine = components["schemas"]["MachineSummary"];
+type RunStatus = components["schemas"]["RunSummary"]["status"];
 
 /** More slot blocks than this would not fit; the count says the rest. */
 const MAX_BLOCKS = 12;
 
-function Lane({ machine }: { machine: Machine }) {
-  const { label, tone } = statusInfo("machine", machine.state);
+/**
+ * Between two cells a machine reads as idle, and machines shared by several
+ * runs are often on another run's cell. One that answered for this run in the
+ * last minute is still working on it, so lanes do not come and go each second.
+ */
+function between(machine: Machine, status: RunStatus): boolean {
+  return status === "running" && machine.state === "idle" && machine.rate_per_min > 0;
+}
+
+/** A machine being drained keeps its lane until its last cell is in. */
+function onThisRun(machine: Machine, status: RunStatus): boolean {
+  return machine.in_flight > 0 || machine.state === "working" || between(machine, status);
+}
+
+function Lane({ machine, status }: { machine: Machine; status: RunStatus }) {
+  const state = between(machine, status) ? "working" : machine.state;
+  const { label, tone } = statusInfo("machine", state);
   const slots = Math.max(machine.slots, machine.in_flight);
   return (
     <li className="grid grid-cols-[minmax(5rem,9rem)_auto_4.5rem_minmax(0,1fr)] items-center gap-2">
@@ -34,7 +51,7 @@ function Lane({ machine }: { machine: Machine }) {
             className={cn(
               "h-2.5 w-3.5 rounded-sm border",
               i < machine.in_flight ? "border-working bg-working" : "border-line bg-line",
-              machine.state !== "working" && machine.state !== "idle" && "bg-transparent",
+              state !== "working" && state !== "idle" && "bg-transparent",
             )}
           />
         ))}
@@ -51,7 +68,7 @@ export function RunLanes() {
   const { live } = useRunView();
   const { summary, summaryError, refetchSummary } = live;
   return (
-    <div className="max-h-[28vh] overflow-auto px-3 py-2 text-[11px]">
+    <div className="h-full overflow-auto px-3 py-2 text-[11px]">
       <QueryState
         query={{
           data: summary,
@@ -60,23 +77,38 @@ export function RunLanes() {
           refetch: refetchSummary,
         }}
       >
-        {({ machines }) =>
-          machines.length === 0 ? (
-            <p className="text-muted">
-              No machine is known.{" "}
-              <Link to="/fleet" className="underline">
-                Add a host in Fleet
-              </Link>
-              .
-            </p>
-          ) : (
+        {({ machines, status }) => {
+          if (machines.length === 0) {
+            return (
+              <p className="text-muted">
+                No machine is known.{" "}
+                <Link to="/fleet" className="underline">
+                  Add a host in Fleet
+                </Link>
+                .
+              </p>
+            );
+          }
+          const busy = machines.filter((machine) => onThisRun(machine, status));
+          if (busy.length === 0) {
+            return (
+              <p className="text-muted">
+                No machine is working on this run.{" "}
+                <Link to="/fleet" className="underline">
+                  See them all in Fleet
+                </Link>
+                .
+              </p>
+            );
+          }
+          return (
             <ul aria-label="Machine lanes" className="grid gap-x-6 gap-y-0.5 xl:grid-cols-2">
-              {machines.map((machine) => (
-                <Lane key={machine.id} machine={machine} />
+              {busy.map((machine) => (
+                <Lane key={machine.id} machine={machine} status={status} />
               ))}
             </ul>
-          )
-        }
+          );
+        }}
       </QueryState>
     </div>
   );

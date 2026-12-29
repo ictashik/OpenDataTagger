@@ -5,6 +5,7 @@ import { useShellProject } from "@/components/shell-slots";
 
 export type Project = components["schemas"]["ProjectOut"];
 export type StatusRun = components["schemas"]["StatusRun"];
+export type Usage = components["schemas"]["ProjectUsage"];
 export type RunItem = components["schemas"]["RunListItem"];
 export type Host = components["schemas"]["HostOut"];
 
@@ -15,6 +16,7 @@ export const keys = {
   columns: (id: string) => ["projects", id, "columns"] as const,
   runs: (id: string) => ["projects", id, "runs"] as const,
   status: ["status"] as const,
+  usage: ["usage", "projects"] as const,
   hosts: ["hosts"] as const,
 };
 
