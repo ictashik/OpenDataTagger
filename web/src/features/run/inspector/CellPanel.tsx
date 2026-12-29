@@ -86,7 +86,7 @@ export function CellPanel({
   const { can, pending } = actions;
 
   return (
-    <div className="grid content-start gap-3">
+    <div className="grid grid-cols-[minmax(0,1fr)] content-start gap-3">
       {heading && (
         <h2 className="font-semibold">
           Row {cell.row_idx + 1} · {columnName}
