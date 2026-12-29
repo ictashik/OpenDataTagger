@@ -161,6 +161,36 @@ def test_each_machine_is_credited_with_its_cells_and_every_token_it_used(
     }
 
 
+# --- tokens per project -----------------------------------------------------------
+
+
+def test_a_project_is_credited_with_every_token_of_all_its_runs(api: Api, conn: Any) -> None:
+    run_id, (tone, _), cells = run_of_six(api)
+    project_id = api.ok("GET", f"/api/runs/{run_id}")["project_id"]
+    api.project(name="never run")
+    host, desk = machine(conn)
+    assert api.ok("GET", "/api/projects/usage") == []
+
+    attempt(conn, cells[1, tone], host, "invalid", prompt_tokens=7, completion_tokens=3)
+    attempt(conn, cells[1, tone], host, "unreachable")
+    answer(conn, run_id, cells[0, tone], desk, "warm")
+    attempt(conn, cells[0, tone], host, "ok", prompt_tokens=10, completion_tokens=2)
+    second = api.ok("POST", f"/api/projects/{project_id}/runs", json={"models": ["m"]})["id"]
+    again = api.ok("GET", f"/api/runs/{second}/cells?row_from=0&row_to=0")[0]["id"]
+    answer(conn, second, again, desk, "cold")
+    attempt(conn, again, host, "ok", prompt_tokens=100, completion_tokens=50)
+
+    def usage() -> Any:
+        return api.ok("GET", "/api/projects/usage")
+
+    total = {"project_id": project_id, "prompt_tokens": 117, "completion_tokens": 55}
+    assert usage() == [total]
+    # The totals are kept: a run that changes is summed again.
+    answer(conn, run_id, cells[2, tone], desk, "warm")
+    attempt(conn, cells[2, tone], host, "ok", prompt_tokens=3, completion_tokens=1)
+    assert usage() == [{**total, "prompt_tokens": 120, "completion_tokens": 56}]
+
+
 # --- uploading data and a config file ----------------------------------------------
 
 
@@ -291,6 +321,11 @@ def test_the_job_schema_downloads_as_the_document_has_it(
 def test_i5_looking_at_counts_and_usage_changes_nothing(api: Api, conn: Any) -> None:
     run_id, _, _ = run_of_six(api)
     before = conn.total_changes, conn.execute("PRAGMA data_version").fetchone()[0]
-    for path in (f"/api/runs/{run_id}/counts", "/api/machines/usage", "/api/planspec/schema"):
+    for path in (
+        f"/api/runs/{run_id}/counts",
+        "/api/machines/usage",
+        "/api/projects/usage",
+        "/api/planspec/schema",
+    ):
         api.ok("GET", path)
     assert (conn.total_changes, conn.execute("PRAGMA data_version").fetchone()[0]) == before

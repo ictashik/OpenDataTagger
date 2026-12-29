@@ -107,6 +107,14 @@ class ProjectOut(BaseModel):
     latest_run: RunRef | None
 
 
+class ProjectUsage(BaseModel):
+    """Tokens in and out over all the project's runs."""
+
+    project_id: str
+    prompt_tokens: int | None
+    completion_tokens: int | None
+
+
 class RowOut(BaseModel):
     idx: int
     data: dict[str, str]

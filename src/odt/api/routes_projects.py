@@ -57,6 +57,18 @@ def create_project(body: models.ProjectIn, state: State) -> models.ProjectOut:
         return project_out(conn, project)
 
 
+# Before the route below, which would take "usage" for a project's id.
+@router.get("/projects/usage")
+def project_usage(state: State) -> list[models.ProjectUsage]:
+    """Tokens per project, for every project whose calls reported any."""
+    with state.db(readonly=True) as conn:
+        totals = state.token_totals.by_project(conn)
+    return [
+        models.ProjectUsage(project_id=key, prompt_tokens=sent, completion_tokens=received)
+        for key, (sent, received) in totals.items()
+    ]
+
+
 @router.get("/projects/{project_id}")
 def get_project(project_id: str, state: State) -> models.ProjectOut:
     with state.db(readonly=True) as conn:

@@ -137,3 +137,19 @@ def machine_usage(conn: sqlite3.Connection) -> list[MachineUsage]:
         MachineUsage(machine_id, cells.get(machine_id, 0), *tokens.get(machine_id, (0, 0)))
         for machine_id in sorted(cells.keys() | tokens.keys())
     ]
+
+
+def run_tokens(conn: sqlite3.Connection, run_id: str) -> tuple[int | None, int | None]:
+    """Tokens in and out of every call the run's cells received, retries and
+    replies thrown away included. None where no call reported a count."""
+    # CROSS JOIN keeps the cells outside: the other way round reads every
+    # attempt of every run.
+    row = conn.execute(
+        "SELECT SUM(a.prompt_tokens), SUM(a.completion_tokens)"
+        " FROM cells c CROSS JOIN attempts a ON a.cell_id = c.id WHERE c.run_id = ?",
+        (run_id,),
+    ).fetchone()
+    return (
+        int(row[0]) if row[0] is not None else None,
+        int(row[1]) if row[1] is not None else None,
+    )
