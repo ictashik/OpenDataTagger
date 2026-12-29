@@ -26,6 +26,118 @@ describe("projects", () => {
     expect(screen.getByText("running")).toBeInTheDocument();
   });
 
+  const names = () =>
+    within(screen.getByRole("table", { name: "Projects" }))
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[0].textContent);
+
+  /** Three projects: one finished, one never run, one with an old run still going. */
+  function threeProjects() {
+    const latest = (id: string, number: number, status: string) => ({
+      run_count: number,
+      latest_run: { id, number, status, wait_reason: null },
+    });
+    const counts = { total: 10, done: 10, skipped: 0, failed: 0, pending: 0 };
+    const live = (id: string, project_id: string, number: number, status: string, done = 10) => ({
+      id,
+      project_id,
+      number,
+      status,
+      wait_reason: null,
+      counts: { ...counts, done, pending: 10 - done },
+      eta_seconds: null,
+    });
+    fakeApi({
+      "GET /api/projects": [
+        { ...project, id: "a", name: "apples", column_count: 3, ...latest("a1", 1, "finished") },
+        { ...project, id: "b", name: "bananas", column_count: 1, dataset: null },
+        { ...project, id: "c", name: "cherries", column_count: 2, ...latest("c2", 2, "finished") },
+      ],
+      "GET /api/status": {
+        engine_running: true,
+        runs: [
+          live("a1", "a", 1, "finished"),
+          live("c1", "c", 1, "running", 4),
+          live("c2", "c", 2, "finished"),
+        ],
+      },
+    });
+    renderApp("/projects");
+  }
+
+  it("shows the tokens of each project over all its runs, a dash where none is known", async () => {
+    const user = userEvent.setup();
+    fakeApi({
+      "GET /api/projects": [
+        { ...project, id: "a", name: "apples" },
+        { ...project, id: "b", name: "bananas" },
+      ],
+      "GET /api/status": { engine_running: true, runs: [] },
+      "GET /api/projects/usage": [
+        { project_id: "b", prompt_tokens: 178_807_363, completion_tokens: 950 },
+      ],
+    });
+    renderApp("/projects");
+    expect(await screen.findByText("178.8M")).toHaveAttribute("title", "178,807,363 tokens");
+    expect(screen.getByText("950")).toBeInTheDocument();
+    const apples = screen.getByRole("row", { name: /apples/ });
+    expect(within(apples).getAllByRole("cell").slice(3, 5).map((c) => c.textContent)).toEqual([
+      "—",
+      "—",
+    ]);
+    await user.click(screen.getByRole("button", { name: "Tokens in" }));
+    expect(names()).toEqual(["bananas", "apples"]);
+  });
+
+  it("puts what is running on top, and shows a finished run without its progress", async () => {
+    threeProjects();
+    expect(await screen.findByText("4 of 10 (40%)")).toBeInTheDocument();
+    expect(names()).toEqual(["cherries", "apples", "bananas"]);
+    expect(screen.getByRole("progressbar", { name: "cherries run 1" })).toBeInTheDocument();
+    expect(screen.getAllByRole("progressbar")).toHaveLength(1);
+    expect(screen.queryByText(/10 of 10/)).not.toBeInTheDocument();
+    expect(screen.getByText("finished")).toBeInTheDocument();
+  });
+
+  it("searches the projects by name and by state", async () => {
+    const user = userEvent.setup();
+    threeProjects();
+    const search = await screen.findByRole("searchbox", { name: "Search projects" });
+    await user.type(search, "NAN");
+    expect(names()).toEqual(["bananas"]);
+    await user.clear(search);
+    await user.type(search, "runn");
+    expect(names()).toEqual(["cherries"]);
+    await user.clear(search);
+    await user.type(search, "kiwi");
+    expect(screen.getByText("No project matches “kiwi”.")).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  it("sorts by a column, and on the third click goes back to running first", async () => {
+    const user = userEvent.setup();
+    threeProjects();
+    await screen.findByText("4 of 10 (40%)");
+    const outputs = screen.getByRole("button", { name: "Outputs" });
+    await user.click(outputs);
+    expect(names()).toEqual(["bananas", "cherries", "apples"]);
+    expect(screen.getByRole("columnheader", { name: "Outputs" })).toHaveAttribute(
+      "aria-sort",
+      "ascending",
+    );
+    await user.click(outputs);
+    expect(names()).toEqual(["apples", "cherries", "bananas"]);
+    await user.click(outputs);
+    expect(names()).toEqual(["cherries", "apples", "bananas"]);
+    // A project with no data has no row count: last, whichever way.
+    const rows = screen.getByRole("button", { name: "Rows" });
+    await user.click(rows);
+    expect(names().at(-1)).toBe("bananas");
+    await user.click(rows);
+    expect(names().at(-1)).toBe("bananas");
+  });
+
   it("creates a project from a file and uploads the file to it", async () => {
     const user = userEvent.setup();
     const appended = fakeFormData();
